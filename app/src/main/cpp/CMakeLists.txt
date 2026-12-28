@@ -1,0 +1,202 @@
+cmake_minimum_required(VERSION 3.22)
+project(nokia_s40_os LANGUAGES C CXX)
+
+option(NOKIA_CHROMIUM_ROOT "Path to prebuilt Chromium Content API SDK root" "")
+
+# Shared strict warning baseline without forcing -Werror on downstream BSPs
+add_library(nokia_compiler_warnings INTERFACE)
+target_compile_options(nokia_compiler_warnings INTERFACE
+    $<$<OR:$<C_COMPILER_ID:GNU>,$<C_COMPILER_ID:Clang>>:-Wall;-Wextra;-Wpedantic>
+)
+
+# 1. Pure C17 Hardware Abstraction Layer (C11-source-compatible, zero Android/JNI deps)
+add_library(nokia_hal STATIC
+    hal/nokia_hal_common.c
+)
+target_include_directories(nokia_hal PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/hal
+)
+target_compile_features(nokia_hal PUBLIC c_std_17)
+set_target_properties(nokia_hal PROPERTIES
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+target_link_libraries(nokia_hal PRIVATE nokia_compiler_warnings)
+
+# 2. Pure C++20 Main OS Core + Adaptive Display Engine (completely Android-independent & Chromium-free)
+add_library(nokia_os_core STATIC
+    core/NokiaDisplayEngine.cpp
+    core/NokiaOsCore.cpp
+)
+target_include_directories(nokia_os_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/hal
+)
+target_compile_features(nokia_os_core PUBLIC cxx_std_20)
+set_target_properties(nokia_os_core PROPERTIES
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+target_link_libraries(nokia_os_core
+    PUBLIC nokia_hal
+    PRIVATE nokia_compiler_warnings
+)
+
+# 3. Pure C++20 Nokia Browser Controller, D-Pad Spatial Focus & Keypad Input Adapter
+add_library(nokia_browser_core STATIC
+    browser/src/NokiaBrowserFocus.cpp
+    browser/src/NokiaBrowserInput.cpp
+    browser/src/NokiaBrowserController.cpp
+)
+target_include_directories(nokia_browser_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/hal
+)
+target_compile_features(nokia_browser_core PUBLIC cxx_std_20)
+set_target_properties(nokia_browser_core PROPERTIES
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+target_link_libraries(nokia_browser_core
+    PUBLIC nokia_hal
+    PRIVATE nokia_compiler_warnings
+)
+
+# 4. Chromium Content API Backend (isolated behind IBrowserEngine)
+add_library(nokia_browser_chromium STATIC
+    browser/backends/chromium/ChromiumMemoryPolicy.cpp
+    browser/backends/chromium/ChromiumContentEngine.cpp
+)
+target_include_directories(nokia_browser_chromium PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/chromium
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/include
+)
+target_compile_features(nokia_browser_chromium PUBLIC cxx_std_20)
+set_target_properties(nokia_browser_chromium PROPERTIES
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+target_link_libraries(nokia_browser_chromium
+    PUBLIC nokia_browser_core
+    PRIVATE nokia_compiler_warnings
+)
+if(NOKIA_CHROMIUM_ROOT AND EXISTS "${NOKIA_CHROMIUM_ROOT}/include/content/public/browser/web_contents.h")
+    target_compile_definitions(nokia_browser_chromium PUBLIC NOKIA_HAS_CHROMIUM_CONTENT=1)
+    target_include_directories(nokia_browser_chromium PUBLIC "${NOKIA_CHROMIUM_ROOT}/include")
+endif()
+
+# 5. Platform Backends (Android JNI vs Future Embedded Linux / Custom Hardware)
+if(ANDROID)
+    add_library(nokia_hal_android STATIC
+        platform/android/nokia_hal_android.c
+    )
+    target_include_directories(nokia_hal_android PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/hal
+    )
+    target_compile_features(nokia_hal_android PRIVATE c_std_17)
+    target_compile_definitions(nokia_hal_android PRIVATE _POSIX_C_SOURCE=200809L)
+    set_target_properties(nokia_hal_android PROPERTIES
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_link_libraries(nokia_hal_android PRIVATE nokia_compiler_warnings)
+
+    add_library(nokia_os SHARED
+        platform/android/nokia_jni_bridge.cpp
+        platform/android/browser_jni_bridge.cpp
+    )
+    target_compile_features(nokia_os PRIVATE cxx_std_20)
+    set_target_properties(nokia_os PROPERTIES
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    find_library(log-lib log)
+    find_library(jnigraphics-lib jnigraphics)
+    target_link_libraries(nokia_os
+        PRIVATE
+            nokia_os_core
+            nokia_hal
+            nokia_hal_android
+            nokia_browser_core
+            nokia_browser_chromium
+            nokia_compiler_warnings
+            ${log-lib}
+            ${jnigraphics-lib}
+    )
+else()
+    add_library(nokia_hal_linux STATIC
+        platform/linux/nokia_hal_linux.c
+    )
+    target_include_directories(nokia_hal_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/hal
+    )
+    target_compile_features(nokia_hal_linux PRIVATE c_std_17)
+    target_compile_definitions(nokia_hal_linux PRIVATE _POSIX_C_SOURCE=200809L)
+    set_target_properties(nokia_hal_linux PROPERTIES
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_link_libraries(nokia_hal_linux PRIVATE nokia_compiler_warnings)
+
+    add_library(nokia_os_linux SHARED
+        platform/linux/nokia_linux_runtime.cpp
+        platform/linux/linux_browser_host.cpp
+    )
+    target_compile_features(nokia_os_linux PRIVATE cxx_std_20)
+    set_target_properties(nokia_os_linux PROPERTIES
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(nokia_os_linux
+        PRIVATE
+            nokia_os_core
+            nokia_hal
+            nokia_hal_linux
+            nokia_browser_core
+            nokia_browser_chromium
+            nokia_compiler_warnings
+    )
+
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(nokia_os_native_test
+            tests/nokia_os_native_test.cpp
+        )
+        target_compile_features(nokia_os_native_test PRIVATE cxx_std_20)
+        set_target_properties(nokia_os_native_test PROPERTIES
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_link_libraries(nokia_os_native_test
+            PRIVATE
+                nokia_os_core
+                nokia_hal
+                nokia_hal_linux
+                nokia_compiler_warnings
+        )
+        add_test(NAME nokia_os_native_test COMMAND nokia_os_native_test)
+
+        add_executable(nokia_browser_native_test
+            tests/nokia_browser_native_test.cpp
+        )
+        target_compile_features(nokia_browser_native_test PRIVATE cxx_std_20)
+        set_target_properties(nokia_browser_native_test PROPERTIES
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_link_libraries(nokia_browser_native_test
+            PRIVATE
+                nokia_browser_core
+                nokia_browser_chromium
+                nokia_hal
+                nokia_compiler_warnings
+        )
+        add_test(NAME nokia_browser_native_test COMMAND nokia_browser_native_test)
+    endif()
+endif()

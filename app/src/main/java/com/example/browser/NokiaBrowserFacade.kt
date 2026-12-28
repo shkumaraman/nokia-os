@@ -1,0 +1,571 @@
+package com.example.browser
+
+import android.app.ActivityManager
+import android.content.Context
+import android.net.Uri
+import com.example.engine.BrowserEnvironment
+import com.example.engine.S40Settings
+import com.example.model.S40Key
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
+
+data class BrowserFocusHighlight(
+    val nodeId: Int = -1,
+    val label: String = "",
+    val href: String = "",
+    val normX: Float = 0.0f,
+    val normY: Float = 0.0f,
+    val normW: Float = 0.0f,
+    val normH: Float = 0.0f,
+    val isEditable: Boolean = false
+) {
+    val isVisible: Boolean get() = nodeId >= 0 && normW > 0.002f && normH > 0.002f
+}
+
+data class BrowserFocusCandidate(
+    val nodeId: Int,
+    val tagName: String,
+    val label: String,
+    val href: String,
+    val normX: Float,
+    val normY: Float,
+    val normW: Float,
+    val normH: Float,
+    val isEditable: Boolean = false
+)
+
+data class BrowserTabState(
+    val tabId: Int,
+    val url: String,
+    val title: String,
+    val isActive: Boolean,
+    val hasLiveRenderer: Boolean
+)
+
+data class BrowserPageInfoState(
+    val url: String = "https://www.google.com",
+    val title: String = "Google",
+    val origin: String = "https://www.google.com",
+    val isHttps: Boolean = true,
+    val tlsVerified: Boolean = true,
+    val progress: Int = 0,
+    val isLoading: Boolean = false,
+    val sslWarning: String? = null,
+    val errorText: String? = null,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false
+)
+
+enum class BrowserCommandType(val nativeId: Int) {
+    NONE(0),
+    SCROLL_BY(1),
+    FOCUS_NEXT(2),
+    ACTIVATE_FOCUSED(3),
+    OPEN_URL_BAR(4),
+    OPEN_HOME(5),
+    OPEN_BOOKMARKS(6),
+    ZOOM_IN(7),
+    ZOOM_OUT(8),
+    SCROLL_TOP(9),
+    SCROLL_BOTTOM(10),
+    GO_BACK(11),
+    OPEN_OPTIONS(12);
+
+    companion object {
+        fun fromId(id: Int): BrowserCommandType = entries.firstOrNull { it.nativeId == id } ?: NONE
+    }
+}
+
+data class BrowserCommandResult(
+    val type: BrowserCommandType,
+    val scrollDx: Int = 0,
+    val scrollDy: Int = 0,
+    val targetNodeId: Int = -1,
+    val repeatMultiplier: Int = 1
+)
+
+/**
+ * Kotlin <-> C++20 NokiaBrowserController JNI Facade.
+ * Keeps browser abstractions & 512 MB low-memory policy isolated from NokiaOsCore.
+ * Never masks Android System WebView as external Chromium Content API; reports exact engine state.
+ */
+object NokiaBrowserFacade {
+
+    private var nativeLibLoaded: Boolean = false
+    private var chromiumPrebuiltLoaded: Boolean = false
+
+    init {
+        nativeLibLoaded = try {
+            System.loadLibrary("nokia_os")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+        chromiumPrebuiltLoaded = try {
+            System.loadLibrary("nokia_chromium_content")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    private external fun nativeInitBrowser(
+        systemRamMb: Int,
+        jsEnabled: Boolean,
+        imagesEnabled: Boolean,
+        cookiesEnabled: Boolean,
+        lowRamMode: Boolean,
+        zoomPercent: Int,
+        textScalePercent: Int,
+        tlsRequired: Boolean
+    ): Boolean
+
+    private external fun nativeIsChromiumContentReady(): Boolean
+    private external fun nativeGetEngineSummary(): String
+    private external fun nativeGetMemoryPolicySummary(): String
+    private external fun nativeNormalizeUrl(rawInput: String): String
+    private external fun nativeUpdateSettings(
+        jsEnabled: Boolean,
+        imagesEnabled: Boolean,
+        cookiesEnabled: Boolean,
+        lowRamMode: Boolean,
+        zoomPercent: Int,
+        textScalePercent: Int,
+        homeUrl: String,
+        searchTemplate: String
+    )
+    private external fun nativeNotifyMemoryPressure(level: Int)
+    private external fun nativeHandlePageKey(halKeyCode: Int, isLongPress: Boolean, repeatTicks: Int): IntArray
+    private external fun nativeUpdateFocusNodes(
+        nodeIds: IntArray,
+        rects4f: FloatArray,
+        interactives: BooleanArray,
+        labels: Array<String>,
+        hrefs: Array<String>
+    )
+
+    private val _tabs = MutableStateFlow(
+        listOf(
+            BrowserTabState(
+                tabId = 1,
+                url = "https://www.google.com",
+                title = "Google",
+                isActive = true,
+                hasLiveRenderer = true
+            )
+        )
+    )
+    val tabs: StateFlow<List<BrowserTabState>> = _tabs.asStateFlow()
+
+    private val _pageInfo = MutableStateFlow(BrowserPageInfoState())
+    val pageInfo: StateFlow<BrowserPageInfoState> = _pageInfo.asStateFlow()
+
+    private val _focusHighlight = MutableStateFlow(BrowserFocusHighlight())
+    val focusHighlight: StateFlow<BrowserFocusHighlight> = _focusHighlight.asStateFlow()
+
+    private var focusCandidates: List<BrowserFocusCandidate> = emptyList()
+    private var nextTabId: Int = 2
+    private var detectedRamMb: Int = 512
+
+    val isNativeControllerActive: Boolean get() = nativeLibLoaded
+    val isChromiumContentApiActive: Boolean
+        get() = nativeLibLoaded && chromiumPrebuiltLoaded && runCatching { nativeIsChromiumContentReady() }.getOrDefault(false)
+
+    fun initialize(context: Context?, settings: S40Settings) {
+        detectedRamMb = detectDeviceRamMb(context, settings.browserLowRamMode)
+        if (nativeLibLoaded) {
+            nativeInitBrowser(
+                systemRamMb = detectedRamMb,
+                jsEnabled = settings.browserJs,
+                imagesEnabled = settings.browserImages,
+                cookiesEnabled = settings.browserCookiesEnabled,
+                lowRamMode = settings.browserLowRamMode,
+                zoomPercent = settings.browserZoomPercent,
+                textScalePercent = settings.browserTextScalePercent,
+                tlsRequired = settings.configTlsRequired
+            )
+        }
+    }
+
+    fun syncSettings(settings: S40Settings) {
+        if (nativeLibLoaded) {
+            nativeUpdateSettings(
+                jsEnabled = settings.browserJs,
+                imagesEnabled = settings.browserImages,
+                cookiesEnabled = settings.browserCookiesEnabled,
+                lowRamMode = settings.browserLowRamMode,
+                zoomPercent = settings.browserZoomPercent,
+                textScalePercent = settings.browserTextScalePercent,
+                homeUrl = settings.browserHome,
+                searchTemplate = searchTemplateFor(settings.browserSearchEngine)
+            )
+        }
+    }
+
+    fun searchTemplateFor(name: String): String = when (name) {
+        "DuckDuckGo" -> "https://duckduckgo.com/?q="
+        "Wikipedia" -> "https://en.wikipedia.org/w/index.php?search="
+        else -> "https://www.google.com/search?q="
+    }
+
+    fun normalizeInput(rawInput: String, settings: S40Settings): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return settings.browserHome
+        if (nativeLibLoaded) {
+            return nativeNormalizeUrl(trimmed)
+        }
+        val lower = trimmed.lowercase(Locale.US)
+        return when {
+            lower.startsWith("https://") -> trimmed
+            lower.startsWith("http://") -> BrowserEnvironment.normalizeHttpsUrl(trimmed, settings.configTlsRequired)
+            lower.contains("://") || lower.startsWith("javascript:") ||
+                lower.startsWith("file:") || lower.startsWith("data:") || lower.startsWith("content:") -> settings.browserHome
+            trimmed.contains('.') && !trimmed.contains(' ') ->
+                "${if (settings.configTlsRequired) "https" else "http"}://$trimmed"
+            else -> "${searchTemplateFor(settings.browserSearchEngine)}${Uri.encode(trimmed)}"
+        }
+    }
+
+    fun dispatchPageKey(key: S40Key, isLongPress: Boolean, repeatTicks: Int): BrowserCommandResult {
+        val halCode = mapHalKey(key)
+        val result = if (nativeLibLoaded && halCode != 0) {
+            val arr = nativeHandlePageKey(halCode, isLongPress, repeatTicks)
+            if (arr.size >= 5) {
+                BrowserCommandResult(
+                    type = BrowserCommandType.fromId(arr[0]),
+                    scrollDx = arr[1],
+                    scrollDy = arr[2],
+                    targetNodeId = arr[3],
+                    repeatMultiplier = arr[4]
+                )
+            } else {
+                fallbackKeyCommand(key, isLongPress, repeatTicks)
+            }
+        } else {
+            fallbackKeyCommand(key, isLongPress, repeatTicks)
+        }
+
+        if (result.type == BrowserCommandType.FOCUS_NEXT && result.targetNodeId >= 0) {
+            focusCandidates.firstOrNull { it.nodeId == result.targetNodeId }?.let { node ->
+                _focusHighlight.value = BrowserFocusHighlight(
+                    nodeId = node.nodeId,
+                    label = node.label,
+                    href = node.href,
+                    normX = node.normX,
+                    normY = node.normY,
+                    normW = node.normW,
+                    normH = node.normH,
+                    isEditable = node.isEditable
+                )
+            }
+        }
+        return result
+    }
+
+    fun updateDomFocusCandidates(candidates: List<BrowserFocusCandidate>) {
+        focusCandidates = candidates
+        if (candidates.isEmpty()) {
+            _focusHighlight.value = BrowserFocusHighlight()
+            return
+        }
+        if (nativeLibLoaded) {
+            val ids = IntArray(candidates.size)
+            val rects = FloatArray(candidates.size * 4)
+            val inter = BooleanArray(candidates.size)
+            val labels = Array(candidates.size) { "" }
+            val hrefs = Array(candidates.size) { "" }
+            candidates.forEachIndexed { idx, c ->
+                ids[idx] = c.nodeId
+                rects[idx * 4 + 0] = c.normX
+                rects[idx * 4 + 1] = c.normY
+                rects[idx * 4 + 2] = c.normW
+                rects[idx * 4 + 3] = c.normH
+                inter[idx] = true
+                labels[idx] = c.label
+                hrefs[idx] = c.href
+            }
+            nativeUpdateFocusNodes(ids, rects, inter, labels, hrefs)
+        }
+
+        val current = _focusHighlight.value
+        val preserved = candidates.firstOrNull { it.nodeId == current.nodeId }
+            ?: candidates.firstOrNull { current.href.isNotEmpty() && it.href == current.href }
+            ?: candidates.firstOrNull { current.label.isNotEmpty() && it.label == current.label }
+            ?: candidates.first()
+
+        _focusHighlight.value = BrowserFocusHighlight(
+            nodeId = preserved.nodeId,
+            label = preserved.label,
+            href = preserved.href,
+            normX = preserved.normX,
+            normY = preserved.normY,
+            normW = preserved.normW,
+            normH = preserved.normH,
+            isEditable = preserved.isEditable
+        )
+    }
+
+    fun clearFocus() {
+        focusCandidates = emptyList()
+        _focusHighlight.value = BrowserFocusHighlight()
+    }
+
+    fun onNavigationUpdate(
+        url: String,
+        title: String? = null,
+        progress: Int? = null,
+        isLoading: Boolean? = null,
+        sslWarning: String? = null,
+        errorText: String? = null,
+        canGoBack: Boolean? = null,
+        canGoForward: Boolean? = null
+    ) {
+        val cur = _pageInfo.value
+        val resolvedUrl = url.ifBlank { cur.url }
+        val isHttps = resolvedUrl.lowercase(Locale.US).startsWith("https://")
+        val parsedOrigin = runCatching {
+            val u = Uri.parse(resolvedUrl)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else resolvedUrl
+        }.getOrDefault(resolvedUrl)
+
+        _pageInfo.value = cur.copy(
+            url = resolvedUrl,
+            title = title?.takeIf { it.isNotBlank() } ?: cur.title,
+            origin = parsedOrigin,
+            isHttps = isHttps,
+            tlsVerified = isHttps && sslWarning == null,
+            progress = progress ?: cur.progress,
+            isLoading = isLoading ?: cur.isLoading,
+            sslWarning = sslWarning,
+            errorText = errorText,
+            canGoBack = canGoBack ?: cur.canGoBack,
+            canGoForward = canGoForward ?: cur.canGoForward
+        )
+
+        _tabs.value = _tabs.value.map { tab ->
+            if (tab.isActive) {
+                tab.copy(
+                    url = resolvedUrl,
+                    title = title?.takeIf { it.isNotBlank() } ?: tab.title
+                )
+            } else tab
+        }
+    }
+
+    fun openNewTab(url: String, lowRamMode: Boolean): BrowserTabState {
+        val current = _tabs.value.toMutableList()
+        val maxTabs = if (lowRamMode) 2 else 3
+        if (current.size >= maxTabs) {
+            val dropIdx = current.indexOfFirst { !it.isActive }
+            if (dropIdx >= 0) current.removeAt(dropIdx)
+        }
+        val newTab = BrowserTabState(
+            tabId = nextTabId++,
+            url = url,
+            title = "New tab",
+            isActive = true,
+            hasLiveRenderer = true
+        )
+        val updated = current.map {
+            it.copy(
+                isActive = false,
+                hasLiveRenderer = if (lowRamMode) false else it.hasLiveRenderer
+            )
+        } + newTab
+        _tabs.value = updated
+        if (lowRamMode) notifyMemoryPressure(2)
+        return newTab
+    }
+
+    fun switchTab(tabId: Int, lowRamMode: Boolean): BrowserTabState? {
+        val target = _tabs.value.firstOrNull { it.tabId == tabId } ?: return null
+        _tabs.value = _tabs.value.map { t ->
+            t.copy(
+                isActive = (t.tabId == tabId),
+                hasLiveRenderer = if (t.tabId == tabId) true else !lowRamMode && t.hasLiveRenderer
+            )
+        }
+        if (lowRamMode) notifyMemoryPressure(1)
+        return target
+    }
+
+    fun closeTab(tabId: Int): BrowserTabState? {
+        val cur = _tabs.value
+        if (cur.size <= 1) return cur.firstOrNull()
+        val remaining = cur.filterNot { it.tabId == tabId }
+        val active = remaining.firstOrNull { it.isActive } ?: remaining.last()
+        _tabs.value = remaining.map { it.copy(isActive = it.tabId == active.tabId, hasLiveRenderer = it.tabId == active.tabId) }
+        return active
+    }
+
+    fun resetSafeSession(homeUrl: String) {
+        clearFocus()
+        nextTabId = 2
+        _tabs.value = listOf(
+            BrowserTabState(
+                tabId = 1,
+                url = homeUrl,
+                title = "Safe Session",
+                isActive = true,
+                hasLiveRenderer = true
+            )
+        )
+        onNavigationUpdate(url = homeUrl, title = "Safe Session", progress = 0, isLoading = false, sslWarning = null, errorText = null, canGoBack = false, canGoForward = false)
+    }
+
+    fun notifyMemoryPressure(level: Int) {
+        if (nativeLibLoaded) {
+            nativeNotifyMemoryPressure(level.coerceIn(0, 2))
+        }
+    }
+
+    fun engineDiagnosticSummary(context: Context): String {
+        val cEngine = if (nativeLibLoaded) nativeGetEngineSummary() else "C++ Browser Core (JVM Fallback)"
+        val activeBackend = if (isChromiumContentApiActive) {
+            "Direct Chromium Content API"
+        } else {
+            "${BrowserEnvironment.engineSummary(context)} (Content API fallback)"
+        }
+        return "$activeBackend • $cEngine"
+    }
+
+    fun memoryPolicySummary(): String {
+        return if (nativeLibLoaded) {
+            nativeGetMemoryPolicySummary()
+        } else {
+            "RAM Target: 512 MB | Max Renderers: 1 | V8 Heap Cap: 96 MB | BFCache: 0"
+        }
+    }
+
+    fun currentAppMemoryMb(context: Context): Int {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(memInfo)
+            val totalMb = (memInfo.totalMem / (1024L * 1024L)).toInt()
+            if (totalMb > 0) totalMb else detectedRamMb
+        } catch (_: Exception) {
+            detectedRamMb
+        }
+    }
+
+    private fun detectDeviceRamMb(context: Context?, lowRamMode: Boolean): Int {
+        if (lowRamMode) return 512
+        if (context == null) return 1024
+        return currentAppMemoryMb(context).coerceAtLeast(512)
+    }
+
+    private fun stepSpatialFocusFallback(dirKey: S40Key, isLongPress: Boolean, repeatTicks: Int): BrowserCommandResult {
+        val mult = if (isLongPress) (repeatTicks + 1).coerceIn(2, 6) else 1
+        val step = if (isLongPress) 96 + repeatTicks.coerceIn(1, 8) * 44 else 96
+        if (isLongPress && (dirKey == S40Key.DPAD_UP || dirKey == S40Key.NUM_2 || dirKey == S40Key.DPAD_DOWN || dirKey == S40Key.NUM_8)) {
+            val dy = if (dirKey == S40Key.DPAD_UP || dirKey == S40Key.NUM_2) -step else step
+            return BrowserCommandResult(BrowserCommandType.SCROLL_BY, scrollDy = dy, repeatMultiplier = mult)
+        }
+
+        val cur = _focusHighlight.value
+        val curNode = focusCandidates.firstOrNull { it.nodeId == cur.nodeId } ?: focusCandidates.firstOrNull()
+        if (curNode != null && focusCandidates.size > 1) {
+            val cx = curNode.normX + curNode.normW * 0.5f
+            val cy = curNode.normY + curNode.normH * 0.5f
+            var best: BrowserFocusCandidate? = null
+            var bestScore = Float.MAX_VALUE
+            for (cand in focusCandidates) {
+                if (cand.nodeId == curNode.nodeId) continue
+                val tx = cand.normX + cand.normW * 0.5f
+                val ty = cand.normY + cand.normH * 0.5f
+                val dx = tx - cx
+                val dy = ty - cy
+                val (valid, primary, ortho) = when (dirKey) {
+                    S40Key.DPAD_UP, S40Key.NUM_2 -> Triple(dy < -0.012f, -dy, kotlin.math.abs(dx))
+                    S40Key.DPAD_DOWN, S40Key.NUM_8 -> Triple(dy > 0.012f, dy, kotlin.math.abs(dx))
+                    S40Key.DPAD_LEFT, S40Key.NUM_4 -> Triple(dx < -0.012f || (kotlin.math.abs(dy) < 0.045f && dx < -0.004f), -dx, kotlin.math.abs(dy))
+                    S40Key.DPAD_RIGHT, S40Key.NUM_6 -> Triple(dx > 0.012f || (kotlin.math.abs(dy) < 0.045f && dx > 0.004f), dx, kotlin.math.abs(dy))
+                    else -> Triple(false, 0f, 0f)
+                }
+                if (valid) {
+                    val score = primary + ortho * 2.2f
+                    if (score < bestScore) {
+                        bestScore = score
+                        best = cand
+                    }
+                }
+            }
+            if (best != null) {
+                val hintDy = when {
+                    (dirKey == S40Key.DPAD_DOWN || dirKey == S40Key.NUM_8) && best.normY > 0.84f -> 72
+                    (dirKey == S40Key.DPAD_UP || dirKey == S40Key.NUM_2) && best.normY < 0.14f -> -72
+                    else -> 0
+                }
+                val hintDx = when {
+                    (dirKey == S40Key.DPAD_RIGHT || dirKey == S40Key.NUM_6) && best.normX > 0.88f -> 64
+                    (dirKey == S40Key.DPAD_LEFT || dirKey == S40Key.NUM_4) && best.normX < 0.12f -> -64
+                    else -> 0
+                }
+                return BrowserCommandResult(
+                    type = BrowserCommandType.FOCUS_NEXT,
+                    scrollDx = hintDx,
+                    scrollDy = hintDy,
+                    targetNodeId = best.nodeId,
+                    repeatMultiplier = mult
+                )
+            }
+        }
+
+        return when (dirKey) {
+            S40Key.DPAD_UP, S40Key.NUM_2 -> BrowserCommandResult(BrowserCommandType.SCROLL_BY, scrollDy = -step, repeatMultiplier = mult)
+            S40Key.DPAD_DOWN, S40Key.NUM_8 -> BrowserCommandResult(BrowserCommandType.SCROLL_BY, scrollDy = step, repeatMultiplier = mult)
+            S40Key.DPAD_LEFT, S40Key.NUM_4 -> BrowserCommandResult(BrowserCommandType.SCROLL_BY, scrollDx = -step, repeatMultiplier = mult)
+            else -> BrowserCommandResult(BrowserCommandType.SCROLL_BY, scrollDx = step, repeatMultiplier = mult)
+        }
+    }
+
+    private fun fallbackKeyCommand(key: S40Key, isLongPress: Boolean, repeatTicks: Int): BrowserCommandResult {
+        return when (key) {
+            S40Key.SOFT_LEFT -> BrowserCommandResult(BrowserCommandType.OPEN_OPTIONS)
+            S40Key.SOFT_RIGHT -> BrowserCommandResult(BrowserCommandType.GO_BACK)
+            S40Key.SELECT, S40Key.NUM_5 -> BrowserCommandResult(
+                BrowserCommandType.ACTIVATE_FOCUSED,
+                targetNodeId = _focusHighlight.value.nodeId
+            )
+            S40Key.NUM_0 -> BrowserCommandResult(BrowserCommandType.OPEN_URL_BAR)
+            S40Key.NUM_1 -> BrowserCommandResult(BrowserCommandType.OPEN_HOME)
+            S40Key.NUM_3 -> BrowserCommandResult(BrowserCommandType.OPEN_BOOKMARKS)
+            S40Key.NUM_7 -> BrowserCommandResult(BrowserCommandType.SCROLL_TOP)
+            S40Key.NUM_9 -> BrowserCommandResult(BrowserCommandType.SCROLL_BOTTOM)
+            S40Key.STAR -> BrowserCommandResult(BrowserCommandType.ZOOM_OUT)
+            S40Key.HASH -> BrowserCommandResult(BrowserCommandType.ZOOM_IN)
+            S40Key.DPAD_UP, S40Key.NUM_2,
+            S40Key.DPAD_DOWN, S40Key.NUM_8,
+            S40Key.DPAD_LEFT, S40Key.NUM_4,
+            S40Key.DPAD_RIGHT, S40Key.NUM_6 -> stepSpatialFocusFallback(key, isLongPress, repeatTicks)
+            else -> BrowserCommandResult(BrowserCommandType.NONE)
+        }
+    }
+
+    private fun mapHalKey(key: S40Key): Int = when (key) {
+        S40Key.DPAD_UP -> 1
+        S40Key.DPAD_DOWN -> 2
+        S40Key.DPAD_LEFT -> 3
+        S40Key.DPAD_RIGHT -> 4
+        S40Key.SELECT -> 5
+        S40Key.SOFT_LEFT -> 6
+        S40Key.SOFT_RIGHT -> 7
+        S40Key.CALL -> 8
+        S40Key.END_POWER -> 9
+        S40Key.NUM_0 -> 10
+        S40Key.NUM_1 -> 11
+        S40Key.NUM_2 -> 12
+        S40Key.NUM_3 -> 13
+        S40Key.NUM_4 -> 14
+        S40Key.NUM_5 -> 15
+        S40Key.NUM_6 -> 16
+        S40Key.NUM_7 -> 17
+        S40Key.NUM_8 -> 18
+        S40Key.NUM_9 -> 19
+        S40Key.STAR -> 20
+        S40Key.HASH -> 21
+    }
+}

@@ -1,0 +1,133 @@
+#ifndef NOKIA_BROWSER_ENGINE_HPP
+#define NOKIA_BROWSER_ENGINE_HPP
+
+#include "NokiaBrowserFocus.hpp"
+#include "NokiaBrowserInput.hpp"
+#include "NokiaBrowserTypes.hpp"
+#include "../../hal/nokia_hal.h"
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace nokia::browser {
+
+/**
+ * Abstract Browser Engine Interface.
+ * Decouples Nokia Browser UI/Controller from Chromium Content API internals
+ * and keeps zero Chromium symbols inside NokiaOsCore.
+ */
+class IBrowserEngine {
+public:
+    virtual ~IBrowserEngine() = default;
+
+    [[nodiscard]] virtual EngineBackendKind backendKind() const noexcept = 0;
+    [[nodiscard]] virtual std::string engineVersionString() const = 0;
+    [[nodiscard]] virtual bool isNativeChromiumReady() const noexcept = 0;
+
+    virtual bool initialize(
+        const BrowserMemoryPolicy& memoryPolicy,
+        const BrowserSecurityPolicy& securityPolicy,
+        const BrowserSettingsConfig& settings
+    ) = 0;
+    virtual void shutdown() = 0;
+
+    virtual void setViewportSize(int32_t widthPx, int32_t heightPx, float deviceScaleFactor) = 0;
+    virtual void applySettings(const BrowserSettingsConfig& settings) = 0;
+    virtual void applyMemoryPressure(MemoryPressureLevel level) = 0;
+
+    virtual bool loadUrl(int32_t tabId, const std::string& normalizedUrl) = 0;
+    virtual void stopLoading(int32_t tabId) = 0;
+    virtual void reload(int32_t tabId) = 0;
+    virtual bool goBack(int32_t tabId) = 0;
+    virtual bool goForward(int32_t tabId) = 0;
+    virtual void createTab(int32_t tabId) = 0;
+    virtual void activateTab(int32_t tabId) = 0;
+    virtual void closeTab(int32_t tabId) = 0;
+    virtual void evictBackgroundRenderers(int32_t keepTabId) = 0;
+
+    virtual void scrollBy(int32_t tabId, int32_t dxPx, int32_t dyPx) = 0;
+    virtual void scrollToEdge(int32_t tabId, bool bottom) = 0;
+    virtual void activateNode(int32_t tabId, int32_t nodeId, float normX, float normY) = 0;
+    virtual void setZoomPercent(int32_t tabId, int32_t zoomPercent, int32_t textScalePercent) = 0;
+};
+
+/**
+ * Pure C++20 Browser Navigation, Security, Tab Lifecycle & Keypad Controller.
+ * Zero dependency on Android SDK, JNI, or Kotlin.
+ */
+class NokiaBrowserController {
+public:
+    explicit NokiaBrowserController(std::unique_ptr<IBrowserEngine> engine);
+    ~NokiaBrowserController();
+
+    bool initialize(
+        const BrowserMemoryPolicy& memoryPolicy,
+        const BrowserSecurityPolicy& securityPolicy,
+        const BrowserSettingsConfig& settings
+    );
+
+    void setViewport(int32_t widthPx, int32_t heightPx, float deviceScaleFactor);
+    void updateSettings(const BrowserSettingsConfig& settings);
+    void notifyMemoryPressure(MemoryPressureLevel level);
+
+    // URL normalization & strict scheme security policy
+    [[nodiscard]] std::string normalizeAddressOrSearch(const std::string& rawInput) const;
+    [[nodiscard]] bool isSchemeAllowed(const std::string& url) const;
+
+    // Navigation & multi-tab lifecycle (low-RAM single-active-renderer policy)
+    bool navigate(const std::string& rawUrlOrQuery);
+    void stop();
+    void reload();
+    bool back();
+    bool forward();
+    int32_t openNewTab(const std::string& urlOrEmpty);
+    bool switchToTab(int32_t tabId);
+    bool closeTab(int32_t tabId);
+
+    // Keypad / D-pad / Focus integration via HAL key codes
+    BrowserNavigationCommand handleKey(NokiaKeyCode code, bool isLongPress, int32_t repeatTicks);
+    void updateFocusNodes(std::vector<BrowserFocusNode> nodes);
+    [[nodiscard]] const BrowserFocusNode* currentFocusNode() const;
+
+    // State & telemetry inspection
+    [[nodiscard]] BrowserPageInfo activePageInfo() const;
+    [[nodiscard]] std::vector<BrowserTabSummary> tabsSnapshot() const;
+    [[nodiscard]] BrowserSettingsConfig currentSettings() const;
+    [[nodiscard]] BrowserMemoryPolicy currentMemoryPolicy() const;
+    [[nodiscard]] BrowserSecurityPolicy currentSecurityPolicy() const;
+    [[nodiscard]] bool isNativeChromiumLoaded() const;
+    [[nodiscard]] std::string engineSummary() const;
+
+    void onEngineNavigationState(
+        int32_t tabId,
+        const std::string& url,
+        const std::string& title,
+        BrowserLoadState loadState,
+        int32_t progress,
+        bool tlsVerified,
+        const std::string& errorText
+    );
+
+private:
+    BrowserTabSummary* findTabMutable(int32_t tabId);
+    void enforceLowRamTabPolicy(int32_t activeId);
+
+    mutable std::mutex mutex_;
+    std::unique_ptr<IBrowserEngine> engine_;
+    BrowserMemoryPolicy memoryPolicy_{};
+    BrowserSecurityPolicy securityPolicy_{};
+    BrowserSettingsConfig settings_{};
+    NokiaBrowserFocus focus_;
+    std::vector<BrowserTabSummary> tabs_;
+    BrowserPageInfo activePageInfo_{};
+    int32_t activeTabId_ = 1;
+    int32_t nextTabId_ = 2;
+    bool initialized_ = false;
+};
+
+} // namespace nokia::browser
+
+#endif // NOKIA_BROWSER_ENGINE_HPP

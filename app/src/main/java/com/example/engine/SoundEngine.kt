@@ -1,0 +1,437 @@
+package com.example.engine
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import com.example.R
+import com.example.model.S40Key
+import com.example.nativeos.NokiaNativeBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
+
+class SoundEngine(private val context: Context) {
+    companion object {
+        val RINGTONE_NAMES = listOf(
+            "Nokia Tune",
+            "Alablaster",
+            "Blue Ice",
+            "Desk Phone",
+            "Destiny",
+            "Espionage",
+            "Everlasting",
+            "Mars"
+        )
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var melodyJob: Job? = null
+    private var keyToneJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private val playerLock = Any()
+    private val playbackToken = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private val vibrator: Vibrator? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    fun vibrate(durationMs: Long = 35L, enabled: Boolean = true) {
+        if (!enabled) return
+        NokiaNativeBridge.vibrate(durationMs.toInt())
+        try {
+            val v = vibrator ?: return
+            if (!v.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(durationMs)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun playKeyTone(key: S40Key, level: Int, vibrateHint: Boolean = true) {
+        if (vibrateHint) vibrate(18L, true)
+        if (level <= 0) return
+        val dtmf = when (key) {
+            S40Key.NUM_1 -> 697.0 to 1209.0
+            S40Key.NUM_2 -> 697.0 to 1336.0
+            S40Key.NUM_3 -> 697.0 to 1477.0
+            S40Key.NUM_4 -> 770.0 to 1209.0
+            S40Key.NUM_5 -> 770.0 to 1336.0
+            S40Key.NUM_6 -> 770.0 to 1477.0
+            S40Key.NUM_7 -> 852.0 to 1209.0
+            S40Key.NUM_8 -> 852.0 to 1336.0
+            S40Key.NUM_9 -> 852.0 to 1477.0
+            S40Key.STAR -> 941.0 to 1209.0
+            S40Key.NUM_0 -> 941.0 to 1336.0
+            S40Key.HASH -> 941.0 to 1477.0
+            S40Key.CALL -> 1046.5 to 0.0
+            S40Key.END_POWER -> 440.0 to 0.0
+            else -> 1174.66 to 0.0
+        }
+        val amp = when (level.coerceIn(1, 3)) {
+            1 -> 0.16f
+            2 -> 0.28f
+            else -> 0.40f
+        }
+        val durationMs = if (dtmf.second > 0.0) 75 else 42
+        keyToneJob?.cancel()
+        keyToneJob = scope.launch {
+            playToneBurst(dtmf.first, durationMs, amp, secondFreqHz = dtmf.second)
+        }
+    }
+
+    fun playBootChime(enabled: Boolean = true) {
+        if (!enabled) return
+        if (!playRawAudio(R.raw.rt_nokia_startup, volume = 0.85f, loop = false, vibrateOn = false)) {
+            val notes = listOf(
+                659.25 to 125, 587.33 to 125, 369.99 to 220, 415.30 to 220,
+                554.37 to 125, 493.88 to 125, 293.66 to 220, 329.63 to 220,
+                493.88 to 125, 440.00 to 125, 277.18 to 220, 329.63 to 220,
+                440.00 to 420
+            )
+            playSequence(notes, 0.22f)
+        }
+    }
+
+    fun playShutdownChime(enabled: Boolean = true) {
+        if (!enabled) return
+        val notes = listOf(
+            523.25 to 130,
+            440.00 to 130,
+            349.23 to 180,
+            261.63 to 300
+        )
+        playSequence(notes, 0.16f)
+    }
+
+    fun playSmsAlert(silent: Boolean, vibrateOn: Boolean, toneName: String = "Message 1") {
+        if (vibrateOn) vibrate(160L, true)
+        if (silent || toneName == "Silent") return
+        when (toneName) {
+            "Beep" -> playSequence(listOf(1244.5 to 110), 0.20f)
+            "Message 2" -> playSequence(
+                listOf(880.0 to 95, 0.0 to 55, 1174.66 to 95, 0.0 to 55, 1567.98 to 140),
+                0.22f
+            )
+            else -> if (!playRawAudio(R.raw.rt_message_1, volume = 0.85f, loop = false, vibrateOn = false)) {
+                val notes = listOf(
+                    1046.5 to 90, 0.0 to 70,
+                    1046.5 to 90, 0.0 to 140,
+                    1318.5 to 110, 0.0 to 70,
+                    1318.5 to 110
+                )
+                playSequence(notes, 0.22f)
+            }
+        }
+    }
+
+    fun playWarningTone(silent: Boolean, enabled: Boolean = true) {
+        if (silent || !enabled) return
+        playSequence(listOf(440.0 to 90, 0.0 to 50, 349.2 to 130), 0.18f)
+    }
+
+    fun playRingtone(
+        name: String,
+        volumeLevel: Int,
+        loop: Boolean = false,
+        vibrateOn: Boolean = false,
+        ringingType: String = "Ringing"
+    ) {
+        stopMelody()
+        if (ringingType == "Silent" || (volumeLevel <= 0 && !vibrateOn)) {
+            if (vibrateOn) vibrate(220L, true)
+            return
+        }
+        if (ringingType == "Beep once") {
+            if (vibrateOn) vibrate(180L, true)
+            if (volumeLevel > 0) {
+                playSequence(listOf(1244.5 to 140), (0.045f * volumeLevel).coerceIn(0.05f, 0.25f))
+            }
+            return
+        }
+        val actualLoop = if (ringingType == "Ring once") false else loop
+        val ascending = ringingType == "Ascending"
+        val vol = (volumeLevel / 5f).coerceIn(0f, 1f)
+        val rawRes = ringtoneRawRes(name)
+        if (vol > 0f && playRawAudio(rawRes, volume = vol, loop = actualLoop, vibrateOn = vibrateOn, ascending = ascending)) {
+            return
+        }
+        // Fallback sine burst if MediaPlayer unavailable or volume == 0 with vibrate only
+        val notes = ringtoneNotes(name)
+        val targetAmp = (0.045f * volumeLevel).coerceIn(0f, 0.28f)
+        melodyJob = scope.launch {
+            var pass = 0
+            do {
+                if (vibrateOn) vibrate(220L, true)
+                val factor = if (ascending) ((pass + 1) / 3f).coerceIn(0.25f, 1f) else 1f
+                for ((freq, ms) in notes) {
+                    if (!isActive) break
+                    if (targetAmp > 0f && freq > 0.0) {
+                        playToneBurst(freq, ms, targetAmp * factor)
+                    } else {
+                        delay(ms.toLong())
+                    }
+                }
+                pass++
+                if (actualLoop) delay(450L)
+            } while (actualLoop && isActive)
+        }
+    }
+
+    fun playMusicPreview(trackKey: String) {
+        stopMelody()
+        val notes = when (trackKey) {
+            "synth_beat" -> listOf(
+                330.0 to 150, 330.0 to 150, 392.0 to 150, 440.0 to 150,
+                523.3 to 220, 493.9 to 150, 392.0 to 220, 330.0 to 240
+            )
+            "synth_sunset" -> listOf(
+                293.7 to 260, 369.9 to 260, 440.0 to 260, 587.3 to 360,
+                523.3 to 240, 440.0 to 240, 369.9 to 360
+            )
+            else -> listOf(
+                392.0 to 200, 440.0 to 200, 493.9 to 200, 587.3 to 300,
+                493.9 to 180, 440.0 to 180, 392.0 to 320
+            )
+        }
+        melodyJob = scope.launch {
+            while (isActive) {
+                for ((f, ms) in notes) {
+                    if (!isActive) break
+                    playToneBurst(f, ms, 0.14f)
+                }
+                delay(180L)
+            }
+        }
+    }
+
+    fun playGameBeep(freq: Double = 880.0, ms: Int = 55, silent: Boolean = false) {
+        if (silent) return
+        scope.launch { playToneBurst(freq, ms, 0.14f) }
+    }
+
+    fun stopMelody() {
+        playbackToken.incrementAndGet()
+        melodyJob?.cancel()
+        melodyJob = null
+        synchronized(playerLock) {
+            releasePlayerLocked()
+        }
+    }
+
+    private fun playRawAudio(resId: Int, volume: Float, loop: Boolean, vibrateOn: Boolean, ascending: Boolean = false): Boolean {
+        stopMelody()
+        val token = playbackToken.incrementAndGet()
+        melodyJob = scope.launch {
+            if (vibrateOn) {
+                launch {
+                    do {
+                        vibrate(220L, true)
+                        delay(1200L)
+                    } while (loop && isActive && playbackToken.get() == token)
+                }
+            }
+            var mp: MediaPlayer? = null
+            try {
+                val afd = context.applicationContext.resources.openRawResourceFd(resId) ?: return@launch
+                val initVol = if (ascending) (volume * 0.20f).coerceAtLeast(0.04f) else volume
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    afd.use {
+                        setDataSource(it.fileDescriptor, it.startOffset, it.length)
+                    }
+                    isLooping = loop
+                    setVolume(initVol, initVol)
+                    prepare()
+                }
+                if (!isActive || playbackToken.get() != token) {
+                    mp.release()
+                    return@launch
+                }
+                synchronized(playerLock) {
+                    if (playbackToken.get() != token) {
+                        mp.release()
+                        return@launch
+                    }
+                    releasePlayerLocked()
+                    mediaPlayer = mp
+                }
+                mp.setOnCompletionListener { finished ->
+                    synchronized(playerLock) {
+                        if (mediaPlayer === finished) {
+                            mediaPlayer = null
+                        }
+                    }
+                    try {
+                        finished.release()
+                    } catch (_: Exception) {
+                    }
+                    if (!loop && playbackToken.get() == token) {
+                        melodyJob?.cancel()
+                        melodyJob = null
+                    }
+                }
+                mp.setOnErrorListener { failed, _, _ ->
+                    synchronized(playerLock) {
+                        if (mediaPlayer === failed) {
+                            mediaPlayer = null
+                        }
+                    }
+                    try {
+                        failed.release()
+                    } catch (_: Exception) {
+                    }
+                    true
+                }
+                mp.start()
+                if (ascending) {
+                    for (step in 2..6) {
+                        delay(420L)
+                        if (!isActive || playbackToken.get() != token) break
+                        val stepVol = (volume * (step / 6f)).coerceIn(0f, volume)
+                        synchronized(playerLock) {
+                            if (mediaPlayer === mp) {
+                                runCatching { mp.setVolume(stepVol, stepVol) }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                try {
+                    mp?.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return true
+    }
+
+    private fun releasePlayerLocked() {
+        val old = mediaPlayer
+        mediaPlayer = null
+        if (old != null) {
+            try {
+                if (old.isPlaying) old.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                old.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun ringtoneRawRes(name: String): Int = when (name) {
+        "Alablaster" -> R.raw.rt_alablaster
+        "Blue Ice" -> R.raw.rt_blue_ice
+        "Desk Phone", "Retro Beep" -> R.raw.rt_desk_phone
+        "Destiny" -> R.raw.rt_destiny
+        "Espionage" -> R.raw.rt_espionage
+        "Everlasting" -> R.raw.rt_everlasting
+        "Mars" -> R.raw.rt_mars
+        "Nokia Tune", "Classic Tune" -> R.raw.rt_nokia_tune
+        else -> R.raw.rt_nokia_tune
+    }
+
+    private fun ringtoneNotes(name: String): List<Pair<Double, Int>> = when (name) {
+        "Espionage" -> listOf(
+            329.6 to 140, 349.2 to 140, 392.0 to 140, 0.0 to 60,
+            493.9 to 220, 466.2 to 220, 440.0 to 260
+        )
+        "Desk Phone", "Retro Beep" -> listOf(
+            987.8 to 110, 0.0 to 80, 987.8 to 110, 0.0 to 160,
+            1318.5 to 140, 0.0 to 80, 1318.5 to 140
+        )
+        else -> listOf(
+            659.3 to 120, 587.3 to 120, 370.0 to 210, 415.3 to 210,
+            554.4 to 120, 493.9 to 120, 293.7 to 210, 329.6 to 210,
+            493.9 to 120, 440.0 to 120, 277.2 to 210, 329.6 to 210,
+            440.0 to 360
+        )
+    }
+
+    private fun playSequence(notes: List<Pair<Double, Int>>, amplitude: Float) {
+        stopMelody()
+        melodyJob = scope.launch {
+            for ((freq, ms) in notes) {
+                if (!isActive) break
+                if (freq > 0.0) {
+                    playToneBurst(freq, ms, amplitude)
+                } else {
+                    delay(ms.toLong())
+                }
+            }
+        }
+    }
+
+    private fun playToneBurst(freqHz: Double, durationMs: Int, amplitude: Float, secondFreqHz: Double = 0.0) {
+        try {
+            val sampleRate = 22050
+            val count = (sampleRate * durationMs / 1000.0).toInt().coerceAtLeast(1)
+            val samples = ShortArray(count)
+            val fade = (count * 0.12).toInt().coerceAtLeast(1)
+            for (i in 0 until count) {
+                val env = when {
+                    i < fade -> i.toFloat() / fade
+                    i > count - fade -> (count - i).toFloat() / fade
+                    else -> 1f
+                }
+                val wave = if (secondFreqHz > 0.0) {
+                    0.5 * (sin(2.0 * PI * i * freqHz / sampleRate) + sin(2.0 * PI * i * secondFreqHz / sampleRate))
+                } else {
+                    sin(2.0 * PI * i * freqHz / sampleRate)
+                }
+                samples[i] = (wave * amplitude * env * Short.MAX_VALUE).toInt().toShort()
+            }
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(samples.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(samples, 0, samples.size)
+            track.play()
+            Thread.sleep(durationMs.toLong() + 18L)
+            track.stop()
+            track.release()
+        } catch (_: Exception) {
+        }
+    }
+}

@@ -1,0 +1,17 @@
+target_os = "android"
+target_cpu = "arm"
+arm_version = 7
+arm_use_neon = true
+is_debug = false
+is_official_build = true
+symbol_level = 0
+enable_nacl = false
+enable_remoting = false
+enable_printing = false
+enable_pdf = false
+enable_extensions = false
+enable_plugins = false
+enable_background_mode = false
+proprietary_codecs = false
+ffmpeg_branding = "Chromium"
+android_channel = "stable"

@@ -1,0 +1,19 @@
+# Experimental Embedded Linux RISC-V 64 (RV64GC) Chromium Content profile.
+# Requires kernel seccomp-bpf + Mesa/DRM or Ozone headless framebuffer on target board.
+target_os = "linux"
+target_cpu = "riscv64"
+is_debug = false
+symbol_level = 0
+use_ozone = true
+ozone_auto_platforms = false
+ozone_platform = "headless"
+ozone_platform_headless = true
+ozone_platform_drm = true
+enable_nacl = false
+enable_remoting = false
+enable_printing = false
+enable_pdf = false
+enable_extensions = false
+enable_plugins = false
+proprietary_codecs = false
+ffmpeg_branding = "Chromium"

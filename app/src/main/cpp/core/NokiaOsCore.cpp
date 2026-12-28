@@ -1,0 +1,416 @@
+#include "NokiaOsCore.hpp"
+#include <algorithm>
+#include <span>
+#include <sstream>
+
+namespace nokia {
+
+namespace {
+constexpr uint32_t packRgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) noexcept {
+    // Little-endian RGBA8888 byte order [R, G, B, A]
+    return static_cast<uint32_t>(r) |
+           (static_cast<uint32_t>(g) << 8) |
+           (static_cast<uint32_t>(b) << 16) |
+           (static_cast<uint32_t>(a) << 24);
+}
+
+inline void fillRect(
+    std::span<uint32_t> buf,
+    int32_t stride,
+    int32_t maxW,
+    int32_t maxH,
+    int32_t x,
+    int32_t y,
+    int32_t w,
+    int32_t h,
+    uint32_t color
+) {
+    const int32_t x0 = std::max(0, x);
+    const int32_t y0 = std::max(0, y);
+    const int32_t x1 = std::min(maxW, x + w);
+    const int32_t y1 = std::min(maxH, y + h);
+    if (x0 >= x1 || y0 >= y1) return;
+    for (int32_t py = y0; py < y1; ++py) {
+        const size_t rowOffset = static_cast<size_t>(py) * static_cast<size_t>(stride);
+        if (rowOffset + static_cast<size_t>(x1) > buf.size()) break;
+        auto row = buf.subspan(rowOffset + static_cast<size_t>(x0), static_cast<size_t>(x1 - x0));
+        std::fill(row.begin(), row.end(), color);
+    }
+}
+} // namespace
+
+NokiaOsCore::NokiaOsCore(NokiaHalDevice hal) : hal_(hal) {
+    nokia_hal_key_queue_init(&keyQueue_);
+    activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, 128, 160, ScaleMode::ADAPTIVE);
+}
+
+NokiaOsCore::~NokiaOsCore() {
+    if (hal_.display.shutdown) {
+        hal_.display.shutdown(hal_.user_ctx);
+    }
+}
+
+uint64_t NokiaOsCore::halMonotonicMs() const {
+    return hal_.timer.monotonic_ms ? hal_.timer.monotonic_ms(hal_.user_ctx) : 0ULL;
+}
+
+void NokiaOsCore::initialize(int32_t physW, int32_t physH, int32_t dpi) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_) {
+        if (hal_.display.init) {
+            int32_t hwW = physW;
+            int32_t hwH = physH;
+            int32_t hwDpi = dpi;
+            hal_.display.init(hal_.user_ctx, &hwW, &hwH, &hwDpi);
+            if (physW <= 0) physW = hwW;
+            if (physH <= 0) physH = hwH;
+            if (dpi <= 0) dpi = hwDpi;
+        }
+        bootTimeMs_ = halMonotonicMs();
+        initialized_ = true;
+    }
+    physW_ = physW > 0 ? physW : 512;
+    physH_ = physH > 0 ? physH : 640;
+    dpi_ = dpi > 0 ? dpi : 240;
+    activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, 128, 160, activeMetrics_.mode);
+    state_ = OsLifecycleState::READY;
+    if (hal_.power.set_power_mode) {
+        hal_.power.set_power_mode(hal_.user_ctx, NOKIA_HW_POWER_ACTIVE);
+    }
+}
+
+namespace {
+constexpr uint32_t kBootJournalMagic = 0x4E4B4254U; // 'NKBT'
+constexpr const char* kBootJournalFile = "nokia_boot_journal.bin";
+
+struct BootJournalDisk {
+    uint32_t magic;
+    uint32_t failureCount;
+    uint8_t uncleanPending;
+    uint8_t crashFlag;
+    uint8_t lastMode;
+    uint8_t reserved;
+};
+} // namespace
+
+void NokiaOsCore::loadBootJournalUnlocked() {
+    if (bootJournalLoaded_) return;
+    bootJournalLoaded_ = true;
+    if (!hal_.storage.exists || !hal_.storage.read_bytes) return;
+    if (!hal_.storage.exists(hal_.user_ctx, kBootJournalFile)) return;
+    BootJournalDisk disk{};
+    const int32_t read = hal_.storage.read_bytes(
+        hal_.user_ctx,
+        kBootJournalFile,
+        reinterpret_cast<uint8_t*>(&disk),
+        sizeof(disk)
+    );
+    if (read == static_cast<int32_t>(sizeof(disk)) && disk.magic == kBootJournalMagic) {
+        bootFailureCount_ = disk.failureCount;
+        uncleanBootPending_ = (disk.uncleanPending != 0U);
+        crashFlag_ = (disk.crashFlag != 0U);
+        if (disk.lastMode <= static_cast<uint8_t>(NokiaBootMode::CRASH_RECOVERY)) {
+            activeBootMode_ = static_cast<NokiaBootMode>(disk.lastMode);
+        }
+    }
+}
+
+void NokiaOsCore::persistBootJournalUnlocked() const {
+    if (!hal_.storage.write_bytes) return;
+    const BootJournalDisk disk{
+        .magic = kBootJournalMagic,
+        .failureCount = bootFailureCount_,
+        .uncleanPending = uncleanBootPending_ ? static_cast<uint8_t>(1U) : static_cast<uint8_t>(0U),
+        .crashFlag = crashFlag_ ? static_cast<uint8_t>(1U) : static_cast<uint8_t>(0U),
+        .lastMode = static_cast<uint8_t>(activeBootMode_),
+        .reserved = 0U
+    };
+    hal_.storage.write_bytes(
+        hal_.user_ctx,
+        kBootJournalFile,
+        reinterpret_cast<const uint8_t*>(&disk),
+        sizeof(disk)
+    );
+}
+
+NokiaBootMode NokiaOsCore::beginBoot(NokiaBootMode requestedMode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loadBootJournalUnlocked();
+    bootTimeMs_ = halMonotonicMs();
+
+    if (uncleanBootPending_) {
+        bootFailureCount_ += 1U;
+    }
+
+    NokiaBootMode resolved = requestedMode;
+    if (requestedMode != NokiaBootMode::RECOVERY &&
+        (crashFlag_ || bootFailureCount_ >= 2U)) {
+        resolved = NokiaBootMode::CRASH_RECOVERY;
+    }
+
+    activeBootMode_ = resolved;
+    uncleanBootPending_ = true;
+    state_ = (resolved == NokiaBootMode::RECOVERY) ? OsLifecycleState::RECOVERY :
+             (resolved == NokiaBootMode::CRASH_RECOVERY) ? OsLifecycleState::CRASH_RECOVERY :
+             OsLifecycleState::BOOTING;
+    persistBootJournalUnlocked();
+    return resolved;
+}
+
+void NokiaOsCore::markBootHealthy() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loadBootJournalUnlocked();
+    bootFailureCount_ = 0U;
+    uncleanBootPending_ = false;
+    crashFlag_ = false;
+    state_ = OsLifecycleState::READY;
+    persistBootJournalUnlocked();
+}
+
+void NokiaOsCore::recordCrashMarker() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loadBootJournalUnlocked();
+    bootFailureCount_ += 1U;
+    crashFlag_ = true;
+    uncleanBootPending_ = false;
+    state_ = OsLifecycleState::CRASH_RECOVERY;
+    persistBootJournalUnlocked();
+}
+
+void NokiaOsCore::shutdownCleanly() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    loadBootJournalUnlocked();
+    torchOn_ = false;
+    if (hal_.power.set_torch) {
+        hal_.power.set_torch(hal_.user_ctx, false);
+    }
+    uncleanBootPending_ = false;
+    crashFlag_ = false;
+    bootFailureCount_ = 0U;
+    state_ = OsLifecycleState::POWER_OFF;
+    persistBootJournalUnlocked();
+    if (hal_.power.set_power_mode) {
+        hal_.power.set_power_mode(hal_.user_ctx, NOKIA_HW_POWER_OFF);
+    }
+}
+
+void NokiaOsCore::setLifecycleState(OsLifecycleState state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    state_ = state;
+    if (hal_.power.set_power_mode) {
+        const NokiaHwPowerMode hwMode =
+            (state == OsLifecycleState::POWER_OFF) ? NOKIA_HW_POWER_OFF :
+            (state == OsLifecycleState::SLEEP) ? NOKIA_HW_POWER_SLEEP :
+            NOKIA_HW_POWER_ACTIVE;
+        hal_.power.set_power_mode(hal_.user_ctx, hwMode);
+    }
+}
+
+OsLifecycleState NokiaOsCore::lifecycleState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_;
+}
+
+NokiaBootMode NokiaOsCore::activeBootMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return activeBootMode_;
+}
+
+uint32_t NokiaOsCore::bootFailureCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return bootFailureCount_;
+}
+
+void NokiaOsCore::setPhysicalDisplay(int32_t physW, int32_t physH, int32_t dpi) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    physW_ = physW > 0 ? physW : physW_;
+    physH_ = physH > 0 ? physH : physH_;
+    dpi_ = dpi > 0 ? dpi : dpi_;
+    activeMetrics_ = NokiaDisplayEngine::computeViewport(
+        physW_, physH_, dpi_,
+        activeMetrics_.logicalW, activeMetrics_.logicalH, activeMetrics_.mode
+    );
+}
+
+DisplayMetrics NokiaOsCore::resolveAppViewport(int32_t targetLogicalW, int32_t targetLogicalH, ScaleMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, targetLogicalW, targetLogicalH, mode);
+    return activeMetrics_;
+}
+
+DisplayMetrics NokiaOsCore::currentViewport() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return activeMetrics_;
+}
+
+void NokiaOsCore::setDisplayBrightness(uint8_t percent) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.display.set_brightness) {
+        hal_.display.set_brightness(hal_.user_ctx, percent);
+    }
+}
+
+void NokiaOsCore::pushKey(NokiaKeyCode code, bool pressed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    nokia_hal_key_queue_push(&keyQueue_, code, pressed, halMonotonicMs());
+    keyCount_++;
+}
+
+bool NokiaOsCore::pollKey(NokiaHalKeyEvent& outEvent) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.input.poll_key && hal_.input.poll_key(hal_.user_ctx, &outEvent)) {
+        return true;
+    }
+    return nokia_hal_key_queue_pop(&keyQueue_, &outEvent);
+}
+
+uint64_t NokiaOsCore::totalKeyEvents() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return keyCount_;
+}
+
+void NokiaOsCore::playBeep(uint32_t freqHz, uint32_t durationMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.audio.beep) {
+        hal_.audio.beep(hal_.user_ctx, freqHz, durationMs);
+    }
+}
+
+void NokiaOsCore::vibrate(uint32_t durationMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.power.vibrate) {
+        hal_.power.vibrate(hal_.user_ctx, durationMs);
+    }
+}
+
+void NokiaOsCore::setTorch(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    torchOn_ = enabled;
+    if (hal_.power.set_torch) {
+        hal_.power.set_torch(hal_.user_ctx, enabled);
+    }
+}
+
+bool NokiaOsCore::toggleTorch() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    torchOn_ = !torchOn_;
+    if (hal_.power.set_torch) {
+        hal_.power.set_torch(hal_.user_ctx, torchOn_);
+    }
+    return torchOn_;
+}
+
+bool NokiaOsCore::isTorchOn() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.power.get_torch) {
+        return hal_.power.get_torch(hal_.user_ctx);
+    }
+    return torchOn_;
+}
+
+uint8_t NokiaOsCore::batteryPercent() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.power.get_battery_percent ? hal_.power.get_battery_percent(hal_.user_ctx) : 100;
+}
+
+bool NokiaOsCore::isCharging() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.power.is_charging ? hal_.power.is_charging(hal_.user_ctx) : false;
+}
+
+uint64_t NokiaOsCore::uptimeMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_ || bootTimeMs_ == 0) return 0ULL;
+    const uint64_t now = halMonotonicMs();
+    return now >= bootTimeMs_ ? (now - bootTimeMs_) : 0ULL;
+}
+
+void NokiaOsCore::renderAdaptiveCanvas(
+    uint32_t* rgbaPixels,
+    int32_t stridePixels,
+    int32_t bufWidth,
+    int32_t bufHeight,
+    int32_t targetLogicalW,
+    int32_t targetLogicalH,
+    ScaleMode mode,
+    int32_t tick
+) {
+    if (!rgbaPixels || bufWidth <= 0 || bufHeight <= 0 || stridePixels < bufWidth) return;
+
+    DisplayMetrics m;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        m = NokiaDisplayEngine::computeViewport(bufWidth, bufHeight, dpi_, targetLogicalW, targetLogicalH, mode);
+        activeMetrics_ = m;
+    }
+
+    const size_t totalPixels = static_cast<size_t>(stridePixels) * static_cast<size_t>(bufHeight);
+    const std::span<uint32_t> pixelSpan(rgbaPixels, totalPixels);
+
+    // Clear physical screen outside resolved viewport
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, 0, 0, bufWidth, bufHeight, packRgba(10, 18, 28));
+
+    // Fill active compositor viewport
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX, m.vpY, m.vpW, m.vpH, packRgba(15, 35, 52));
+
+    // Adaptive density-calibrated grid
+    const int32_t stepX = std::max(12, m.vpW / std::max(8, m.logicalW / 16));
+    const int32_t stepY = std::max(12, m.vpH / std::max(8, m.logicalH / 16));
+    const uint32_t gridCol = packRgba(26, 62, 90);
+    for (int32_t x = m.vpX; x < m.vpX + m.vpW; x += stepX) {
+        fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, x, m.vpY, 1, m.vpH, gridCol);
+    }
+    for (int32_t y = m.vpY; y < m.vpY + m.vpH; y += stepY) {
+        fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX, y, m.vpW, 1, gridCol);
+    }
+
+    // Viewport safe-area border
+    const uint32_t borderCol = packRgba(11, 87, 208);
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX, m.vpY, m.vpW, 3, borderCol);
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX, m.vpY + m.vpH - 3, m.vpW, 3, borderCol);
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX, m.vpY, 3, m.vpH, borderCol);
+    fillRect(pixelSpan, stridePixels, bufWidth, bufHeight, m.vpX + m.vpW - 3, m.vpY, 3, m.vpH, borderCol);
+
+    // Responsive test sprite inside viewport
+    const int32_t boxSize = std::max(14, std::min(m.vpW, m.vpH) / 9);
+    const int32_t spanX = std::max(1, m.vpW - boxSize - 16);
+    const int32_t spanY = std::max(1, m.vpH - boxSize - 16);
+    int32_t px = (tick * 7) % (spanX * 2);
+    if (px > spanX) px = spanX * 2 - px;
+    int32_t py = (tick * 5) % (spanY * 2);
+    if (py > spanY) py = spanY * 2 - py;
+
+    fillRect(
+        pixelSpan, stridePixels, bufWidth, bufHeight,
+        m.vpX + 8 + px, m.vpY + 8 + py, boxSize, boxSize,
+        packRgba(52, 211, 153)
+    );
+
+    if (hal_.display.present_rgba) {
+        hal_.display.present_rgba(hal_.user_ctx, rgbaPixels, bufWidth, bufHeight);
+    }
+}
+
+std::string NokiaOsCore::telemetrySummary() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uint64_t upSec = 0;
+    if (initialized_ && bootTimeMs_ > 0) {
+        const uint64_t now = halMonotonicMs();
+        if (now >= bootTimeMs_) upSec = (now - bootTimeMs_) / 1000ULL;
+    }
+    const uint8_t bat = hal_.power.get_battery_percent ? hal_.power.get_battery_percent(hal_.user_ctx) : 100;
+    std::ostringstream os;
+    os << "NokiaOS Core (Pure C++20) | HAL: "
+       << (hal_.backend_name ? hal_.backend_name : "Unbound")
+       << " | Phys: " << activeMetrics_.physicalW << "x" << activeMetrics_.physicalH
+       << " @ " << activeMetrics_.densityDpi << "dpi"
+       << " | Logical: " << activeMetrics_.logicalW << "x" << activeMetrics_.logicalH
+       << " (" << activeMetrics_.scalePercent << "%)"
+       << " | Bat: " << static_cast<int>(bat) << "%"
+       << " | Torch: " << (torchOn_ ? "ON" : "OFF")
+       << " | Keys: " << keyCount_
+       << " | Up: " << upSec << "s";
+    return os.str();
+}
+
+} // namespace nokia
