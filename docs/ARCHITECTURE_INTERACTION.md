@@ -16,7 +16,7 @@ This document covers the architecture of the physical-keypad-friendly Clipboard,
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ Portable Kotlin Interaction Services                               │
 │  • NokiaClipboard (AndroidClipboardBackend / InMemoryClipboard)    │
-│  • NokiaShare (AndroidShareProvider / UnsupportedShareProvider)    │
+│  • NokiaShare (Nokia OS native Share Sheet / UnsupportedProvider)  │
 │  • BrowserClipboardPolicy (HTTPS, user activation, origin perms)   │
 │  • NokiaTextEditor (BreakIterator grapheme-safe, undo/redo)        │
 │  • NokiaAccessibility (AccessibilityManager + optional TTS)        │
@@ -32,7 +32,7 @@ This document covers the architecture of the physical-keypad-friendly Clipboard,
                           │ C17 Provider Interfaces
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ HAL / Platform Services (`hal/nokia_platform_services.h`)          │
-│  • Android: JNI bridge + ClipboardManager + ACTION_SEND + A11y     │
+│  • Android: JNI bridge + ClipboardManager + native Share Sheet     │
 │  • Embedded Linux: `platform/linux/nokia_platform_services_linux.c`│
 │    (desktop-agnostic default in-memory backend with zeroing on     │
 │     overwrite/clear + pluggable X11/Wayland/D-Bus provider hooks)  │
@@ -94,7 +94,7 @@ Accessible via **Settings → Accessibility** (`AccessibilitySettings`):
 ## 6. Verification Scope & Current Status
 
 - **Verified via Android Gradle/NDK build**: `libnokia_os.so` (C++20 / C17) and Kotlin/Compose APK compile cleanly.
-- **Verified via Robolectric JVM unit tests (`@Config(sdk = [36])`)**: `UniversalInteractionTest` (20 scenarios) plus existing project unit tests.
+- **Verified via Robolectric JVM unit tests (`@Config(sdk = [36])`)**: 21 test suites / 122 tests passing (`UniversalInteractionTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, and all other project suites).
 - **Not verified in this container**:
   - Host glibc Linux CTest executable (`nokia_os_native_test`) was updated for the new C++20/C17 modules, but no host `g++`/`cmake` toolchain is installed in this container.
   - Physical Embedded Linux hardware, X11/Wayland/D-Bus clipboard daemons, and live TalkBack/TTS hardware devices were not tested.

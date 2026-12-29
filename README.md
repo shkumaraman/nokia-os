@@ -2,6 +2,15 @@
   <img src="docs/nokia_os_banner.jpg" alt="Nokia OS — Series 40 • C++20 Core • J2ME" width="100%" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/shkumaraman/nokia-os/actions/workflows/build.yml"><img src="https://github.com/shkumaraman/nokia-os/actions/workflows/build.yml/badge.svg" alt="Build Status" /></a>
+  <img src="https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat&logo=android&logoColor=white" alt="Android API 24+" />
+  <img src="https://img.shields.io/badge/Core-C%2B%2B20%20%7C%20C17%20HAL-00599C?style=flat&logo=cplusplus&logoColor=white" alt="C++20 | C17 HAL" />
+  <img src="https://img.shields.io/badge/UI-Kotlin%20%7C%20Compose-7F52FF?style=flat&logo=kotlin&logoColor=white" alt="Kotlin | Compose" />
+  <img src="https://img.shields.io/badge/J2ME-CLDC%201.1%20%2F%20MIDP%202.0-0B57D0?style=flat" alt="J2ME CLDC 1.1 / MIDP 2.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=flat" alt="License Apache 2.0" /></a>
+</p>
+
 # Nokia OS (Nokia 112FE — Series 40)
 
 A keypad-driven **Nokia OS (Nokia Series 40 / S40)** operating system modelled on the Nokia 112FE — built with a portable **C++20 Core + C17 HAL** (`hal/nokia_hal.h`, Linux sysfs/evdev & Android host backends) and a Jetpack Compose / Room / WebView runtime environment. Designed so the OS UI stays self-contained inside Nokia OS and never bounces users out to Android Settings.
