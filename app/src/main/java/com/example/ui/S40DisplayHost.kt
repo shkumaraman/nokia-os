@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.webkit.ValueCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +37,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.FileItemEntity
+import com.example.platform.S40FilePicker
+import com.example.platform.S40PickKind
 import com.example.engine.FileStorageEngine
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AlarmEntity
@@ -178,6 +186,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val browserReloadEvent by vm.browserReloadEvent.collectAsStateWithLifecycle()
     val browserStopEvent by vm.browserStopEvent.collectAsStateWithLifecycle()
     val browserInjectTextEvent by vm.browserInjectTextEvent.collectAsStateWithLifecycle()
+    val bodyEditorState by vm.bodyEditorState.collectAsStateWithLifecycle()
+    val recipientEditorState by vm.recipientEditorState.collectAsStateWithLifecycle()
+    val addressEditorState by vm.addressEditorState.collectAsStateWithLifecycle()
+    val browserPointerState by vm.browserPointerState.collectAsStateWithLifecycle()
+    val browserSelectionState by vm.browserSelectionState.collectAsStateWithLifecycle()
+    val browserReadSelectionEvent by vm.browserReadSelectionEvent.collectAsStateWithLifecycle()
+    val browserPastePageEvent by vm.browserPastePageEvent.collectAsStateWithLifecycle()
+    val browserInspectPointerEvent by vm.browserInspectPointerEvent.collectAsStateWithLifecycle()
     val contactSearch by vm.contactSearch.collectAsStateWithLifecycle()
     val contactEditDraft by vm.contactEditDraft.collectAsStateWithLifecycle()
     val profileDraft by vm.profileDraft.collectAsStateWithLifecycle()
@@ -192,14 +208,86 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val hasAlarm = alarms.any { it.isEnabled }
     val isStandby = screen is S40Screen.Standby
 
-    var pendingImportFolder by remember { mutableStateOf<String?>(null) }
-    val importFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    var pendingImport by remember { mutableStateOf<PendingImportRequest?>(null) }
+    var pendingBrowserFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val handleImportedUri: (Uri?) -> Unit = { uri ->
+        val req = pendingImport
+        pendingImport = null
         if (uri != null) {
-            vm.importFileFromUri(uri, pendingImportFolder)
+            vm.importFileFromUri(
+                uri = uri,
+                preferredFolder = req?.folder,
+                autoInstallJar = req?.autoInstallJar == true,
+                onImported = req?.onImported
+            )
         }
-        pendingImportFolder = null
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = handleImportedUri
+    )
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = handleImportedUri
+    )
+
+    val browserChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = pendingBrowserFileCallback
+        pendingBrowserFileCallback = null
+        if (callback != null) {
+            val uris = S40FilePicker.parseFileChooserResult(result.resultCode, result.data)
+            callback.onReceiveValue(uris)
+        }
+    }
+
+    val isInBrowser = screen is S40Screen.WebBrowserView
+    DisposableEffect(isInBrowser) {
+        onDispose {
+            if (!isInBrowser) {
+                pendingBrowserFileCallback?.onReceiveValue(null)
+                pendingBrowserFileCallback = null
+            }
+        }
+    }
+
+    fun launchPicker(
+        kind: S40PickKind,
+        folder: String? = null,
+        autoInstallJar: Boolean = false,
+        onImported: ((FileItemEntity) -> Unit)? = null
+    ) {
+        pendingImport = PendingImportRequest(folder, autoInstallJar, onImported)
+        try {
+            when (kind) {
+                S40PickKind.IMAGE -> photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+                S40PickKind.VIDEO -> photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+                S40PickKind.MEDIA -> photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+                S40PickKind.ALL, S40PickKind.AUDIO, S40PickKind.JAVA_APP, S40PickKind.DOCUMENT -> {
+                    importFileLauncher.launch(S40FilePicker.mimeTypesFor(kind))
+                }
+            }
+        } catch (_: ActivityNotFoundException) {
+            try {
+                importFileLauncher.launch(S40FilePicker.mimeTypesFor(kind))
+            } catch (_: Exception) {
+                pendingImport = null
+                vm.showToast("No file picker available")
+            }
+        } catch (_: Exception) {
+            pendingImport = null
+            vm.showToast("Unable to open picker")
+        }
     }
 
     // Exact item count per screen so D-pad Up/Down strictly stays in bounds and wraps cleanly
@@ -219,7 +307,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.CallLogList -> callLogs.count { s.filter == "ALL" || it.type == s.filter }
             is S40Screen.CallTimers -> 4
             is S40Screen.DataCounters -> 2
-            is S40Screen.SettingsHome -> 19
+            is S40Screen.SettingsHome -> 20
             is S40Screen.ProfilesList -> S40ProfileId.entries.size
             is S40Screen.ProfileEdit -> 7
             is S40Screen.TonesSettings -> 8
@@ -238,6 +326,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.EnhancementsSettings -> 3
             is S40Screen.ConfigSettings -> 5
             is S40Screen.SecuritySettings -> 6
+            is S40Screen.AccessibilitySettings -> 8
             is S40Screen.BootSettings -> 8
             is S40Screen.MemoryStatus -> 6
             is S40Screen.MessageTemplates -> 7
@@ -476,6 +565,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     { vm.navigateTo(S40Screen.EnhancementsSettings) },
                     { vm.navigateTo(S40Screen.ConfigSettings) },
                     { vm.navigateTo(S40Screen.SecuritySettings) },
+                    { vm.navigateTo(S40Screen.AccessibilitySettings) },
                     { vm.navigateTo(S40Screen.PermissionManagerScreen) },
                     { vm.navigateTo(S40Screen.BootSettings) },
                     { vm.navigateTo(S40Screen.SimServices) },
@@ -555,7 +645,22 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     vm.toggleVideoRecord()
                 }
             }
-            is S40Screen.MusicPlayer -> vm.toggleMusicPlay()
+            is S40Screen.MusicPlayer -> {
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        listOf(
+                            ContextOption("play", if (media.isPlaying) "Pause" else "Play") { vm.toggleMusicPlay() },
+                            ContextOption("next", "Next track") { vm.nextMusicTrack(+1) },
+                            ContextOption("prev", "Previous track") { vm.nextMusicTrack(-1) },
+                            ContextOption("imp", "Import audio") { launchPicker(S40PickKind.AUDIO, folder = "Music") },
+                            ContextOption("eq", "Equalizer") { vm.navigateTo(S40Screen.EqualizerSettings) },
+                            ContextOption("files", "Music folder") { vm.navigateTo(S40Screen.FileManagerFolder("Music")) }
+                        )
+                    )
+                } else {
+                    vm.toggleMusicPlay()
+                }
+            }
             is S40Screen.FmRadio -> {
                 if (isLeftSoft) {
                     vm.setContextMenu(
@@ -581,6 +686,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         vm.setContextMenu(
                             listOf(
                                 ContextOption("reply", "Reply") { vm.navigateTo(S40Screen.MessageCompose("SMS", msg.senderOrRecipient)) },
+                                ContextOption("copy_msg", "Copy message") {
+                                    val res = com.example.platform.NokiaClipboard.copyText(msg.body)
+                                    vm.showToast(if (res.isSuccess) "Copied" else res.message, 900L)
+                                },
+                                ContextOption("share_msg", "Share message") {
+                                    val res = com.example.platform.NokiaShare.shareText(msg.body, msg.senderOrRecipient)
+                                    vm.showToast(res.message, 1000L)
+                                },
                                 ContextOption("del", "Delete") { vm.deleteMessage(msg); vm.navigateBack() }
                             )
                         )
@@ -592,13 +705,32 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.MessageCompose -> {
                 if (isLeftSoft) {
                     vm.setContextMenu(
-                        listOf(
-                            ContextOption("send", "Send") { vm.sendComposedMessage(s) },
-                            ContextOption("rcpt", "Add recipient") { vm.navigateTo(S40Screen.MessageSendTo(s.type)) },
-                            ContextOption("save", "Save") { vm.saveMessageToSaved(s.type) },
-                            ContextOption("draft", "Save to Drafts") { vm.saveMessageAsDraft(s.type) },
-                            ContextOption("tpl", "Insert template") { vm.navigateTo(S40Screen.MessageTemplates) }
-                        )
+                        buildList {
+                            add(ContextOption("send", "Send") { vm.sendComposedMessage(s) })
+                            add(ContextOption("rcpt", "Add recipient") { vm.navigateTo(S40Screen.MessageSendTo(s.type)) })
+                            add(ContextOption("att", "Attach file") {
+                                launchPicker(S40PickKind.ALL) { imported ->
+                                    val tag = "[${imported.name} (${FileStorageEngine.formatSize(imported.sizeKb)})]"
+                                    val current = vm.bodyEditorState.value.text
+                                    val updated = if (current.isBlank()) tag else "$current\n$tag"
+                                    vm.setTextBuffer(updated)
+                                    vm.showToast("Attached ${imported.name}")
+                                }
+                            })
+                            add(ContextOption("att_img", "Attach photo / video") {
+                                launchPicker(S40PickKind.MEDIA, folder = "Images") { imported ->
+                                    val tag = "[${imported.name} (${FileStorageEngine.formatSize(imported.sizeKb)})]"
+                                    val current = vm.bodyEditorState.value.text
+                                    val updated = if (current.isBlank()) tag else "$current\n$tag"
+                                    vm.setTextBuffer(updated)
+                                    vm.showToast("Attached ${imported.name}")
+                                }
+                            })
+                            add(ContextOption("save", "Save") { vm.saveMessageToSaved(s.type) })
+                            add(ContextOption("draft", "Save to Drafts") { vm.saveMessageAsDraft(s.type) })
+                            add(ContextOption("tpl", "Insert template") { vm.navigateTo(S40Screen.MessageTemplates) })
+                            addAll(vm.buildTextEditorContextOptions(allowShare = true))
+                        }
                     )
                 } else vm.sendComposedMessage(s)
             }
@@ -650,8 +782,30 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.NoteEdit -> {
                 val ex = notes.find { it.id == s.noteId }
-                vm.saveNote((ex ?: com.example.data.NoteEntity(title = "Note", body = textBuf)).copy(body = textBuf, updatedAt = System.currentTimeMillis()))
-                vm.navigateBack()
+                val saveCurrentNote = {
+                    val bodyText = bodyEditorState.text
+                    vm.saveNote(
+                        (ex ?: com.example.data.NoteEntity(title = "Note", body = bodyText))
+                            .copy(body = bodyText, updatedAt = System.currentTimeMillis())
+                    )
+                    vm.navigateBack()
+                }
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            add(ContextOption("save", "Save") { saveCurrentNote() })
+                            addAll(vm.buildTextEditorContextOptions(allowShare = true))
+                            if (ex != null) {
+                                add(ContextOption("del_note", "Delete note") {
+                                    vm.deleteNote(ex)
+                                    vm.navigateBack()
+                                })
+                            }
+                        }
+                    )
+                } else {
+                    saveCurrentNote()
+                }
             }
             is S40Screen.GalleryHome -> {
                 val mediaItems = files.filter { it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" }
@@ -663,10 +817,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 add(ContextOption("open", "Open") { vm.navigateTo(S40Screen.FileDetail(f.id)) })
                             }
                             add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
-                            add(ContextOption("imp", "Import photo") {
-                                pendingImportFolder = "Images"
-                                importFileLauncher.launch(arrayOf("image/*", "video/*"))
-                            })
+                            add(ContextOption("imp_img", "Import photo") { launchPicker(S40PickKind.IMAGE, folder = "Images") })
+                            add(ContextOption("imp_vid", "Import video") { launchPicker(S40PickKind.VIDEO, folder = "Videos") })
+                            add(ContextOption("imp_media", "Import photo/video") { launchPicker(S40PickKind.MEDIA) })
                             add(ContextOption("files", "Open Files") { vm.navigateTo(S40Screen.FileManagerHome) })
                             if (f != null) {
                                 add(ContextOption("det", "Details") {
@@ -691,13 +844,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     vm.setContextMenu(
                         listOf(
                             ContextOption("open", "Open") { vm.navigateTo(S40Screen.FileManagerFolder(folder)) },
-                            ContextOption("imp", "Import file") {
-                                pendingImportFolder = null
-                                importFileLauncher.launch(arrayOf("*/*"))
-                            },
-                            ContextOption("impjar", "Import .jar app") {
-                                pendingImportFolder = "Apps"
-                                importFileLauncher.launch(arrayOf("*/*"))
+                            ContextOption("imp", "Import any file") { launchPicker(S40PickKind.ALL) },
+                            ContextOption("imp_media", "Import photo/video") { launchPicker(S40PickKind.MEDIA) },
+                            ContextOption("imp_aud", "Import audio") { launchPicker(S40PickKind.AUDIO, folder = "Music") },
+                            ContextOption("imp_doc", "Import document") { launchPicker(S40PickKind.DOCUMENT, folder = "Others") },
+                            ContextOption("impjar", "Install .jar / .jad") {
+                                launchPicker(S40PickKind.JAVA_APP, folder = "Apps", autoInstallJar = true)
                             },
                             ContextOption("mem", "Memory status") {
                                 val usedKb = (FileStorageEngine.totalUsedBytes(context) / 1024L).toInt()
@@ -732,10 +884,28 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             if (f != null) {
                                 add(ContextOption("open", if (isJar) "View manifest" else "Open") { vm.navigateTo(S40Screen.FileDetail(f.id)) })
                             }
-                            add(ContextOption("imp", if (folderName == "Apps") "Import .jar" else "Import file") {
-                                pendingImportFolder = folderName
-                                importFileLauncher.launch(arrayOf("*/*"))
-                            })
+                            when (folderName) {
+                                "Apps" -> add(ContextOption("imp_jar", "Pick .jar / .jad") {
+                                    launchPicker(S40PickKind.JAVA_APP, folder = "Apps", autoInstallJar = true)
+                                })
+                                "Images", "Graphics" -> add(ContextOption("imp_img", "Import photo") {
+                                    launchPicker(S40PickKind.IMAGE, folder = folderName)
+                                })
+                                "Videos" -> add(ContextOption("imp_vid", "Import video") {
+                                    launchPicker(S40PickKind.VIDEO, folder = "Videos")
+                                })
+                                "Music", "Tones" -> add(ContextOption("imp_aud", "Import audio") {
+                                    launchPicker(S40PickKind.AUDIO, folder = folderName)
+                                })
+                                else -> add(ContextOption("imp", "Import file") {
+                                    launchPicker(S40PickKind.ALL, folder = folderName)
+                                })
+                            }
+                            if (folderName != "Others") {
+                                add(ContextOption("imp_any", "Import any file") {
+                                    launchPicker(S40PickKind.ALL, folder = folderName)
+                                })
+                            }
                             if (folderName == "Images") {
                                 add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
                             }
@@ -841,6 +1011,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     }))
                                 })
                             }
+                            add(ContextOption("pick_jar", "Install .jar / .jad") {
+                                launchPicker(S40PickKind.JAVA_APP, folder = "Apps", autoInstallJar = true)
+                            })
                             add(ContextOption("files", "Install from Files") { vm.navigateTo(S40Screen.FileManagerFolder("Apps")) })
                         }
                     )
@@ -879,6 +1052,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 val target = if (typed.isNotEmpty()) typed else (pickedUrl ?: settings.browserHome)
                                 vm.submitBrowserAddress(target)
                             })
+                            addAll(vm.buildTextEditorContextOptions(allowShare = true))
                             add(ContextOption("mode", "Mode: ${browserAddressEditor.inputMode.badge}") {
                                 vm.setBrowserAddressInputMode(browserAddressEditor.inputMode.next())
                             })
@@ -895,9 +1069,33 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.WebBrowserView -> {
                 if (isLeftSoft) {
+                    val activeLinkHref = browserPointerState.hoveredHref
+                        .ifBlank { browserSelectionState.focusedLinkHref }
+                        .ifBlank { browserFocusHighlight.href }
+                    val activeLinkLabel = browserPointerState.hoveredLabel
+                        .ifBlank { browserFocusHighlight.label }
                     vm.setContextMenu(
                         buildList {
                             add(ContextOption("go", "Go to address (0)") { vm.openBrowserAddressBar("") })
+                            add(
+                                ContextOption(
+                                    "ptr_mode",
+                                    if (browserPointerState.isVisible) "Pointer mode: On" else "Pointer mode: Off"
+                                ) { vm.toggleBrowserPointerMode() }
+                            )
+                            if (activeLinkHref.isNotBlank()) {
+                                add(ContextOption("copy_link", "Copy Link") { vm.requestBrowserCopyUrl(activeLinkHref) })
+                                add(ContextOption("share_link", "Share Link") { vm.requestBrowserShareUrl(activeLinkHref, activeLinkLabel.ifBlank { "Link" }) })
+                            }
+                            add(ContextOption("copy_url", "Copy Page URL") { vm.requestBrowserCopyUrl(browserUrl) })
+                            add(ContextOption("share_url", "Share Page URL") {
+                                vm.requestBrowserShareUrl(browserUrl, browserPageInfo.title.ifBlank { "Webpage" })
+                            })
+                            add(ContextOption("copy_sel", "Copy Selected Text") { vm.requestBrowserCopySelectedText() })
+                            add(ContextOption("share_sel", "Share Selected Text") { vm.requestBrowserShareSelectedText() })
+                            if (com.example.platform.NokiaClipboard.hasText()) {
+                                add(ContextOption("paste_page", "Paste") { vm.requestBrowserPasteIntoPage() })
+                            }
                             if (browserPageInfo.isLoading) {
                                 add(ContextOption("stop", "Stop loading") { vm.triggerBrowserStop() })
                             } else {
@@ -1026,7 +1224,21 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.WallpaperPicker -> {
                 val all = com.example.model.S40Wallpaper.entries
                 val w = all.getOrNull(selectedIndex.coerceIn(0, all.lastIndex))
-                if (w != null) {
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (w != null) {
+                                add(ContextOption("apply", "Apply ${w.displayName}") {
+                                    vm.setSetting("wallpaper", w.id)
+                                    vm.showToast("${w.displayName} applied")
+                                })
+                            }
+                            add(ContextOption("imp_photo", "Import photo to Gallery") {
+                                launchPicker(S40PickKind.IMAGE, folder = "Images")
+                            })
+                        }
+                    )
+                } else if (w != null) {
                     vm.setSetting("wallpaper", w.id)
                     vm.showToast("${w.displayName} applied")
                 }
@@ -1065,7 +1277,23 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 val pkg = if (installablePackagePresets.isNotEmpty()) {
                     installablePackagePresets.getOrNull(selectedIndex.coerceIn(0, installablePackagePresets.lastIndex))
                 } else null
-                if (pkg != null) {
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (pkg != null) {
+                                add(ContextOption("inst_sel", "Install ${pkg.name}") {
+                                    vm.installCustomJad(pkg.name, pkg.vendor, pkg.version, pkg.jad)
+                                })
+                            }
+                            add(ContextOption("pick_file", "Pick .jar / .jad file") {
+                                launchPicker(S40PickKind.JAVA_APP, folder = "Apps", autoInstallJar = true)
+                            })
+                            add(ContextOption("files_apps", "Open Files → Apps") {
+                                vm.navigateTo(S40Screen.FileManagerFolder("Apps"))
+                            })
+                        }
+                    )
+                } else if (pkg != null) {
                     vm.installCustomJad(pkg.name, pkg.vendor, pkg.version, pkg.jad)
                 }
             }
@@ -1304,6 +1532,33 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             vm.showToast("Code too short")
                         }
                     }))
+                }
+            }
+            is S40Screen.AccessibilitySettings -> {
+                when (selectedIndex.coerceIn(0, 7)) {
+                    0 -> vm.setSetting("a11y_high_contrast_focus", (!settings.a11yHighContrastFocus).toString())
+                    1 -> vm.setSetting("a11y_selection_highlight", (!settings.a11ySelectionHighlight).toString())
+                    2 -> {
+                        val speeds = listOf(0.7f, 1.0f, 1.5f, 2.0f, 2.5f)
+                        val curIdx = speeds.indexOfFirst { kotlin.math.abs(it - settings.a11yPointerSpeed) < 0.08f }.coerceAtLeast(0)
+                        vm.setSetting("a11y_pointer_speed", speeds[(curIdx + 1) % speeds.size].toString())
+                    }
+                    3 -> {
+                        val fs = listOf("Small", "Medium", "Large")
+                        vm.setSetting("font_size", fs[(fs.indexOf(settings.fontSize).coerceAtLeast(0) + 1) % fs.size])
+                    }
+                    4 -> {
+                        val steps = listOf(300L, 420L, 600L, 800L)
+                        val curIdx = steps.indexOf(settings.a11yLongPressMs).coerceAtLeast(0)
+                        vm.setSetting("a11y_long_press_ms", steps[(curIdx + 1) % steps.size].toString())
+                    }
+                    5 -> {
+                        val steps = listOf(80L, 140L, 200L, 260L)
+                        val curIdx = steps.indexOf(settings.a11yKeyRepeatMs).coerceAtLeast(0)
+                        vm.setSetting("a11y_key_repeat_ms", steps[(curIdx + 1) % steps.size].toString())
+                    }
+                    6 -> vm.setSetting("a11y_announcements", (!settings.a11yAnnouncements).toString())
+                    7 -> vm.setSetting("a11y_tts_enabled", (!settings.a11yTtsEnabled).toString())
                 }
             }
             is S40Screen.MessageSettings -> {
@@ -1583,7 +1838,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         vm.commitT9Word()
                                     },
                                     onSend = { vm.sendComposedMessage(cur) },
-                                    onSaveDraft = { vm.saveMessageAsDraft(cur.type) }
+                                    onSaveDraft = { vm.saveMessageAsDraft(cur.type) },
+                                    recipientEditorState = recipientEditorState,
+                                    bodyEditorState = bodyEditorState
                                 )
                                 is S40Screen.MessageSendTo -> com.example.ui.screens.MessageSendToScreen(
                                     contacts = contacts,
@@ -2140,6 +2397,44 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     onSelect = { vm.setSelectedIndex(it) }
                                 )
+                                is S40Screen.AccessibilitySettings -> SimpleSettingsListScreen(
+                                    rows = listOf(
+                                        Triple("High-contrast focus", if (settings.a11yHighContrastFocus) "On" else "Off") {
+                                            vm.setSetting("a11y_high_contrast_focus", (!settings.a11yHighContrastFocus).toString())
+                                        },
+                                        Triple("Selection highlight", if (settings.a11ySelectionHighlight) "High" else "Standard") {
+                                            vm.setSetting("a11y_selection_highlight", (!settings.a11ySelectionHighlight).toString())
+                                        },
+                                        Triple("Pointer speed", String.format(Locale.US, "%.1fx", settings.a11yPointerSpeed)) {
+                                            val speeds = listOf(0.7f, 1.0f, 1.5f, 2.0f, 2.5f)
+                                            val curIdx = speeds.indexOfFirst { kotlin.math.abs(it - settings.a11yPointerSpeed) < 0.08f }.coerceAtLeast(0)
+                                            vm.setSetting("a11y_pointer_speed", speeds[(curIdx + 1) % speeds.size].toString())
+                                        },
+                                        Triple("Text size", settings.fontSize) {
+                                            val fs = listOf("Small", "Medium", "Large")
+                                            vm.setSetting("font_size", fs[(fs.indexOf(settings.fontSize).coerceAtLeast(0) + 1) % fs.size])
+                                        },
+                                        Triple("Long-press delay", "${settings.a11yLongPressMs} ms") {
+                                            val steps = listOf(300L, 420L, 600L, 800L)
+                                            val curIdx = steps.indexOf(settings.a11yLongPressMs).coerceAtLeast(0)
+                                            vm.setSetting("a11y_long_press_ms", steps[(curIdx + 1) % steps.size].toString())
+                                        },
+                                        Triple("Key repeat delay", "${settings.a11yKeyRepeatMs} ms") {
+                                            val steps = listOf(80L, 140L, 200L, 260L)
+                                            val curIdx = steps.indexOf(settings.a11yKeyRepeatMs).coerceAtLeast(0)
+                                            vm.setSetting("a11y_key_repeat_ms", steps[(curIdx + 1) % steps.size].toString())
+                                        },
+                                        Triple("Announcements", if (settings.a11yAnnouncements) "On" else "Off") {
+                                            vm.setSetting("a11y_announcements", (!settings.a11yAnnouncements).toString())
+                                        },
+                                        Triple("Voice feedback (TTS)", if (settings.a11yTtsEnabled) "On" else "Off") {
+                                            vm.setSetting("a11y_tts_enabled", (!settings.a11yTtsEnabled).toString())
+                                        }
+                                    ),
+                                    settings = settings,
+                                    selectedIndex = selectedIndex,
+                                    onSelect = { vm.setSelectedIndex(it) }
+                                )
                                 is S40Screen.BootSettings -> BootSettingsScreen(
                                     settings = settings,
                                     selectedIndex = selectedIndex,
@@ -2333,7 +2628,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     existing = notes.find { it.id == cur.noteId },
                                     settings = settings,
                                     onSave = { vm.saveNote(it); vm.navigateBack() },
-                                    onDelete = { vm.deleteNote(it); vm.navigateBack() }
+                                    onDelete = { vm.deleteNote(it); vm.navigateBack() },
+                                    editorState = bodyEditorState,
+                                    inputModeBadge = com.example.engine.InputEngine.badgeFor(inputMode, activeWritingLang)
                                 )
                                 is S40Screen.Calculator -> CalculatorScreen(
                                     org = org,
@@ -2421,7 +2718,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     editorState = browserAddressEditor,
                                     bookmarks = bookmarks,
                                     settings = settings,
-                                    selectedIndex = selectedIndex
+                                    selectedIndex = selectedIndex,
+                                    textEditorState = addressEditorState
                                 )
                                 is S40Screen.WebBrowserView -> {
                                     if (!settings.mobileDataEnabled || settings.flightMode) {
@@ -2484,6 +2782,18 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             reloadEvent = browserReloadEvent,
                                             stopEvent = browserStopEvent,
                                             injectTextEvent = browserInjectTextEvent,
+                                            pointerState = browserPointerState,
+                                            selectionState = browserSelectionState,
+                                            readSelectionEvent = browserReadSelectionEvent,
+                                            pasteIntoPageEvent = browserPastePageEvent,
+                                            inspectPointerEvent = browserInspectPointerEvent,
+                                            onSelectionAndCaretUpdate = { hs, sel, ed, href ->
+                                                vm.onBrowserSelectionAndCaretUpdate(hs, sel, ed, href)
+                                            },
+                                            onPointerHoverResult = { t, l, h, e ->
+                                                vm.onBrowserPointerHoverResult(t, l, h, e)
+                                            },
+                                            onSelectionReadResult = { vm.onBrowserSelectionReadResult(it) },
                                             onUrlChanged = { vm.syncCurrentBrowserUrl(it) },
                                             onNavigationMeta = { u, title, prog, loading, sslWarn, errTxt, canBack, canFwd ->
                                                 vm.updateBrowserNavigationMeta(u, title, prog, loading, sslWarn, errTxt, canBack, canFwd)
@@ -2491,6 +2801,20 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             onFocusNodesScanned = { vm.onBrowserFocusNodesScanned(it) },
                                             onDownloadRequested = { fileName, dlUrl, mime, bytes ->
                                                 vm.recordBrowserDownload(fileName, dlUrl, mime, bytes)
+                                            },
+                                            onShowFileChooser = { callback, params ->
+                                                pendingBrowserFileCallback?.onReceiveValue(null)
+                                                pendingBrowserFileCallback = callback
+                                                val chooserIntent = S40FilePicker.buildBrowserChooserIntent(params)
+                                                try {
+                                                    browserChooserLauncher.launch(chooserIntent)
+                                                    true
+                                                } catch (_: Exception) {
+                                                    pendingBrowserFileCallback = null
+                                                    callback.onReceiveValue(null)
+                                                    vm.showToast("No file picker available")
+                                                    true
+                                                }
                                             },
                                             onOpenConnectivity = { vm.navigateTo(S40Screen.ConnectivitySettings) }
                                         )
@@ -2708,4 +3032,10 @@ private fun shortcutLabel(id: String): String = when (id) {
     "flashlight" -> "Flashlight"
     else -> id
 }
+
+private data class PendingImportRequest(
+    val folder: String? = null,
+    val autoInstallJar: Boolean = false,
+    val onImported: ((FileItemEntity) -> Unit)? = null
+)
 

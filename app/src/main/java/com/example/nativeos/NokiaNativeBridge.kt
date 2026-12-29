@@ -49,6 +49,20 @@ object NokiaNativeBridge {
     private external fun nativeSetTorch(enabled: Boolean)
     private external fun nativeIsTorchOn(): Boolean
     private external fun nativeVibrate(durationMs: Int)
+    private external fun nativeClipboardCopy(text: String, isSensitive: Boolean): Int
+    private external fun nativeClipboardRead(): String
+    private external fun nativeClipboardClear()
+    private external fun nativeCountGraphemes(text: String): Int
+    private external fun nativeUpdateA11yConfig(
+        highContrastFocus: Boolean,
+        highContrastSelection: Boolean,
+        pointerSpeed: Float,
+        textScale: Float,
+        longPressMs: Int,
+        keyRepeatMs: Int,
+        announcements: Boolean,
+        ttsEnabled: Boolean
+    )
 
     private var jvmPhysW: Int = 512
     private var jvmPhysH: Int = 640
@@ -90,6 +104,41 @@ object NokiaNativeBridge {
 
     fun vibrate(durationMs: Int) {
         if (nativeLoaded && durationMs > 0) nativeVibrate(durationMs)
+    }
+
+    fun nativeCopyToCore(text: String, isSensitive: Boolean = false): Int {
+        return if (nativeLoaded) nativeClipboardCopy(text, isSensitive) else 0
+    }
+
+    fun nativeReadFromCore(): String {
+        return if (nativeLoaded) nativeClipboardRead() else ""
+    }
+
+    fun nativeClearCoreClipboard() {
+        if (nativeLoaded) nativeClipboardClear()
+    }
+
+    fun nativeGraphemeCount(text: String): Int {
+        return if (nativeLoaded) {
+            nativeCountGraphemes(text)
+        } else {
+            com.example.texteditor.NokiaTextEditor.countGraphemes(text)
+        }
+    }
+
+    fun syncAccessibilityConfig(cfg: com.example.accessibility.AccessibilityConfig) {
+        if (nativeLoaded) {
+            nativeUpdateA11yConfig(
+                highContrastFocus = cfg.highContrastFocus,
+                highContrastSelection = cfg.selectionHighlightHighContrast,
+                pointerSpeed = cfg.pointerSpeed,
+                textScale = cfg.textScale,
+                longPressMs = cfg.longPressMs.toInt(),
+                keyRepeatMs = cfg.keyRepeatMs.toInt(),
+                announcements = cfg.announcementsEnabled,
+                ttsEnabled = cfg.ttsEnabled
+            )
+        }
     }
 
     fun initialize(physW: Int = 512, physH: Int = 640, dpi: Int = 240): AdaptiveViewport {

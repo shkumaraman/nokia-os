@@ -260,22 +260,58 @@ fun NoteEditScreen(
     existing: NoteEntity?,
     settings: S40Settings,
     onSave: (NoteEntity) -> Unit,
-    onDelete: (NoteEntity) -> Unit
+    onDelete: (NoteEntity) -> Unit,
+    editorState: com.example.texteditor.TextEditorState? = null,
+    inputModeBadge: String = "Abc"
 ) {
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var body by remember { mutableStateOf(existing?.body ?: "") }
+    val activeState = editorState ?: com.example.texteditor.TextEditorState(
+        text = existing?.body ?: "",
+        caret = (existing?.body ?: "").length,
+        anchor = (existing?.body ?: "").length
+    )
     Column(
-        modifier = Modifier.fillMaxSize().background(settings.theme.screenBg).padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title", fontSize = 8.sp) }, singleLine = true, textStyle = androidx.compose.ui.text.TextStyle(fontSize = 9.5.sp, color = settings.theme.textPrimary), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Note", fontSize = 8.sp) }, textStyle = androidx.compose.ui.text.TextStyle(fontSize = 9.5.sp, color = settings.theme.textPrimary), modifier = Modifier.fillMaxWidth().weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SmallChipButton("Save", settings.theme.accent, Color.White) {
-                onSave((existing ?: NoteEntity(title = "Note", body = "")).copy(title = title.ifBlank { "Untitled" }, body = body, updatedAt = System.currentTimeMillis()))
-            }
-            if (existing != null) SmallChipButton("Delete", Color(0xFFD32F2F), Color.White) { onDelete(existing) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = existing?.title?.ifBlank { "Note" } ?: "New note",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = settings.theme.textPrimary
+            )
+            Text(
+                text = "$inputModeBadge • ${activeState.text.length}",
+                fontSize = 10.sp,
+                fontFamily = S40Mono,
+                color = settings.theme.accent,
+                fontWeight = FontWeight.Bold
+            )
         }
+        com.example.ui.S40TextEditorField(
+            state = activeState,
+            label = "Note",
+            placeholder = "Type note using keypad...",
+            theme = settings.theme,
+            focused = true,
+            singleLine = false,
+            fontSize = (13.5f * settings.fontScale).sp,
+            highContrastFocus = settings.a11yHighContrastFocus,
+            highContrastSelection = settings.a11ySelectionHighlight,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "Options: Copy/Cut/Paste/Select • Left/Right: caret",
+            fontSize = 9.5.sp,
+            color = settings.theme.textSecondary
+        )
     }
 }
 

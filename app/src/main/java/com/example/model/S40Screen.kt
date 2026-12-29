@@ -65,9 +65,10 @@ sealed class S40Screen(
     data object EnhancementsSettings : S40Screen("Enhancements", "Select", "Toggle", "Back")
     data object ConfigSettings : S40Screen("Configuration", "Select", "Change", "Back")
     data object SecuritySettings : S40Screen("Security", "Select", "Toggle", "Back")
+    data object AccessibilitySettings : S40Screen("Accessibility", "Select", "Toggle", "Back")
     data object BootSettings : S40Screen("Boot & Power", "Select", "Change", "Back")
     data object ThemePicker : S40Screen("Themes", "Select", "Apply", "Back")
-    data object WallpaperPicker : S40Screen("Wallpaper", "Select", "Apply", "Back")
+    data object WallpaperPicker : S40Screen("Wallpaper", "Options", "Apply", "Back")
     data object DeviceInfo : S40Screen("Device info", "OK", "", "Back")
     data object SoftwareUpdate : S40Screen("SW update", "Check", "Check", "Back")
     data object MemoryStatus : S40Screen("Memory & storage", "Clean", "Select", "Back")
@@ -99,7 +100,7 @@ sealed class S40Screen(
     data object ToDoList : S40Screen("To-do list", "Options", "Toggle", "Back")
     data object NotesList : S40Screen("Notes", "Options", "Open", "Back")
     data class NoteEdit(val noteId: Long? = null) : S40Screen(
-        if (noteId == null) "New note" else "Edit note", "Save", "Save", "Back"
+        if (noteId == null) "New note" else "Edit note", "Options", "Save", "Back"
     )
     data object Calculator : S40Screen("Calculator", "Options", "=", "Clear")
     data object CountdownTimer : S40Screen("Timer", "Options", "Start", "Back")
@@ -110,7 +111,7 @@ sealed class S40Screen(
     data class AppCategory(val category: String) :
         S40Screen("Apps", "Options", "Open", "Back")
     data class J2meRunner(val appId: String) : S40Screen("MIDlet", "Options", "Action", "Pause")
-    data object J2meInstaller : S40Screen("Install app", "Install", "Install", "Back")
+    data object J2meInstaller : S40Screen("Install app", "Options", "Install", "Back")
     data object J2meCompatReport : S40Screen("Java info", "OK", "", "Back")
     data object PermissionManagerScreen : S40Screen("App permissions", "Options", "Manage", "Back")
     data class AppPermissionDetail(val appId: String) : S40Screen("Permissions", "Change", "Change", "Back")

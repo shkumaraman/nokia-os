@@ -1,7 +1,12 @@
+#include "../core/NokiaAccessibility.hpp"
+#include "../core/NokiaClipboard.hpp"
 #include "../core/NokiaDisplayEngine.hpp"
 #include "../core/NokiaOsCore.hpp"
+#include "../core/NokiaTextEditor.hpp"
+#include "../hal/nokia_platform_services.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -101,6 +106,58 @@ int main() {
     core.setTorch(true);
     core.shutdownCleanly();
     assert(!core.isTorchOn());
+
+    // Universal Clipboard (Embedded Linux provider + core policy)
+    nokia::NokiaClipboard clipboard;
+    clipboard.setProvider(nokia_linux_clipboard_ops());
+    assert(!clipboard.hasText());
+    assert(clipboard.pasteText().status == NOKIA_SVC_EMPTY);
+    assert(clipboard.copyUrl("javascript:alert(1)").status == NOKIA_SVC_INVALID_ARG);
+    assert(clipboard.copyUrl("https://nokia.example/docs").ok());
+    const uint64_t gen1 = clipboard.generation();
+    assert(clipboard.copyUrl("https://nokia.example/docs").ok());
+    assert(clipboard.generation() == gen1); // redundant write suppressed
+    assert(clipboard.readText().text == "https://nokia.example/docs");
+    assert(clipboard.copyText("नमस्ते Nokia 👨‍👩‍👧‍👦", false).ok());
+    assert(clipboard.readText().text == "नमस्ते Nokia 👨‍👩‍👧‍👦");
+    assert(clipboard.clear().ok());
+    assert(!clipboard.hasText());
+
+    // Universal Text Editor (graphemes, multiline, selection, clipboard, undo/redo)
+    nokia::NokiaTextEditor editor("Line1\nनमस्ते 🚀\nLine3");
+    editor.moveHome(false);
+    editor.selectLineAtCaret();
+    assert(editor.selectedText() == "Line3");
+    assert(editor.cut(clipboard).ok());
+    assert(editor.text() == "Line1\nनमस्ते 🚀\n");
+    assert(editor.undo());
+    assert(editor.text() == "Line1\nनमस्ते 🚀\nLine3");
+    assert(editor.redo());
+    assert(editor.paste(clipboard).ok());
+    assert(editor.text() == "Line1\nनमस्ते 🚀\nLine3");
+
+    // Verify ZWJ family emoji stays intact as one grapheme boundary step
+    nokia::NokiaTextEditor emojiEd("A👨‍👩‍👧‍👦B");
+    emojiEd.moveLeft(false); // before B
+    emojiEd.moveLeft(true);  // selects entire family emoji
+    assert(emojiEd.selectedText() == "👨‍👩‍👧‍👦");
+
+    // Accessibility config clamping & non-blocking announce/speak
+    nokia::NokiaAccessibility a11y;
+    NokiaA11yConfig raw{};
+    raw.high_contrast_focus = true;
+    raw.pointer_speed = 99.0f;
+    raw.text_scale = 0.2f;
+    raw.long_press_ms = 50;
+    raw.key_repeat_ms = 900;
+    a11y.setConfig(raw);
+    const auto clamped = a11y.config();
+    assert(clamped.high_contrast_focus);
+    assert(std::fabs(clamped.pointer_speed - 3.0f) < 0.01f);
+    assert(std::fabs(clamped.text_scale - 0.85f) < 0.01f);
+    assert(clamped.long_press_ms == 250u);
+    assert(clamped.key_repeat_ms == 300u);
+    assert(a11y.announce("Focus moved") == NOKIA_SVC_UNSUPPORTED || a11y.announce("Focus moved") == NOKIA_SVC_OK);
 
     std::cout << core.telemetrySummary() << '\n';
     return 0;

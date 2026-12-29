@@ -64,21 +64,28 @@ class MainActivity : ComponentActivity() {
                         .focusRequester(focusRequester)
                         .focusable()
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) {
-                                val mapped = mapAndroidKey(event.nativeKeyEvent.keyCode)
-                                if (mapped != null) {
-                                    val repeat = event.nativeKeyEvent.repeatCount
-                                    val isDirectional = mapped == S40Key.DPAD_UP ||
-                                        mapped == S40Key.DPAD_DOWN ||
-                                        mapped == S40Key.DPAD_LEFT ||
-                                        mapped == S40Key.DPAD_RIGHT
-                                    when {
-                                        event.nativeKeyEvent.isLongPress -> viewModel.onKeyLongPress(mapped)
-                                        isDirectional && repeat >= 4 && repeat % 2 == 0 -> viewModel.onKeyLongPress(mapped)
-                                        repeat == 0 -> viewModel.onKeyPress(mapped)
+                            val mapped = mapAndroidKey(event.nativeKeyEvent.keyCode)
+                            if (mapped != null) {
+                                when (event.type) {
+                                    KeyEventType.KeyDown -> {
+                                        val repeat = event.nativeKeyEvent.repeatCount
+                                        val isDirectional = mapped == S40Key.DPAD_UP ||
+                                            mapped == S40Key.DPAD_DOWN ||
+                                            mapped == S40Key.DPAD_LEFT ||
+                                            mapped == S40Key.DPAD_RIGHT
+                                        when {
+                                            event.nativeKeyEvent.isLongPress -> viewModel.onKeyLongPress(mapped, isRepeat = repeat > 1)
+                                            isDirectional && repeat >= 4 && repeat % 2 == 0 -> viewModel.onKeyLongPress(mapped, isRepeat = true)
+                                            repeat == 0 -> viewModel.onKeyPress(mapped)
+                                        }
+                                        true
                                     }
-                                    true
-                                } else false
+                                    KeyEventType.KeyUp -> {
+                                        viewModel.onKeyRelease(mapped)
+                                        true
+                                    }
+                                    else -> false
+                                }
                             } else false
                         }
                 ) {
@@ -86,9 +93,13 @@ class MainActivity : ComponentActivity() {
                         model = settings.modelProfile,
                         lastPressedKey = lastKey,
                         onKeyPress = { viewModel.onKeyPress(it) },
-                        onKeyLongPress = { viewModel.onKeyLongPress(it) },
+                        onKeyLongPress = { viewModel.onKeyLongPress(it, isRepeat = false) },
+                        onKeyLongPressRepeat = { viewModel.onKeyLongPress(it, isRepeat = true) },
+                        onKeyRelease = { viewModel.onKeyRelease(it) },
                         torchOn = torchOn,
-                        hapticEnabled = settings.hapticFeedback && !settings.batterySaver
+                        hapticEnabled = settings.hapticFeedback && !settings.batterySaver,
+                        longPressMs = settings.a11yLongPressMs,
+                        keyRepeatMs = settings.a11yKeyRepeatMs
                     ) {
                         S40DisplayHost(vm = viewModel)
                     }

@@ -28,6 +28,9 @@ target_link_libraries(nokia_hal PRIVATE nokia_compiler_warnings)
 add_library(nokia_os_core STATIC
     core/NokiaDisplayEngine.cpp
     core/NokiaOsCore.cpp
+    core/NokiaClipboard.cpp
+    core/NokiaTextEditor.cpp
+    core/NokiaAccessibility.cpp
 )
 target_include_directories(nokia_os_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core
@@ -131,6 +134,7 @@ if(ANDROID)
 else()
     add_library(nokia_hal_linux STATIC
         platform/linux/nokia_hal_linux.c
+        platform/linux/nokia_platform_services_linux.c
     )
     target_include_directories(nokia_hal_linux PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/hal

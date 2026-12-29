@@ -225,10 +225,22 @@ fun MessageComposeScreen(
     onBodyChange: (String) -> Unit,
     onPickT9: (String) -> Unit,
     onSend: () -> Unit,
-    onSaveDraft: () -> Unit
+    onSaveDraft: () -> Unit,
+    recipientEditorState: com.example.texteditor.TextEditorState? = null,
+    bodyEditorState: com.example.texteditor.TextEditorState? = null
 ) {
     val parts = (body.length / 160) + 1
     val remain = 160 - (body.length % 160)
+    val recState = recipientEditorState ?: com.example.texteditor.TextEditorState(
+        text = recipient,
+        caret = recipient.length,
+        anchor = recipient.length
+    )
+    val bState = bodyEditorState ?: com.example.texteditor.TextEditorState(
+        text = body,
+        caret = body.length,
+        anchor = body.length
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -257,64 +269,31 @@ fun MessageComposeScreen(
             )
         }
         Spacer(Modifier.height(6.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (recipientFocused) settings.theme.accent.copy(alpha = 0.08f) else Color.Transparent)
-                .border(
-                    width = if (recipientFocused) 1.8.dp else 1.dp,
-                    color = if (recipientFocused) settings.theme.accent else settings.theme.dividerColor,
-                    shape = RoundedCornerShape(8.dp)
-                )
-                .padding(horizontal = 10.dp, vertical = 7.dp)
-        ) {
-            Text(
-                text = "To",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (recipientFocused) settings.theme.accent else settings.theme.textSecondary
-            )
-            Text(
-                text = if (recipient.isEmpty()) (if (recipientFocused) "|" else "") else recipient + if (recipientFocused) "|" else "",
-                fontSize = (13.5f * settings.fontScale).sp,
-                fontFamily = S40Mono,
-                color = settings.theme.textPrimary,
-                maxLines = 1
-            )
-        }
+        com.example.ui.S40TextEditorField(
+            state = recState,
+            label = "To",
+            placeholder = "Enter number...",
+            theme = settings.theme,
+            focused = recipientFocused,
+            singleLine = true,
+            mono = true,
+            fontSize = (13.5f * settings.fontScale).sp,
+            highContrastFocus = settings.a11yHighContrastFocus,
+            highContrastSelection = settings.a11ySelectionHighlight
+        )
         Spacer(Modifier.height(8.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (!recipientFocused) settings.theme.accent.copy(alpha = 0.05f) else Color.Transparent)
-                .border(
-                    width = if (!recipientFocused) 1.8.dp else 1.dp,
-                    color = if (!recipientFocused) settings.theme.accent else settings.theme.dividerColor,
-                    shape = RoundedCornerShape(8.dp)
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = "Message",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (!recipientFocused) settings.theme.accent else settings.theme.textSecondary
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = body + if (!recipientFocused) "|" else "",
-                fontSize = (14f * settings.fontScale).sp,
-                lineHeight = (19f * settings.fontScale).sp,
-                color = settings.theme.textPrimary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-            )
-        }
+        com.example.ui.S40TextEditorField(
+            state = bState,
+            label = "Message",
+            placeholder = "Type message...",
+            theme = settings.theme,
+            focused = !recipientFocused,
+            singleLine = false,
+            fontSize = (14f * settings.fontScale).sp,
+            highContrastFocus = settings.a11yHighContrastFocus,
+            highContrastSelection = settings.a11ySelectionHighlight,
+            modifier = Modifier.weight(1f)
+        )
         // T9 predictive bar (shown only while actively typing T9 digits)
         if (!recipientFocused && t9Digits.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))

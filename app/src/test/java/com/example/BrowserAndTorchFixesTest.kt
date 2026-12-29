@@ -1,0 +1,146 @@
+package com.example
+
+import android.app.Activity
+import android.app.Application
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.example.browser.ui.decodeJsJsonString
+import com.example.browser.ui.parseFocusCandidatesJson
+import com.example.engine.BootCrashManager
+import com.example.model.S40Key
+import com.example.platform.S40FilePicker
+import com.example.platform.S40PickKind
+import com.example.viewmodel.S40ViewModel
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class BrowserAndTorchFixesTest {
+
+    private lateinit var app: Application
+
+    @Before
+    fun setUp() {
+        app = ApplicationProvider.getApplicationContext()
+        BootCrashManager.clearCrashState(app)
+    }
+
+    @Test
+    fun dpadUpHoldTogglesTorchOncePerHoldAndRearmsOnRelease() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        assertFalse("Torch should start OFF", vm.torchEnabled.value)
+
+        // First hold: toggles ON once and ignores repeat ticks & duplicate non-repeat calls
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = false)
+        assertTrue("First hold should turn torch ON", vm.torchEnabled.value)
+
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = false)
+        assertTrue("Repeated hold ticks must NOT oscillate torch OFF", vm.torchEnabled.value)
+
+        // Release re-arms torch hold latch
+        vm.onKeyRelease(S40Key.DPAD_UP)
+        assertTrue("Releasing key should not toggle torch", vm.torchEnabled.value)
+
+        // Second hold: toggles OFF once and ignores repeat ticks
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = false)
+        assertFalse("Second hold should turn torch OFF", vm.torchEnabled.value)
+
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = false)
+        assertFalse("Repeated hold ticks must NOT oscillate torch ON", vm.torchEnabled.value)
+    }
+
+    @Test
+    fun filePickerMimeTypesCoverAllCategories() {
+        assertArrayEquals(arrayOf("*/*"), S40FilePicker.mimeTypesFor(S40PickKind.ALL))
+        assertArrayEquals(arrayOf("image/*"), S40FilePicker.mimeTypesFor(S40PickKind.IMAGE))
+        assertArrayEquals(arrayOf("video/*"), S40FilePicker.mimeTypesFor(S40PickKind.VIDEO))
+        assertArrayEquals(arrayOf("image/*", "video/*"), S40FilePicker.mimeTypesFor(S40PickKind.MEDIA))
+        assertArrayEquals(arrayOf("audio/*"), S40FilePicker.mimeTypesFor(S40PickKind.AUDIO))
+        assertTrue(S40FilePicker.mimeTypesFor(S40PickKind.JAVA_APP).contains("application/java-archive"))
+        assertTrue(S40FilePicker.mimeTypesFor(S40PickKind.DOCUMENT).contains("application/pdf"))
+    }
+
+    @Test
+    fun browserAcceptTypesResolveExtensionsAndMixedLists() {
+        assertArrayEquals(arrayOf("*/*"), S40FilePicker.resolveBrowserAcceptTypes(null))
+        assertArrayEquals(arrayOf("*/*"), S40FilePicker.resolveBrowserAcceptTypes(emptyArray()))
+        assertArrayEquals(arrayOf("*/*"), S40FilePicker.resolveBrowserAcceptTypes(arrayOf("   ")))
+
+        val jarAndJad = S40FilePicker.resolveBrowserAcceptTypes(arrayOf(".jar, .jad"))
+        assertArrayEquals(
+            arrayOf("application/java-archive", "text/vnd.sun.j2me.app-descriptor"),
+            jarAndJad
+        )
+
+        val mediaAndDoc = S40FilePicker.resolveBrowserAcceptTypes(arrayOf("image/*", "video/mp4", ".pdf"))
+        assertArrayEquals(
+            arrayOf("image/*", "video/mp4", "application/pdf"),
+            mediaAndDoc
+        )
+
+        assertTrue(S40FilePicker.shouldUsePhotoPicker(arrayOf("image/*", "video/mp4")))
+        assertFalse(S40FilePicker.shouldUsePhotoPicker(arrayOf("image/*", "application/pdf")))
+        assertFalse(S40FilePicker.shouldUsePhotoPicker(arrayOf("*/*")))
+    }
+
+    @Test
+    fun parseFileChooserResultHandlesCancelSingleAndMulti() {
+        assertNull(S40FilePicker.parseFileChooserResult(Activity.RESULT_CANCELED, Intent()))
+        assertNull(S40FilePicker.parseFileChooserResult(Activity.RESULT_OK, null))
+
+        val singleUri = Uri.parse("content://example.provider/photo.jpg")
+        val singleIntent = Intent().apply { data = singleUri }
+        assertArrayEquals(
+            arrayOf(singleUri),
+            S40FilePicker.parseFileChooserResult(Activity.RESULT_OK, singleIntent)
+        )
+
+        val uri1 = Uri.parse("content://example.provider/doc1.pdf")
+        val uri2 = Uri.parse("content://example.provider/doc2.pdf")
+        val clip = ClipData.newUri(app.contentResolver, "files", uri1).apply {
+            addItem(ClipData.Item(uri2))
+        }
+        val multiIntent = Intent().apply { clipData = clip }
+        assertArrayEquals(
+            arrayOf(uri1, uri2),
+            S40FilePicker.parseFileChooserResult(Activity.RESULT_OK, multiIntent)
+        )
+    }
+
+    @Test
+    fun parseFocusCandidatesJsonDecodesEscapedStringsAndUnicode() {
+        assertNull(decodeJsJsonString("null"))
+        assertNull(decodeJsJsonString(null))
+
+        val raw = "\"[{\\\"id\\\":7,\\\"tag\\\":\\\"A\\\",\\\"label\\\":\\\"Line1\\\\n\\\\\\\"Quoted\\\\\\\" \\\\u0928\\\\u092e\\\\u0938\\\\u094d\\\\u0924\\\\u0947\\\",\\\"href\\\":\\\"https://example.org/docs\\\",\\\"x\\\":0.1,\\\"y\\\":0.2,\\\"w\\\":0.5,\\\"h\\\":0.08,\\\"edit\\\":false}]\""
+        val parsed = parseFocusCandidatesJson(raw)
+        assertEquals(1, parsed.size)
+        val first = parsed[0]
+        assertEquals(7, first.nodeId)
+        assertEquals("A", first.tagName)
+        assertEquals("Line1\n\"Quoted\" नमस्ते", first.label)
+        assertEquals("https://example.org/docs", first.href)
+        assertFalse(first.isEditable)
+    }
+}

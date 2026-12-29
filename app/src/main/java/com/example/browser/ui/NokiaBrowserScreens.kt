@@ -2,12 +2,14 @@ package com.example.browser.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -58,9 +60,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -73,19 +77,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.browser.BrowserAddressEditorState
+import com.example.browser.BrowserClipboardPolicy
 import com.example.browser.BrowserFocusCandidate
 import com.example.browser.BrowserFocusHighlight
 import com.example.browser.BrowserPageInfoState
+import com.example.browser.BrowserPointerState
+import com.example.browser.BrowserSelectionState
 import com.example.browser.BrowserTabState
 import com.example.browser.NokiaBrowserFacade
 import com.example.data.BookmarkEntity
 import com.example.data.BrowserDownloadEntity
 import com.example.engine.BrowserEnvironment
 import com.example.engine.S40Settings
+import com.example.texteditor.TextEditorState
 import com.example.ui.S40ListRow
+import com.example.ui.S40TextEditorField
 import com.example.ui.ensureVisibleItem
 import com.example.ui.theme.S40Mono
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -178,7 +188,8 @@ fun NokiaBrowserAddressBarScreen(
     editorState: BrowserAddressEditorState,
     bookmarks: List<BookmarkEntity>,
     settings: S40Settings,
-    selectedIndex: Int
+    selectedIndex: Int,
+    textEditorState: TextEditorState? = null
 ) {
     val suggestions = remember(editorState.text, bookmarks) {
         val q = editorState.text.trim().lowercase(Locale.US)
@@ -227,29 +238,34 @@ fun NokiaBrowserAddressBarScreen(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.White)
-                .border(1.5.dp, settings.theme.accent, RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-        ) {
-            val preview = buildString {
-                append(editorState.text)
-                if (editorState.t9Digits.isNotEmpty()) {
-                    append(editorState.t9Candidates.getOrNull(editorState.t9CandidateIndex) ?: editorState.t9Digits)
-                }
+        val previewText = buildString {
+            append(textEditorState?.text ?: editorState.text)
+            if (editorState.t9Digits.isNotEmpty()) {
+                append(editorState.t9Candidates.getOrNull(editorState.t9CandidateIndex) ?: editorState.t9Digits)
             }
-            Text(
-                text = if (preview.isEmpty()) "Type URL or search..." else "$preview|",
-                fontFamily = S40Mono,
-                fontSize = 12.5.sp,
-                color = if (preview.isEmpty()) Color(0xFF8A99AD) else Color(0xFF0E1B2A),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+        }
+        val effectiveFieldState = if (textEditorState != null && editorState.t9Digits.isEmpty()) {
+            textEditorState
+        } else {
+            TextEditorState(
+                text = previewText,
+                caret = previewText.length,
+                anchor = previewText.length
             )
         }
+        S40TextEditorField(
+            state = effectiveFieldState,
+            label = "",
+            placeholder = "Type URL or search...",
+            theme = settings.theme,
+            focused = true,
+            singleLine = false,
+            mono = true,
+            fontSize = 12.5.sp,
+            highContrastFocus = settings.a11yHighContrastFocus,
+            highContrastSelection = settings.a11ySelectionHighlight,
+            modifier = Modifier.background(Color.White, RoundedCornerShape(8.dp))
+        )
 
         if (editorState.t9Candidates.isNotEmpty()) {
             Row(
@@ -312,6 +328,14 @@ fun NokiaWebViewportScreen(
     reloadEvent: Int,
     stopEvent: Int,
     injectTextEvent: Pair<Int, String> = 0 to "",
+    pointerState: BrowserPointerState = BrowserPointerState(),
+    selectionState: BrowserSelectionState = BrowserSelectionState(),
+    readSelectionEvent: Int = 0,
+    pasteIntoPageEvent: Pair<Int, String> = 0 to "",
+    inspectPointerEvent: Int = 0,
+    onSelectionAndCaretUpdate: (hasSelection: Boolean, selectedText: String, isEditable: Boolean, linkHref: String) -> Unit = { _, _, _, _ -> },
+    onPointerHoverResult: (tag: String, label: String, href: String, isEditable: Boolean) -> Unit = { _, _, _, _ -> },
+    onSelectionReadResult: (String) -> Unit = {},
     onUrlChanged: (String) -> Unit,
     onNavigationMeta: (
         url: String,
@@ -325,17 +349,20 @@ fun NokiaWebViewportScreen(
     ) -> Unit,
     onFocusNodesScanned: (List<BrowserFocusCandidate>) -> Unit,
     onDownloadRequested: (fileName: String, url: String, mime: String, sizeBytes: Long) -> Unit,
+    onShowFileChooser: ((filePathCallback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams?) -> Boolean)? = null,
     onOpenConnectivity: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     var addr by remember(url) { mutableStateOf(NokiaBrowserFacade.normalizeInput(url, settings)) }
     var lastLoadedUrl by remember { mutableStateOf("") }
+    var lastZoomPercent by remember { mutableIntStateOf(settings.browserZoomPercent) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var sslWarning by remember { mutableStateOf<String?>(null) }
     var pageError by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
+    val latestFileChooser by rememberUpdatedState(onShowFileChooser)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -349,12 +376,26 @@ fun NokiaWebViewportScreen(
         }
     }
 
+    fun applyPageZoom(view: WebView?, zoomPercent: Int) {
+        val clamped = zoomPercent.coerceIn(50, 250)
+        view?.setInitialScale(clamped)
+        if (settings.browserJs) {
+            val scaleFactor = String.format(Locale.US, "%.2f", clamped / 100.0)
+            view?.evaluateJavascript(
+                "(function(){if(document.documentElement){document.documentElement.style.zoom='$scaleFactor';}})();",
+                null
+            )
+        }
+    }
+
     fun scanDomFocus(view: WebView?) {
         view?.evaluateJavascript(
             """
             (function() {
               var vw = Math.max(1, window.innerWidth);
               var vh = Math.max(1, window.innerHeight);
+              var prev = document.querySelectorAll('[data-nokia-node-id]');
+              for (var p = 0; p < prev.length; p++) { prev[p].removeAttribute('data-nokia-node-id'); }
               var sel = 'a[href],button,input,select,textarea,[role="button"],[tabindex]';
               var els = document.querySelectorAll(sel);
               var out = [];
@@ -365,12 +406,15 @@ fun NokiaWebViewportScreen(
                 if (r.width < 8 || r.height < 8) continue;
                 if (r.bottom < -40 || r.top > vh + 40) continue;
                 if (r.right < 0 || r.left > vw) continue;
+                var nodeId = id++;
+                el.setAttribute('data-nokia-node-id', String(nodeId));
                 var label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.tagName || '').trim().slice(0, 48);
+                var resolvedHref = (el.tagName === 'A') ? (el.href || el.getAttribute('href') || '') : '';
                 out.push({
-                  id: id++,
+                  id: nodeId,
                   tag: el.tagName || 'A',
                   label: label,
-                  href: el.getAttribute('href') || '',
+                  href: resolvedHref,
                   x: Math.max(0, r.left / vw),
                   y: Math.max(0, r.top / vh),
                   w: Math.min(1, r.width / vw),
@@ -387,62 +431,103 @@ fun NokiaWebViewportScreen(
         }
     }
 
+    fun queryInteractionState(view: WebView?) {
+        view?.evaluateJavascript(BrowserClipboardPolicy.JS_QUERY_INTERACTION_STATE) { raw ->
+            val clean = decodeJsJsonString(raw) ?: return@evaluateJavascript
+            runCatching {
+                val obj = JSONObject(clean)
+                onSelectionAndCaretUpdate(
+                    obj.optBoolean("hasSelection", false),
+                    obj.optString("selection", ""),
+                    obj.optBoolean("editable", false),
+                    obj.optString("href", "")
+                )
+            }
+        }
+    }
+
     LaunchedEffect(activateEvent) {
         if (activateEvent > 0) {
             val target = focusHighlight
-            val nx = if (target.isVisible) target.normX + target.normW * 0.5f else 0.5f
-            val ny = if (target.isVisible) target.normY + target.normH * 0.5f else 0.45f
+            val nx = when {
+                pointerState.isVisible -> pointerState.normX
+                target.isVisible -> target.normX + target.normW * 0.5f
+                else -> 0.5f
+            }
+            val ny = when {
+                pointerState.isVisible -> pointerState.normY
+                target.isVisible -> target.normY + target.normH * 0.5f
+                else -> 0.45f
+            }
+            val nodeId = if (pointerState.isVisible && pointerState.hoveredNodeId >= 0) pointerState.hoveredNodeId else target.nodeId
+            val href = if (pointerState.isVisible && pointerState.hoveredHref.isNotEmpty()) pointerState.hoveredHref else target.href
+            val view = webViewRef
+            view?.evaluateJavascript(
+                BrowserClipboardPolicy.jsActivateNodeFirst(nodeId, href, nx, ny)
+            ) {
+                scanDomFocus(view)
+                queryInteractionState(view)
+            }
+        }
+    }
+
+    LaunchedEffect(inspectPointerEvent) {
+        if (inspectPointerEvent > 0 && pointerState.isVisible) {
             webViewRef?.evaluateJavascript(
-                """
-                (function() {
-                  var x = Math.round(window.innerWidth * $nx);
-                  var y = Math.round(window.innerHeight * $ny);
-                  var el = document.elementFromPoint(x, y);
-                  if (el) {
-                    el.focus && el.focus();
-                    el.click && el.click();
-                  }
-                })();
-                """.trimIndent(),
-                null
-            )
-            scanDomFocus(webViewRef)
+                BrowserClipboardPolicy.jsInspectAtNormalized(pointerState.normX, pointerState.normY)
+            ) { raw ->
+                val clean = decodeJsJsonString(raw) ?: return@evaluateJavascript
+                runCatching {
+                    val obj = JSONObject(clean)
+                    val tag = obj.optString("tag", "")
+                    val label = obj.optString("label", "")
+                    val href = obj.optString("href", "")
+                    val editable = obj.optBoolean("editable", false)
+                    val sel = obj.optString("selection", "")
+                    onPointerHoverResult(tag, label, href, editable)
+                    onSelectionAndCaretUpdate(sel.isNotEmpty(), sel, editable, href)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(readSelectionEvent) {
+        if (readSelectionEvent > 0) {
+            webViewRef?.evaluateJavascript(BrowserClipboardPolicy.JS_READ_SELECTION) { raw ->
+                val clean = decodeJsJsonString(raw).orEmpty()
+                onSelectionReadResult(clean)
+            }
+        }
+    }
+
+    LaunchedEffect(pasteIntoPageEvent.first) {
+        if (pasteIntoPageEvent.first > 0 && pasteIntoPageEvent.second.isNotEmpty()) {
+            val view = webViewRef
+            view?.evaluateJavascript(
+                BrowserClipboardPolicy.jsPasteIntoFocusedEditable(pasteIntoPageEvent.second)
+            ) {
+                queryInteractionState(view)
+            }
         }
     }
 
     LaunchedEffect(injectTextEvent.first) {
         if (injectTextEvent.first > 0) {
-            val target = focusHighlight
-            val nx = if (target.isVisible) target.normX + target.normW * 0.5f else 0.5f
-            val ny = if (target.isVisible) target.normY + target.normH * 0.5f else 0.45f
-            val quoted = org.json.JSONObject.quote(injectTextEvent.second)
-            webViewRef?.evaluateJavascript(
-                """
-                (function() {
-                  var x = Math.round(window.innerWidth * $nx);
-                  var y = Math.round(window.innerHeight * $ny);
-                  var el = document.activeElement;
-                  if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) {
-                    el = document.elementFromPoint(x, y);
-                  }
-                  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
-                    el.focus && el.focus();
-                    el.value = $quoted;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                  }
-                })();
-                """.trimIndent(),
-                null
-            )
-            scanDomFocus(webViewRef)
+            val view = webViewRef
+            val escaped = BrowserClipboardPolicy.jsPasteIntoFocusedEditable(injectTextEvent.second)
+            view?.evaluateJavascript(escaped) {
+                scanDomFocus(view)
+                queryInteractionState(view)
+            }
         }
     }
 
     LaunchedEffect(scrollDelta.first) {
         if (scrollDelta.first > 0) {
             webViewRef?.scrollBy(scrollDelta.second, scrollDelta.third)
+            NokiaBrowserFacade.onViewportScrolled()
             scanDomFocus(webViewRef)
+            queryInteractionState(webViewRef)
         }
     }
 
@@ -557,74 +642,16 @@ fun NokiaWebViewportScreen(
             )
         }
 
-        if (sslWarning != null || pageError != null) {
-            val isTls = sslWarning != null
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(settings.theme.screenBg)
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = if (isTls) Icons.Filled.ErrorOutline else Icons.Filled.CloudOff,
-                    contentDescription = null,
-                    tint = if (isTls) Color(0xFFD32F2F) else settings.theme.accent,
-                    modifier = Modifier.size(34.dp)
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (isTls) "Security Warning (TLS)" else "Page Unavailable",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = settings.theme.textPrimary
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = sslWarning ?: pageError.orEmpty(),
-                    fontSize = 11.5.sp,
-                    color = settings.theme.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(settings.theme.accent)
-                            .clickable {
-                                sslWarning = null
-                                pageError = null
-                                isLoading = true
-                                webViewRef?.reload()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text("Retry", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    if (!isTls) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(settings.theme.dividerColor)
-                                .clickable { onOpenConnectivity() }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text("Network", fontSize = 11.5.sp, color = settings.theme.textPrimary, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        } else {
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val viewW = with(density) { maxWidth.toPx() }
-                val viewH = with(density) { maxHeight.toPx() }
+        val hasErrorOverlay = sslWarning != null || pageError != null
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val viewW = with(density) { maxWidth.toPx() }
+            val viewH = with(density) { maxHeight.toPx() }
 
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (hasErrorOverlay) 0f else 1f),
+                factory = { ctx ->
                         val realUa = BrowserEnvironment.realDeviceUserAgent(ctx)
                         WebView(ctx).apply {
                             val cm = CookieManager.getInstance()
@@ -727,6 +754,7 @@ fun NokiaWebViewportScreen(
                                         view?.canGoBack() == true,
                                         view?.canGoForward() == true
                                     )
+                                    applyPageZoom(view, settings.browserZoomPercent)
                                     scanDomFocus(view)
                                     try {
                                         CookieManager.getInstance().flush()
@@ -781,6 +809,21 @@ fun NokiaWebViewportScreen(
                                 ) {
                                     callback?.invoke(origin, false, false)
                                 }
+
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?
+                                ): Boolean {
+                                    if (filePathCallback == null) return false
+                                    val handler = latestFileChooser ?: return false
+                                    return try {
+                                        handler(filePathCallback, fileChooserParams)
+                                    } catch (_: Exception) {
+                                        filePathCallback.onReceiveValue(null)
+                                        true
+                                    }
+                                }
                             }
 
                             val safeInitial = NokiaBrowserFacade.normalizeInput(url, settings)
@@ -799,6 +842,10 @@ fun NokiaWebViewportScreen(
                         } else {
                             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         }
+                        if (settings.browserZoomPercent != lastZoomPercent) {
+                            lastZoomPercent = settings.browserZoomPercent
+                            applyPageZoom(view, settings.browserZoomPercent)
+                        }
                         val safeUrl = NokiaBrowserFacade.normalizeInput(url, settings)
                         if (safeUrl != lastLoadedUrl) {
                             lastLoadedUrl = safeUrl
@@ -810,8 +857,9 @@ fun NokiaWebViewportScreen(
                     }
                 )
 
-                // Classic Nokia feature-phone spatial focus ring around the active link/control
-                if (focusHighlight.isVisible && viewW > 0f && viewH > 0f) {
+                // Classic Nokia feature-phone spatial focus ring (high-contrast aware)
+                val hc = settings.a11yHighContrastFocus
+                if (!hasErrorOverlay && focusHighlight.isVisible && viewW > 0f && viewH > 0f) {
                     val fx = (focusHighlight.normX * viewW).roundToInt()
                     val fy = (focusHighlight.normY * viewH).roundToInt()
                     val fw = with(density) { (focusHighlight.normW * viewW).coerceAtLeast(18f).toDp() }
@@ -821,25 +869,74 @@ fun NokiaWebViewportScreen(
                             .offset { IntOffset(fx, fy) }
                             .size(width = fw, height = fh)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0x331472D4))
-                            .border(2.dp, Color(0xFF0D5DC4), RoundedCornerShape(4.dp))
+                            .background(if (hc) Color(0x44FFD600) else Color(0x331472D4))
+                            .border(
+                                width = if (hc) 3.dp else 2.dp,
+                                color = if (hc) Color(0xFFFFD600) else Color(0xFF0D5DC4),
+                                shape = RoundedCornerShape(4.dp)
+                            )
                     )
                 }
 
-                // Bottom link target caption when a link or control is focused
-                if (focusHighlight.isVisible && focusHighlight.label.isNotBlank()) {
+                // Independent visible D-pad browser pointer cursor
+                if (!hasErrorOverlay && pointerState.isVisible && viewW > 0f && viewH > 0f) {
+                    val px = (pointerState.normX * viewW).roundToInt()
+                    val py = (pointerState.normY * viewH).roundToInt()
+                    Canvas(
+                        modifier = Modifier
+                            .offset { IntOffset(px, py) }
+                            .size(20.dp)
+                    ) {
+                        val arrow = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(0f, size.height * 0.85f)
+                            lineTo(size.width * 0.28f, size.height * 0.64f)
+                            lineTo(size.width * 0.56f, size.height * 0.96f)
+                            lineTo(size.width * 0.72f, size.height * 0.88f)
+                            lineTo(size.width * 0.44f, size.height * 0.56f)
+                            lineTo(size.width * 0.82f, size.height * 0.56f)
+                            close()
+                        }
+                        drawPath(
+                            path = arrow,
+                            color = if (hc) Color(0xFFFFD600) else Color.White
+                        )
+                        drawPath(
+                            path = arrow,
+                            color = Color.Black,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8.dp.toPx())
+                        )
+                    }
+                }
+
+                // Bottom link target / selection / pointer mode caption
+                val captionText = when {
+                    selectionState.hasSelection -> "Sel: ${selectionState.selectedText.take(26)}"
+                    pointerState.isVisible && pointerState.hoveredLabel.isNotBlank() ->
+                        "Ptr: ${pointerState.hoveredLabel}"
+                    pointerState.isVisible -> "Pointer mode (OK: click)"
+                    focusHighlight.isVisible && focusHighlight.label.isNotBlank() ->
+                        if (focusHighlight.isEditable) "Edit: ${focusHighlight.label}" else focusHighlight.label
+                    else -> ""
+                }
+                if (!hasErrorOverlay && captionText.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xD80A192F))
+                            .background(if (hc) Color(0xEE000000) else Color(0xD80A192F))
+                            .border(
+                                width = if (hc) 1.dp else 0.dp,
+                                color = if (hc) Color(0xFFFFD600) else Color.Transparent,
+                                shape = RoundedCornerShape(6.dp)
+                            )
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
-                            text = if (focusHighlight.isEditable) "Edit: ${focusHighlight.label}" else focusHighlight.label,
+                            text = captionText,
                             fontSize = 10.sp,
-                            color = Color.White,
+                            color = if (hc) Color(0xFFFFD600) else Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -847,7 +944,7 @@ fun NokiaWebViewportScreen(
                 }
 
                 // Loading state chip so user knows loading progress & can stop via Options
-                if (isLoading && progress in 0..85) {
+                if (!hasErrorOverlay && isLoading && progress in 0..85) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -864,7 +961,68 @@ fun NokiaWebViewportScreen(
                         )
                     }
                 }
-            }
+
+                // Error / TLS overlay keeps WebView mounted underneath so Retry & history work
+                if (hasErrorOverlay) {
+                    val isTls = sslWarning != null
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(settings.theme.screenBg)
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isTls) Icons.Filled.ErrorOutline else Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            tint = if (isTls) Color(0xFFD32F2F) else settings.theme.accent,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (isTls) "Security Warning (TLS)" else "Page Unavailable",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = settings.theme.textPrimary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = sslWarning ?: pageError.orEmpty(),
+                            fontSize = 11.5.sp,
+                            color = settings.theme.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(settings.theme.accent)
+                                    .clickable {
+                                        sslWarning = null
+                                        pageError = null
+                                        isLoading = true
+                                        webViewRef?.reload()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text("Retry", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            if (!isTls) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(settings.theme.dividerColor)
+                                        .clickable { onOpenConnectivity() }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text("Network", fontSize = 11.5.sp, color = settings.theme.textPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
         }
     }
 }
@@ -979,14 +1137,9 @@ fun NokiaBrowserPageInfoScreen(
     }
 }
 
-private fun parseFocusCandidatesJson(rawJson: String?): List<BrowserFocusCandidate> {
-    if (rawJson.isNullOrBlank() || rawJson == "null") return emptyList()
+internal fun parseFocusCandidatesJson(rawJson: String?): List<BrowserFocusCandidate> {
+    val clean = decodeJsJsonString(rawJson) ?: return emptyList()
     return try {
-        val clean = if (rawJson.startsWith("\"") && rawJson.endsWith("\"")) {
-            rawJson.substring(1, rawJson.length - 1)
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
-        } else rawJson
         val arr = JSONArray(clean)
         buildList {
             for (i in 0 until arr.length()) {
@@ -1008,5 +1161,14 @@ private fun parseFocusCandidatesJson(rawJson: String?): List<BrowserFocusCandida
         }
     } catch (_: Exception) {
         emptyList()
+    }
+}
+
+internal fun decodeJsJsonString(raw: String?): String? {
+    if (raw.isNullOrBlank() || raw == "null") return null
+    return if (raw.startsWith("\"") && raw.endsWith("\"")) {
+        runCatching { JSONArray("[$raw]").getString(0) }.getOrNull()
+    } else {
+        raw
     }
 }

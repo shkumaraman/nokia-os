@@ -570,7 +570,8 @@ fun S40BootOverlay(
             Image(
                 painter = painterResource(id = frames[frameIdx.coerceIn(0, frames.lastIndex)]),
                 contentDescription = "Nokia Connecting People handshake animation",
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.FillWidth,
+                alignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -123,6 +123,24 @@ struct BrowserTabSummary {
     BrowserLoadState loadState = BrowserLoadState::IDLE;
 };
 
+enum class BrowserInteractionMode : int32_t {
+    PAGE_SCROLL = 0,
+    POINTER = 1,
+    TEXT_CARET = 2,
+    TEXT_SELECTION = 3
+};
+
+struct BrowserPointerState {
+    float normX = 0.5f;
+    float normY = 0.35f;
+    float speed = 1.0f;
+    bool visible = false;
+    int32_t hoveredNodeId = -1;
+    std::string hoveredLabel;
+    std::string hoveredHref;
+    bool hoveredIsEditable = false;
+};
+
 struct BrowserNavigationCommand {
     enum class Type : int32_t {
         NONE = 0,
@@ -137,7 +155,9 @@ struct BrowserNavigationCommand {
         SCROLL_TOP = 9,
         SCROLL_BOTTOM = 10,
         GO_BACK = 11,
-        OPEN_OPTIONS = 12
+        OPEN_OPTIONS = 12,
+        MOVE_POINTER = 13,
+        OPEN_CONTEXT_MENU = 14
     };
 
     Type type = Type::NONE;

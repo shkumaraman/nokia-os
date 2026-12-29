@@ -174,7 +174,14 @@ data class S40Settings(
     val lastCallDurationSec: Int = 0,
     val totalDialledSec: Int = 0,
     val totalReceivedSec: Int = 0,
-    val predictiveText: Boolean = true
+    val predictiveText: Boolean = true,
+    val a11yHighContrastFocus: Boolean = false,
+    val a11ySelectionHighlight: Boolean = false,
+    val a11yPointerSpeed: Float = 1.0f,
+    val a11yLongPressMs: Long = 420L,
+    val a11yKeyRepeatMs: Long = 140L,
+    val a11yAnnouncements: Boolean = true,
+    val a11yTtsEnabled: Boolean = false
 ) {
     fun profileConfig(profile: S40ProfileId): ProfileConfig =
         profileConfigs[profile] ?: ProfileConfig.defaultFor(profile)
@@ -337,7 +344,14 @@ data class S40Settings(
                 lastCallDurationSec = map["last_call_sec"]?.toIntOrNull() ?: 0,
                 totalDialledSec = map["total_dialled_sec"]?.toIntOrNull() ?: 0,
                 totalReceivedSec = map["total_received_sec"]?.toIntOrNull() ?: 0,
-                predictiveText = (map["predictive_text"] ?: "true").toBoolean()
+                predictiveText = (map["predictive_text"] ?: "true").toBoolean(),
+                a11yHighContrastFocus = (map["a11y_high_contrast_focus"] ?: "false").toBoolean(),
+                a11ySelectionHighlight = (map["a11y_selection_highlight"] ?: "false").toBoolean(),
+                a11yPointerSpeed = (map["a11y_pointer_speed"]?.toFloatOrNull() ?: 1.0f).coerceIn(0.5f, 3.0f),
+                a11yLongPressMs = (map["a11y_long_press_ms"]?.toLongOrNull() ?: 420L).coerceIn(250L, 1000L),
+                a11yKeyRepeatMs = (map["a11y_key_repeat_ms"]?.toLongOrNull() ?: 140L).coerceIn(60L, 300L),
+                a11yAnnouncements = (map["a11y_announcements"] ?: "true").toBoolean(),
+                a11yTtsEnabled = (map["a11y_tts_enabled"] ?: "false").toBoolean()
             )
         }
     }

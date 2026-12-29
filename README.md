@@ -76,10 +76,25 @@ Each declared permission cycles between **Ask every time → Allow → Don't all
 
 ---
 
-## Building
+## Universal Clipboard, Text Selection, Pointer & Accessibility
+
+Nokia OS includes a portable, physical-keypad-friendly interaction layer spanning C17/C++20 core engines and the Android Jetpack Compose shell:
+
+- **Universal Clipboard & Share**: Android `ClipboardManager` (with Android 13+ sensitive flag) and `Intent.ACTION_SEND`, plus a desktop-agnostic Embedded Linux pluggable provider backend (`hal/nokia_platform_services.h`, `platform/linux/nokia_platform_services_linux.c`).
+- **Browser Security Policy**: `BrowserClipboardPolicy` enforces HTTPS secure contexts, user activation, per-origin read permissions, and safe URL schemes without unrestricted `@JavascriptInterface` bridges.
+- **Grapheme-Safe Text Editor**: Full caret navigation, multiline selection, word-wise long-press jumps, Hindi/Devanagari conjunct & ZWJ emoji safety, and Undo/Redo wired across `MessageCompose`, `NoteEdit`, and `BrowserAddressBar`.
+- **Browser D-Pad Pointer**: Separated `PAGE_SCROLL`, `POINTER`, `TEXT_CARET`, and `TEXT_SELECTION` modes with adjustable speed and node-first activation.
+- **Accessibility Settings**: High-contrast focus/selection, pointer speed, text size, long-press & key-repeat timing, announcements, and optional non-blocking TTS.
+
+See [docs/ARCHITECTURE_INTERACTION.md](docs/ARCHITECTURE_INTERACTION.md) for architecture details, security rules, and portability status.
+
+---
+
+## Building & Testing
 
 ```bash
 ./gradlew assembleDebug
+./gradlew :app:testDebugUnitTest
 ```
 
 A GitHub Actions workflow is configured in `.github/workflows/build.yml` to build and upload the debug APK artifact automatically.

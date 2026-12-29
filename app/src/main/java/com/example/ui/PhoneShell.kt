@@ -72,8 +72,12 @@ fun NokiaPhoneShell(
     onKeyPress: (S40Key) -> Unit,
     onKeyLongPress: (S40Key) -> Unit,
     modifier: Modifier = Modifier,
+    onKeyLongPressRepeat: (S40Key) -> Unit = onKeyLongPress,
+    onKeyRelease: (S40Key) -> Unit = {},
     torchOn: Boolean = false,
     hapticEnabled: Boolean = true,
+    longPressMs: Long = 420L,
+    keyRepeatMs: Long = 140L,
     screenContent: @Composable () -> Unit
 ) {
     BoxWithConstraints(
@@ -228,8 +232,12 @@ fun NokiaPhoneShell(
                     model = model,
                     lastPressedKey = lastPressedKey,
                     hapticEnabled = hapticEnabled,
+                    longPressMs = longPressMs,
+                    keyRepeatMs = keyRepeatMs,
                     onKeyPress = onKeyPress,
                     onKeyLongPress = onKeyLongPress,
+                    onKeyLongPressRepeat = onKeyLongPressRepeat,
+                    onKeyRelease = onKeyRelease,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(navHeight)
@@ -255,8 +263,12 @@ private fun NavigationCluster(
     model: S40ModelProfile,
     lastPressedKey: S40Key?,
     hapticEnabled: Boolean,
+    longPressMs: Long,
+    keyRepeatMs: Long,
     onKeyPress: (S40Key) -> Unit,
     onKeyLongPress: (S40Key) -> Unit,
+    onKeyLongPressRepeat: (S40Key) -> Unit,
+    onKeyRelease: (S40Key) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -322,8 +334,12 @@ private fun NavigationCluster(
             model = model,
             lastPressedKey = lastPressedKey,
             hapticEnabled = hapticEnabled,
+            longPressMs = longPressMs,
+            keyRepeatMs = keyRepeatMs,
             onKeyPress = onKeyPress,
             onKeyLongPress = onKeyLongPress,
+            onKeyLongPressRepeat = onKeyLongPressRepeat,
+            onKeyRelease = onKeyRelease,
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(1f)
@@ -454,8 +470,12 @@ private fun DPadCluster(
     model: S40ModelProfile,
     lastPressedKey: S40Key?,
     hapticEnabled: Boolean,
+    longPressMs: Long,
+    keyRepeatMs: Long,
     onKeyPress: (S40Key) -> Unit,
     onKeyLongPress: (S40Key) -> Unit,
+    onKeyLongPressRepeat: (S40Key) -> Unit,
+    onKeyRelease: (S40Key) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -494,8 +514,12 @@ private fun DPadCluster(
                 isActive = lastPressedKey == S40Key.DPAD_UP,
                 glow = model.keyBacklightColor,
                 hapticEnabled = hapticEnabled,
+                longPressMs = longPressMs,
+                keyRepeatMs = keyRepeatMs,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
+                onLongPressRepeat = onKeyLongPressRepeat,
+                onRelease = onKeyRelease,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(0.72f)
@@ -508,8 +532,12 @@ private fun DPadCluster(
                 isActive = lastPressedKey == S40Key.DPAD_DOWN,
                 glow = model.keyBacklightColor,
                 hapticEnabled = hapticEnabled,
+                longPressMs = longPressMs,
+                keyRepeatMs = keyRepeatMs,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
+                onLongPressRepeat = onKeyLongPressRepeat,
+                onRelease = onKeyRelease,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(0.72f)
@@ -522,8 +550,12 @@ private fun DPadCluster(
                 isActive = lastPressedKey == S40Key.DPAD_LEFT,
                 glow = model.keyBacklightColor,
                 hapticEnabled = hapticEnabled,
+                longPressMs = longPressMs,
+                keyRepeatMs = keyRepeatMs,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
+                onLongPressRepeat = onKeyLongPressRepeat,
+                onRelease = onKeyRelease,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth(0.32f)
@@ -536,8 +568,12 @@ private fun DPadCluster(
                 isActive = lastPressedKey == S40Key.DPAD_RIGHT,
                 glow = model.keyBacklightColor,
                 hapticEnabled = hapticEnabled,
+                longPressMs = longPressMs,
+                keyRepeatMs = keyRepeatMs,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
+                onLongPressRepeat = onKeyLongPressRepeat,
+                onRelease = onKeyRelease,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxWidth(0.32f)
@@ -601,8 +637,12 @@ private fun DPadDirectionZone(
     isActive: Boolean,
     glow: Color,
     hapticEnabled: Boolean,
+    longPressMs: Long,
+    keyRepeatMs: Long,
     onPress: (S40Key) -> Unit,
     onLongPress: (S40Key) -> Unit,
+    onLongPressRepeat: (S40Key) -> Unit,
+    onRelease: (S40Key) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -618,7 +658,7 @@ private fun DPadDirectionZone(
                 contentDescription = desc
                 role = Role.Button
             }
-            .pointerInput(key, hapticEnabled) {
+            .pointerInput(key, hapticEnabled, longPressMs, keyRepeatMs) {
                 detectTapGestures(
                     onPress = {
                         pressed = true
@@ -627,16 +667,23 @@ private fun DPadDirectionZone(
                         }
                         var longFired = false
                         val holdJob = scope.launch {
-                            kotlinx.coroutines.delay(420L)
+                            kotlinx.coroutines.delay(longPressMs.coerceIn(250L, 1000L))
                             longFired = true
+                            onLongPress(key)
                             while (true) {
-                                onLongPress(key)
-                                kotlinx.coroutines.delay(140L)
+                                kotlinx.coroutines.delay(keyRepeatMs.coerceIn(60L, 300L))
+                                onLongPressRepeat(key)
                             }
                         }
-                        val released = tryAwaitRelease()
-                        holdJob.cancel()
-                        pressed = false
+                        val released = try {
+                            tryAwaitRelease()
+                        } finally {
+                            holdJob.cancel()
+                            pressed = false
+                            if (longFired) {
+                                onRelease(key)
+                            }
+                        }
                         if (released && !longFired) {
                             onPress(key)
                         }

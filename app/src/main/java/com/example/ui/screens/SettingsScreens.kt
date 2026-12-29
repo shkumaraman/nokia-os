@@ -64,6 +64,7 @@ fun SettingsHomeScreen(
         ("Enhancements" to "") to { onNavigate(S40Screen.EnhancementsSettings) },
         ("Configuration" to settings.configApn) to { onNavigate(S40Screen.ConfigSettings) },
         ("Security" to if (settings.pinRequest) "PIN On" else "") to { onNavigate(S40Screen.SecuritySettings) },
+        ("Accessibility" to if (settings.a11yHighContrastFocus) "High Contrast" else "Standard") to { onNavigate(S40Screen.AccessibilitySettings) },
         ("App permissions" to "") to { onNavigate(S40Screen.PermissionManagerScreen) },
         ("Start-up" to settings.bootStyle.label) to { onNavigate(S40Screen.BootSettings) },
         ("Operator menu" to settings.operatorName) to { onNavigate(S40Screen.SimServices) },

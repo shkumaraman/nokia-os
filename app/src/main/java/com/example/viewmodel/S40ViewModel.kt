@@ -13,8 +13,18 @@ import com.example.browser.BrowserFocusCandidate
 import com.example.browser.BrowserFocusHighlight
 import com.example.browser.BrowserInputAdapter
 import com.example.browser.BrowserPageInfoState
+import com.example.browser.BrowserPointerState
+import com.example.browser.BrowserSelectionState
 import com.example.browser.BrowserTabState
 import com.example.browser.NokiaBrowserFacade
+import com.example.accessibility.AccessibilityConfig
+import com.example.accessibility.NokiaAccessibility
+import com.example.platform.NokiaClipboard
+import com.example.platform.NokiaShare
+import com.example.texteditor.NokiaTextEditor
+import com.example.texteditor.TextEditorOptionId
+import com.example.texteditor.TextEditorState
+import com.example.texteditor.buildTextEditorOptions
 import com.example.data.AlarmEntity
 import com.example.data.BookmarkEntity
 import com.example.data.BrowserDownloadEntity
@@ -257,8 +267,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _torchEnabled = MutableStateFlow(false)
     val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
     private var lastTorchLongPressMs: Long = 0L
+    private var torchHoldLocked: Boolean = false
 
-    // Text input (multi-tap + T9)
+    // Text input (multi-tap + T9 + universal caret/selection/undo-redo)
+    private val bodyEditor = NokiaTextEditor(singleLine = false)
+    private val recipientEditor = NokiaTextEditor(singleLine = true)
+    private val addressEditor = NokiaTextEditor(singleLine = true)
+    private val _bodyEditorState = MutableStateFlow(TextEditorState())
+    val bodyEditorState: StateFlow<TextEditorState> = _bodyEditorState.asStateFlow()
+    private val _recipientEditorState = MutableStateFlow(TextEditorState())
+    val recipientEditorState: StateFlow<TextEditorState> = _recipientEditorState.asStateFlow()
+    private val _addressEditorState = MutableStateFlow(TextEditorState())
+    val addressEditorState: StateFlow<TextEditorState> = _addressEditorState.asStateFlow()
+
     private val _textBuffer = MutableStateFlow("")
     val textBuffer: StateFlow<String> = _textBuffer.asStateFlow()
     private val _composeRecipient = MutableStateFlow("")
@@ -318,6 +339,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val browserStopEvent: StateFlow<Int> = _browserStopEvent.asStateFlow()
     private val _browserInjectTextEvent = MutableStateFlow(0 to "")
     val browserInjectTextEvent: StateFlow<Pair<Int, String>> = _browserInjectTextEvent.asStateFlow()
+    private val _browserReadSelectionEvent = MutableStateFlow(0)
+    val browserReadSelectionEvent: StateFlow<Int> = _browserReadSelectionEvent.asStateFlow()
+    private val _browserPastePageEvent = MutableStateFlow(0 to "")
+    val browserPastePageEvent: StateFlow<Pair<Int, String>> = _browserPastePageEvent.asStateFlow()
+    private val _browserInspectPointerEvent = MutableStateFlow(0)
+    val browserInspectPointerEvent: StateFlow<Int> = _browserInspectPointerEvent.asStateFlow()
+    private var pendingSelectionAction: ((String) -> Unit)? = null
+    val browserPointerState: StateFlow<BrowserPointerState> = NokiaBrowserFacade.pointerState
+    val browserSelectionState: StateFlow<BrowserSelectionState> = NokiaBrowserFacade.selectionState
     private var browserLongPressTicks = 0
     private var lastBrowserLongPressKey: S40Key? = null
 
@@ -344,10 +374,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     init {
         NokiaNativeBridge.initialize()
+        NokiaClipboard.installAndroidBackend(application)
+        NokiaShare.installAndroidProvider(application)
+        NokiaAccessibility.installAndroidProvider(application)
+        NokiaClipboard.onClipboardEvent = { msg ->
+            NokiaAccessibility.announceClipboardAction(msg)
+        }
         NokiaBrowserFacade.initialize(application, settings.value)
         viewModelScope.launch {
             settings.collect { updated ->
                 NokiaBrowserFacade.syncSettings(updated)
+                val a11yCfg = AccessibilityConfig.fromSettings(updated)
+                NokiaAccessibility.updateConfig(a11yCfg)
+                NokiaNativeBridge.syncAccessibilityConfig(a11yCfg)
+                NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
             }
         }
         viewModelScope.launch { repository.cleanupLegacyBuiltInApps() }
@@ -736,20 +776,31 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
         if (screen is S40Screen.MessageCompose) {
-            _composeRecipient.value = screen.initialRecipient
-            _textBuffer.value = screen.initialBody
+            recipientEditor.setText(screen.initialRecipient, recordUndo = false)
+            bodyEditor.setText(screen.initialBody, recordUndo = false)
+            syncEditorStates()
             _composeFocusRecipient.value = false
+            _t9Digits.value = ""
+            _t9Candidates.value = emptyList()
+        } else if (screen is S40Screen.NoteEdit) {
+            val existingBody = screen.noteId?.let { id -> notes.value.find { it.id == id }?.body }.orEmpty()
+            bodyEditor.setText(existingBody, recordUndo = false)
+            syncEditorStates()
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
         } else if (screen is S40Screen.WebBrowserView) {
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
             _browserUrl.value = normalized
             NokiaBrowserFacade.clearFocus()
+            NokiaBrowserFacade.setPointerMode(false)
+            NokiaBrowserFacade.updateSelectionAndCaretState(false, "", false)
             NokiaBrowserFacade.onNavigationUpdate(url = normalized, isLoading = true)
             logHistory(normalized)
         } else if (screen is S40Screen.BrowserAddressBar) {
             browserInputAdapter.resetTap()
             _browserAddressEditor.value = BrowserAddressEditorState(text = screen.initialUrl)
+            addressEditor.setText(screen.initialUrl, recordUndo = false)
+            syncEditorStates()
         } else if (screen is S40Screen.ContactsList) {
             _contactSearch.value = ""
         } else if (screen is S40Screen.ContactEdit) {
@@ -860,13 +911,208 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectedIndex.value = idx.coerceAtLeast(0)
     }
 
-    fun setComposeRecipient(text: String) { _composeRecipient.value = text }
-    fun setTextBuffer(text: String) { _textBuffer.value = text }
+    fun setComposeRecipient(text: String) {
+        recipientEditor.setText(text, recordUndo = true)
+        syncEditorStates()
+    }
+    fun setTextBuffer(text: String) {
+        bodyEditor.setText(text, recordUndo = true)
+        syncEditorStates()
+    }
     fun setContactSearch(text: String) { _contactSearch.value = text }
+
+    private fun syncEditorStates() {
+        val bSnap = bodyEditor.snapshot()
+        val rSnap = recipientEditor.snapshot()
+        val aSnap = addressEditor.snapshot()
+        _bodyEditorState.value = bSnap
+        _recipientEditorState.value = rSnap
+        _addressEditorState.value = aSnap
+        _textBuffer.value = bSnap.text
+        _composeRecipient.value = rSnap.text
+    }
+
+    private fun activeTextEditor(): NokiaTextEditor {
+        val screen = currentScreen.value
+        return when {
+            screen is S40Screen.BrowserAddressBar -> addressEditor
+            screen is S40Screen.MessageCompose && _composeFocusRecipient.value -> recipientEditor
+            else -> bodyEditor
+        }
+    }
+
+    fun buildTextEditorContextOptions(
+        editor: NokiaTextEditor = activeTextEditor(),
+        allowShare: Boolean = true,
+        isSensitive: Boolean = false
+    ): List<ContextOption> {
+        val items = buildTextEditorOptions(
+            state = editor.snapshot(),
+            clipboardHasText = NokiaClipboard.hasText(),
+            allowShare = allowShare,
+            isSensitive = isSensitive
+        )
+        return items.map { opt ->
+            ContextOption(opt.id.name.lowercase(Locale.US), opt.label) {
+                executeTextEditorOption(opt.id, editor)
+            }
+        }
+    }
+
+    private fun executeTextEditorOption(id: TextEditorOptionId, editor: NokiaTextEditor) {
+        when (id) {
+            TextEditorOptionId.SELECT -> {
+                editor.toggleSelectionMode()
+                syncEditorStates()
+                val msg = if (editor.snapshot().isSelectionMode) "Selection mode on" else "Selection cleared"
+                showToast(msg, 900L)
+                NokiaAccessibility.announce(msg)
+            }
+            TextEditorOptionId.SELECT_ALL -> {
+                editor.selectAll()
+                syncEditorStates()
+                showToast("All selected", 800L)
+                NokiaAccessibility.announce("All text selected")
+            }
+            TextEditorOptionId.COPY -> {
+                val res = editor.copy(NokiaClipboard)
+                showToast(if (res.isSuccess) "Copied" else res.message, 900L)
+            }
+            TextEditorOptionId.CUT -> {
+                val res = editor.cut(NokiaClipboard)
+                syncEditorStates()
+                if (currentScreen.value is S40Screen.BrowserAddressBar) {
+                    _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
+                }
+                showToast(if (res.isSuccess) "Cut" else res.message, 900L)
+            }
+            TextEditorOptionId.PASTE -> {
+                val res = editor.paste(NokiaClipboard)
+                syncEditorStates()
+                if (currentScreen.value is S40Screen.BrowserAddressBar) {
+                    _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
+                }
+                showToast(if (res.isSuccess) "Pasted" else res.message, 900L)
+            }
+            TextEditorOptionId.DELETE -> {
+                if (editor.deleteSelection()) {
+                    syncEditorStates()
+                    if (currentScreen.value is S40Screen.BrowserAddressBar) {
+                        _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
+                    }
+                    showToast("Deleted", 800L)
+                }
+            }
+            TextEditorOptionId.UNDO -> {
+                if (editor.undo()) {
+                    syncEditorStates()
+                    if (currentScreen.value is S40Screen.BrowserAddressBar) {
+                        _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
+                    }
+                    showToast("Undone", 800L)
+                }
+            }
+            TextEditorOptionId.REDO -> {
+                if (editor.redo()) {
+                    syncEditorStates()
+                    if (currentScreen.value is S40Screen.BrowserAddressBar) {
+                        _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
+                    }
+                    showToast("Redone", 800L)
+                }
+            }
+            TextEditorOptionId.SHARE -> {
+                val snap = editor.snapshot()
+                val text = if (snap.hasSelection) snap.selectedText else snap.text
+                val res = NokiaShare.shareText(text, title = "Share")
+                showToast(res.message, 1000L)
+            }
+            else -> Unit
+        }
+    }
+
+    fun onBrowserSelectionAndCaretUpdate(hasSelection: Boolean, selectedText: String, isEditable: Boolean, linkHref: String) {
+        NokiaBrowserFacade.updateSelectionAndCaretState(hasSelection, selectedText, isEditable, linkHref)
+    }
+
+    fun onBrowserPointerHoverResult(tag: String, label: String, href: String, isEditable: Boolean) {
+        NokiaBrowserFacade.updatePointerHoverFromDom(tag, label, href, isEditable)
+    }
+
+    fun onBrowserSelectionReadResult(selectedText: String) {
+        val action = pendingSelectionAction
+        pendingSelectionAction = null
+        action?.invoke(selectedText)
+    }
+
+    fun requestBrowserCopySelectedText() {
+        val cached = NokiaBrowserFacade.selectionState.value.selectedText
+        if (cached.isNotEmpty()) {
+            val res = NokiaClipboard.copySelected(cached)
+            showToast(if (res.isSuccess) "Selection copied" else res.message, 1000L)
+            return
+        }
+        pendingSelectionAction = { live ->
+            val res = NokiaClipboard.copySelected(live)
+            showToast(if (res.isSuccess) "Selection copied" else res.message, 1000L)
+        }
+        _browserReadSelectionEvent.value += 1
+    }
+
+    fun requestBrowserShareSelectedText() {
+        val cached = NokiaBrowserFacade.selectionState.value.selectedText
+        if (cached.isNotEmpty()) {
+            showToast(NokiaShare.shareText(cached, title = "Selected text").message, 1000L)
+            return
+        }
+        pendingSelectionAction = { live ->
+            showToast(NokiaShare.shareText(live, title = "Selected text").message, 1000L)
+        }
+        _browserReadSelectionEvent.value += 1
+    }
+
+    fun requestBrowserCopyUrl(url: String = _browserUrl.value) {
+        val res = NokiaClipboard.copyUrl(url)
+        showToast(if (res.isSuccess) "Link copied" else res.message, 1000L)
+    }
+
+    fun requestBrowserShareUrl(url: String = _browserUrl.value, title: String = "Link") {
+        val res = NokiaShare.shareUrl(url, title = title)
+        showToast(res.message, 1000L)
+    }
+
+    fun requestBrowserPasteIntoPage() {
+        val res = NokiaClipboard.pasteText()
+        if (!res.isSuccess) {
+            showToast(res.message, 1000L)
+            return
+        }
+        _browserPastePageEvent.value = (_browserPastePageEvent.value.first + 1) to res.text
+        showToast("Pasted into page", 900L)
+    }
+
+    fun toggleBrowserPointerMode() {
+        val active = NokiaBrowserFacade.togglePointerMode()
+        showToast(if (active) "Pointer mode ON" else "Pointer mode OFF", 900L)
+        NokiaAccessibility.announce(if (active) "Browser pointer mode enabled" else "Browser scroll mode enabled")
+        if (active) _browserInspectPointerEvent.value += 1
+    }
+
+    fun openBrowserLinkContextMenu(href: String, label: String) {
+        if (href.isBlank()) return
+        setContextMenu(
+            listOf(
+                ContextOption("open_lnk", "Open link") { setBrowserUrl(href) },
+                ContextOption("copy_lnk", "Copy Link") { requestBrowserCopyUrl(href) },
+                ContextOption("share_lnk", "Share Link") { requestBrowserShareUrl(href, label.ifBlank { "Link" }) }
+            )
+        )
+    }
     fun setBrowserUrl(url: String) {
         val normalized = NokiaBrowserFacade.normalizeInput(url, settings.value)
         _browserUrl.value = normalized
         NokiaBrowserFacade.clearFocus()
+        NokiaBrowserFacade.updateSelectionAndCaretState(false, "", false, "")
         NokiaBrowserFacade.onNavigationUpdate(url = normalized, isLoading = true)
         logHistory(normalized)
     }
@@ -915,6 +1161,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     // Main hardware key handler
     fun onKeyPress(key: S40Key) {
+        if (key == S40Key.DPAD_UP) {
+            torchHoldLocked = false
+        }
         NokiaNativeBridge.pushKey(key, true)
         _lastPressedKey.value = key
         viewModelScope.launch {
@@ -1219,12 +1468,36 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (screen is S40Screen.MessageCompose || screen is S40Screen.NoteEdit) {
             if (screen is S40Screen.MessageCompose) {
                 if (key == S40Key.DPAD_UP) {
-                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                    _composeFocusRecipient.value = true
+                    if (_composeFocusRecipient.value) {
+                        recipientEditor.moveHome(recipientEditor.snapshot().isSelectionMode)
+                    } else if (!bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)) {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        _composeFocusRecipient.value = true
+                    }
+                    syncEditorStates()
                     return
                 }
                 if (key == S40Key.DPAD_DOWN) {
-                    _composeFocusRecipient.value = false
+                    if (_composeFocusRecipient.value) {
+                        _composeFocusRecipient.value = false
+                    } else {
+                        bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
+                    }
+                    syncEditorStates()
+                    return
+                }
+                if (key == S40Key.DPAD_LEFT) {
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
+                    ed.moveLeft(ed.snapshot().isSelectionMode)
+                    syncEditorStates()
+                    return
+                }
+                if (key == S40Key.DPAD_RIGHT) {
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
+                    ed.moveRight(ed.snapshot().isSelectionMode)
+                    syncEditorStates()
                     return
                 }
                 if (key == S40Key.CALL || key == S40Key.SELECT) {
@@ -1235,8 +1508,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 if (_composeFocusRecipient.value) {
                     when (key) {
                         S40Key.SOFT_RIGHT -> {
-                            if (_composeRecipient.value.isNotEmpty()) {
-                                _composeRecipient.value = _composeRecipient.value.dropLast(1)
+                            if (recipientEditor.snapshot().text.isNotEmpty() || recipientEditor.hasSelection()) {
+                                recipientEditor.backspace()
+                                syncEditorStates()
                             } else {
                                 _composeFocusRecipient.value = false
                             }
@@ -1244,27 +1518,59 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         }
                         S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                         S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
-                            _composeRecipient.value += key.label
+                            recipientEditor.insertText(key.label)
+                            syncEditorStates()
                             return
                         }
                         S40Key.STAR -> {
-                            _composeRecipient.value += "+"
+                            recipientEditor.insertText("+")
+                            syncEditorStates()
                             return
                         }
                         S40Key.HASH -> {
-                            _composeRecipient.value += "#"
+                            recipientEditor.insertText("#")
+                            syncEditorStates()
                             return
                         }
                         else -> Unit
                     }
+                }
+            } else if (screen is S40Screen.NoteEdit) {
+                when (key) {
+                    S40Key.DPAD_LEFT -> {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        bodyEditor.moveLeft(bodyEditor.snapshot().isSelectionMode)
+                        syncEditorStates()
+                        return
+                    }
+                    S40Key.DPAD_RIGHT -> {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        bodyEditor.moveRight(bodyEditor.snapshot().isSelectionMode)
+                        syncEditorStates()
+                        return
+                    }
+                    S40Key.DPAD_UP -> {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)
+                        syncEditorStates()
+                        return
+                    }
+                    S40Key.DPAD_DOWN -> {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
+                        syncEditorStates()
+                        return
+                    }
+                    else -> Unit
                 }
             }
             if (key == S40Key.SOFT_RIGHT) {
                 if (_t9Digits.value.isNotEmpty()) {
                     _t9Digits.value = _t9Digits.value.dropLast(1)
                     _t9Candidates.value = InputEngine.getT9Candidates(_t9Digits.value)
-                } else if (_textBuffer.value.isNotEmpty()) {
-                    _textBuffer.value = _textBuffer.value.dropLast(1)
+                } else if (bodyEditor.snapshot().text.isNotEmpty() || bodyEditor.hasSelection()) {
+                    bodyEditor.backspace()
+                    syncEditorStates()
                 } else {
                     navigateBack()
                 }
@@ -1478,10 +1784,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     var activeScreenItemCount: (() -> Int)? = null
     var activeScreenDirectionAction: ((S40Key) -> Boolean)? = null
 
+    fun onKeyRelease(key: S40Key) {
+        if (key == S40Key.DPAD_UP) {
+            torchHoldLocked = false
+        }
+        if (lastBrowserLongPressKey == key) {
+            lastBrowserLongPressKey = null
+            browserLongPressTicks = 0
+        }
+    }
+
     // Hardware Long-Press Shortcuts (authentic Nokia S40 behaviors!)
-    fun onKeyLongPress(key: S40Key) {
+    fun onKeyLongPress(key: S40Key, isRepeat: Boolean = false) {
         val st = settings.value
-        soundEngine.vibrate(45L, st.hapticFeedback && !st.batterySaver)
+        if (!isRepeat) {
+            soundEngine.vibrate(45L, st.hapticFeedback && !st.batterySaver)
+        }
         if (_bootState.value == S40BootState.OFF) {
             when (key) {
                 S40Key.STAR -> startBootSequence(forceRecovery = true)
@@ -1539,9 +1857,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 S40Key.CALL -> navigateTo(S40Screen.CallLogList("Dialled"))
                 S40Key.DPAD_UP -> {
-                    val now = System.currentTimeMillis()
-                    if (now - lastTorchLongPressMs >= 650L) {
-                        lastTorchLongPressMs = now
+                    if (!isRepeat && !torchHoldLocked) {
+                        torchHoldLocked = true
+                        lastTorchLongPressMs = System.currentTimeMillis()
                         toggleFlashlight()
                     }
                 }
@@ -1570,11 +1888,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         showToast(nextLang.label, 800L)
                     }
                 }
+                S40Key.DPAD_LEFT -> {
+                    val ed = activeTextEditor()
+                    ed.moveWordLeft(ed.snapshot().isSelectionMode)
+                    syncEditorStates()
+                }
+                S40Key.DPAD_RIGHT -> {
+                    val ed = activeTextEditor()
+                    ed.moveWordRight(ed.snapshot().isSelectionMode)
+                    syncEditorStates()
+                }
                 S40Key.SOFT_RIGHT -> {
                     if (screen is S40Screen.ContactsList) {
                         _contactSearch.value = ""
                     } else {
-                        _textBuffer.value = ""
+                        bodyEditor.setText("", recordUndo = true)
+                        syncEditorStates()
                         _t9Digits.value = ""
                         _t9Candidates.value = emptyList()
                     }
@@ -1614,12 +1943,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (mode == TextInputMode.T9_LOWER) {
             if (key == S40Key.NUM_0) {
                 commitT9Word()
-                _textBuffer.value += " "
+                bodyEditor.insertText(" ")
+                syncEditorStates()
                 return
             }
             if (key == S40Key.NUM_1) {
                 commitT9Word()
-                _textBuffer.value += "."
+                bodyEditor.insertText(".")
+                syncEditorStates()
                 return
             }
             val nextDigits = _t9Digits.value + key.label
@@ -1634,11 +1965,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val sameKey = (key == lastTapKey) && (now - lastTapTime < 900L) && mode != TextInputMode.NUMERIC
         val tapCount = if (sameKey) lastTapCount + 1 else 0
         val ch = InputEngine.charForMultiTap(key, tapCount, mode, effectiveWritingLanguage()) ?: return
-        if (sameKey && _textBuffer.value.isNotEmpty()) {
-            _textBuffer.value = _textBuffer.value.dropLast(1) + ch
-        } else {
-            _textBuffer.value += ch
-        }
+        bodyEditor.applyComposingText(ch.toString(), replacePreviousComposing = sameKey)
+        syncEditorStates()
         lastTapKey = key
         lastTapTime = now
         lastTapCount = tapCount
@@ -1652,7 +1980,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (digits.isEmpty()) return
         val cands = _t9Candidates.value
         val word = if (cands.isNotEmpty()) cands[_t9CandidateIdx.value.coerceIn(0, cands.lastIndex)] else digits
-        _textBuffer.value += word
+        bodyEditor.insertText(word)
+        syncEditorStates()
         _t9Digits.value = ""
         _t9Candidates.value = emptyList()
         _t9CandidateIdx.value = 0
@@ -1660,7 +1989,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun insertSymbol(sym: String) {
         commitT9Word()
-        _textBuffer.value += sym
+        bodyEditor.insertText(sym)
+        syncEditorStates()
     }
 
     private fun openSymbolPicker() {
@@ -2251,11 +2581,58 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun triggerBrowserClick() { _browserClickEvent.value += 1 }
 
     fun handleBrowserPageKey(key: S40Key, isLongPress: Boolean, repeatTicks: Int) {
+        val ptr = NokiaBrowserFacade.pointerState.value
+        if (ptr.isVisible) {
+            when (key) {
+                S40Key.DPAD_UP, S40Key.DPAD_DOWN, S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT,
+                S40Key.NUM_2, S40Key.NUM_4, S40Key.NUM_6, S40Key.NUM_8 -> {
+                    val move = NokiaBrowserFacade.movePointer(key, isLongPress, repeatTicks)
+                    if (move.scrollDx != 0 || move.scrollDy != 0) {
+                        _browserScrollDelta.value = Triple(_browserScrollDelta.value.first + 1, move.scrollDx, move.scrollDy)
+                    }
+                    _browserInspectPointerEvent.value += 1
+                    return
+                }
+                S40Key.SELECT, S40Key.NUM_5 -> {
+                    if (isLongPress) {
+                        val href = ptr.hoveredHref.ifBlank { NokiaBrowserFacade.focusHighlight.value.href }
+                        val label = ptr.hoveredLabel.ifBlank { NokiaBrowserFacade.focusHighlight.value.label }
+                        if (href.isNotBlank()) {
+                            openBrowserLinkContextMenu(href, label)
+                        } else {
+                            activeScreenPrimaryAction?.invoke(true)
+                        }
+                    } else if (ptr.hoveredIsEditable) {
+                        showDialog(
+                            S40Dialog(
+                                title = ptr.hoveredLabel.ifBlank { "Web field" },
+                                message = "Enter text for selected input:",
+                                isInput = true,
+                                inputLabel = "Text",
+                                inputInitial = "",
+                                onConfirmText = { textVal ->
+                                    _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to textVal
+                                    showToast("Entered: ${textVal.take(18)}", 900L)
+                                }
+                            )
+                        )
+                    } else {
+                        _browserClickEvent.value += 1
+                    }
+                    return
+                }
+                else -> Unit
+            }
+        }
+
         val cmd = NokiaBrowserFacade.dispatchPageKey(key, isLongPress, repeatTicks)
         when (cmd.type) {
             BrowserCommandType.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
             BrowserCommandType.GO_BACK -> {
-                if (NokiaBrowserFacade.pageInfo.value.isLoading) {
+                if (ptr.isVisible) {
+                    NokiaBrowserFacade.setPointerMode(false)
+                    showToast("Scroll mode", 800L)
+                } else if (NokiaBrowserFacade.pageInfo.value.isLoading) {
                     triggerBrowserStop()
                     showToast("Stopped loading", 900L)
                 } else if (NokiaBrowserFacade.pageInfo.value.canGoBack) {
@@ -2266,7 +2643,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             BrowserCommandType.ACTIVATE_FOCUSED -> {
                 val focused = NokiaBrowserFacade.focusHighlight.value
-                if (focused.isVisible && focused.isEditable) {
+                if (isLongPress && focused.href.isNotBlank()) {
+                    openBrowserLinkContextMenu(focused.href, focused.label)
+                } else if (focused.isVisible && focused.isEditable) {
                     showDialog(
                         S40Dialog(
                             title = focused.label.ifBlank { "Web field" },
@@ -2304,6 +2683,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             BrowserCommandType.OPEN_BOOKMARKS -> navigateTo(S40Screen.BookmarksList("Bookmarks"))
             BrowserCommandType.ZOOM_IN -> adjustBrowserZoom(+15)
             BrowserCommandType.ZOOM_OUT -> adjustBrowserZoom(-15)
+            BrowserCommandType.MOVE_POINTER -> {
+                if (cmd.scrollDx != 0 || cmd.scrollDy != 0) {
+                    _browserScrollDelta.value = Triple(_browserScrollDelta.value.first + 1, cmd.scrollDx, cmd.scrollDy)
+                }
+            }
+            BrowserCommandType.OPEN_CONTEXT_MENU -> {
+                val hl = NokiaBrowserFacade.focusHighlight.value
+                if (hl.href.isNotBlank()) openBrowserLinkContextMenu(hl.href, hl.label)
+                else activeScreenPrimaryAction?.invoke(true)
+            }
             BrowserCommandType.NONE -> Unit
         }
     }
@@ -2315,7 +2704,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
             S40Key.SOFT_RIGHT -> {
                 if (state.text.isNotEmpty() || state.t9Digits.isNotEmpty()) {
-                    _browserAddressEditor.value = browserInputAdapter.backspace(state)
+                    val next = browserInputAdapter.backspace(state)
+                    _browserAddressEditor.value = next
+                    addressEditor.setText(next.text, recordUndo = true)
+                    syncEditorStates()
                 } else {
                     navigateBack()
                 }
@@ -2336,11 +2728,21 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     _selectedIndex.value = if (key == S40Key.DPAD_UP) (cur - 1 + count) % count else (cur + 1) % count
                 }
             }
+            S40Key.DPAD_LEFT -> {
+                addressEditor.moveLeft(addressEditor.snapshot().isSelectionMode)
+                syncEditorStates()
+            }
             S40Key.DPAD_RIGHT -> {
-                _browserAddressEditor.value = browserInputAdapter.commitT9(state)
+                val committed = browserInputAdapter.commitT9(state)
+                _browserAddressEditor.value = committed
+                addressEditor.moveRight(addressEditor.snapshot().isSelectionMode)
+                syncEditorStates()
             }
             else -> {
-                _browserAddressEditor.value = browserInputAdapter.handleAddressKey(state, key, lang)
+                val updated = browserInputAdapter.handleAddressKey(state, key, lang)
+                _browserAddressEditor.value = updated
+                addressEditor.setText(updated.text, recordUndo = true)
+                syncEditorStates()
             }
         }
     }
@@ -2422,16 +2824,97 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun recordBrowserDownload(fileName: String, url: String, mimeType: String, sizeBytes: Long) = viewModelScope.launch {
+        val safeName = fileName.ifBlank { "download.bin" }
+        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        val lower = url.trim().lowercase(Locale.US)
+        if (!lower.startsWith("https://")) {
+            repository.insertBrowserDownload(
+                BrowserDownloadEntity(
+                    fileName = safeName,
+                    url = url,
+                    mimeType = safeMime,
+                    sizeBytes = sizeBytes.coerceAtLeast(0L),
+                    status = "Blocked (non-HTTPS)"
+                )
+            )
+            showToast("Download blocked: HTTPS required")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        showToast("Downloading $safeName...", 1200L)
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .followRedirects(true)
+                    .followSslRedirects(false)
+                    .build()
+                val req = okhttp3.Request.Builder().url(url).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body ?: return@use null
+                    val resolvedMime = body.contentType()?.toString()?.substringBefore(';') ?: safeMime
+                    val folder = FileStorageEngine.inferFolder(safeName, resolvedMime)
+                    val dir = FileStorageEngine.folderDir(ctx, folder)
+                    val dest = java.io.File(dir, safeName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+                    val maxBytes = 25L * 1024L * 1024L
+                    var written = 0L
+                    body.byteStream().use { input ->
+                        java.io.FileOutputStream(dest).use { output ->
+                            val buf = ByteArray(8192)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                written += read
+                                if (written > maxBytes) {
+                                    output.flush()
+                                    dest.delete()
+                                    return@use null
+                                }
+                                output.write(buf, 0, read)
+                            }
+                        }
+                    }
+                    Triple(dest, folder, resolvedMime)
+                }
+            }.getOrNull()
+        }
+        if (result == null) {
+            repository.insertBrowserDownload(
+                BrowserDownloadEntity(
+                    fileName = safeName,
+                    url = url,
+                    mimeType = safeMime,
+                    sizeBytes = sizeBytes.coerceAtLeast(0L),
+                    status = "Failed"
+                )
+            )
+            showToast("Download failed: $safeName")
+            return@launch
+        }
+        val (savedFile, folder, finalMime) = result
+        val actualBytes = savedFile.length().coerceAtLeast(0L)
+        val kb = ((actualBytes + 1023L) / 1024L).toInt().coerceAtLeast(1)
+        repository.addFile(
+            FileItemEntity(
+                name = savedFile.name,
+                folder = folder,
+                storage = "Phone",
+                mimeType = finalMime,
+                sizeKb = kb,
+                resourceKey = savedFile.absolutePath,
+                contentText = ""
+            )
+        )
         repository.insertBrowserDownload(
             BrowserDownloadEntity(
-                fileName = fileName.ifBlank { "download.bin" },
+                fileName = savedFile.name,
                 url = url,
-                mimeType = mimeType.ifBlank { "application/octet-stream" },
-                sizeBytes = sizeBytes.coerceAtLeast(0L),
+                mimeType = finalMime,
+                sizeBytes = actualBytes,
                 status = "Completed"
             )
         )
-        showToast("Saved download: $fileName")
+        showToast("Downloaded ${savedFile.name}")
     }
 
     fun deleteBrowserDownload(item: BrowserDownloadEntity) = viewModelScope.launch {
@@ -2520,7 +3003,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     // Real On-Device File Manager & Gallery operations
-    fun importFileFromUri(uri: Uri, preferredFolder: String? = null) = viewModelScope.launch {
+    fun importFileFromUri(
+        uri: Uri,
+        preferredFolder: String? = null,
+        autoInstallJar: Boolean = false,
+        onImported: ((FileItemEntity) -> Unit)? = null
+    ) = viewModelScope.launch {
         val ctx = getApplication<Application>()
         val imported = withContext(Dispatchers.IO) {
             FileStorageEngine.importFromUri(ctx, uri, preferredFolder)
@@ -2529,18 +3017,27 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("Import failed")
             return@launch
         }
-        repository.addFile(
-            FileItemEntity(
-                name = imported.displayName,
-                folder = imported.folder,
-                storage = "Phone",
-                mimeType = imported.mimeType,
-                sizeKb = imported.sizeKb,
-                resourceKey = imported.file.absolutePath,
-                contentText = ""
-            )
+        val entity = FileItemEntity(
+            name = imported.displayName,
+            folder = imported.folder,
+            storage = "Phone",
+            mimeType = imported.mimeType,
+            sizeKb = imported.sizeKb,
+            resourceKey = imported.file.absolutePath,
+            contentText = ""
         )
-        showToast("Imported ${imported.displayName}")
+        repository.addFile(entity)
+        onImported?.invoke(entity)
+        val isJar = imported.displayName.endsWith(".jar", ignoreCase = true)
+        val isJad = imported.displayName.endsWith(".jad", ignoreCase = true)
+        if (autoInstallJar && isJar) {
+            installJarFile(entity)
+        } else if (autoInstallJar && isJad) {
+            val jadText = withContext(Dispatchers.IO) { runCatching { imported.file.readText() }.getOrDefault("") }
+            installCustomJad(imported.file.nameWithoutExtension, "Unknown", "1.0", jadText)
+        } else if (onImported == null) {
+            showToast("Imported ${imported.displayName}")
+        }
     }
 
     fun createGalleryFolderFile(name: String, folder: String, storage: String = "Phone", content: String = "") =

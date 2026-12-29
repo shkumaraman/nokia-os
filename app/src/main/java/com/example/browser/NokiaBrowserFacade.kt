@@ -24,6 +24,38 @@ data class BrowserFocusHighlight(
     val isVisible: Boolean get() = nodeId >= 0 && normW > 0.002f && normH > 0.002f
 }
 
+/**
+ * Strictly separated browser interaction contexts:
+ * 1. PAGE_SCROLL: classic S40 spatial focus + page scrolling
+ * 2. POINTER: independent visible D-pad cursor moving freely across the viewport
+ * 3. TEXT_CARET: editable web input/textarea/contenteditable has focus
+ * 4. TEXT_SELECTION: active webpage text selection (browser navigation does not destroy selection)
+ */
+enum class BrowserInteractionMode {
+    PAGE_SCROLL,
+    POINTER,
+    TEXT_CARET,
+    TEXT_SELECTION
+}
+
+data class BrowserPointerState(
+    val normX: Float = 0.5f,
+    val normY: Float = 0.35f,
+    val speed: Float = 1.0f,
+    val isVisible: Boolean = false,
+    val hoveredNodeId: Int = -1,
+    val hoveredLabel: String = "",
+    val hoveredHref: String = "",
+    val hoveredIsEditable: Boolean = false
+)
+
+data class BrowserSelectionState(
+    val hasSelection: Boolean = false,
+    val selectedText: String = "",
+    val isEditableFocused: Boolean = false,
+    val focusedLinkHref: String = ""
+)
+
 data class BrowserFocusCandidate(
     val nodeId: Int,
     val tagName: String,
@@ -71,7 +103,9 @@ enum class BrowserCommandType(val nativeId: Int) {
     SCROLL_TOP(9),
     SCROLL_BOTTOM(10),
     GO_BACK(11),
-    OPEN_OPTIONS(12);
+    OPEN_OPTIONS(12),
+    MOVE_POINTER(13),
+    OPEN_CONTEXT_MENU(14);
 
     companion object {
         fun fromId(id: Int): BrowserCommandType = entries.firstOrNull { it.nativeId == id } ?: NONE
@@ -164,6 +198,15 @@ object NokiaBrowserFacade {
 
     private val _focusHighlight = MutableStateFlow(BrowserFocusHighlight())
     val focusHighlight: StateFlow<BrowserFocusHighlight> = _focusHighlight.asStateFlow()
+
+    private val _interactionMode = MutableStateFlow(BrowserInteractionMode.PAGE_SCROLL)
+    val interactionMode: StateFlow<BrowserInteractionMode> = _interactionMode.asStateFlow()
+
+    private val _pointerState = MutableStateFlow(BrowserPointerState())
+    val pointerState: StateFlow<BrowserPointerState> = _pointerState.asStateFlow()
+
+    private val _selectionState = MutableStateFlow(BrowserSelectionState())
+    val selectionState: StateFlow<BrowserSelectionState> = _selectionState.asStateFlow()
 
     private var focusCandidates: List<BrowserFocusCandidate> = emptyList()
     private var nextTabId: Int = 2
@@ -310,6 +353,176 @@ object NokiaBrowserFacade {
     fun clearFocus() {
         focusCandidates = emptyList()
         _focusHighlight.value = BrowserFocusHighlight()
+        _pointerState.value = _pointerState.value.copy(
+            hoveredNodeId = -1,
+            hoveredLabel = "",
+            hoveredHref = "",
+            hoveredIsEditable = false
+        )
+    }
+
+    fun setPointerMode(enabled: Boolean) {
+        val current = _pointerState.value
+        _pointerState.value = current.copy(isVisible = enabled)
+        _interactionMode.value = when {
+            enabled -> BrowserInteractionMode.POINTER
+            _selectionState.value.hasSelection -> BrowserInteractionMode.TEXT_SELECTION
+            _selectionState.value.isEditableFocused -> BrowserInteractionMode.TEXT_CARET
+            else -> BrowserInteractionMode.PAGE_SCROLL
+        }
+        if (enabled) {
+            updateHoveredCandidateAt(current.normX, current.normY)
+        }
+    }
+
+    fun togglePointerMode(): Boolean {
+        val next = !_pointerState.value.isVisible
+        setPointerMode(next)
+        return next
+    }
+
+    fun setPointerSpeed(speed: Float) {
+        _pointerState.value = _pointerState.value.copy(speed = speed.coerceIn(0.5f, 3.0f))
+    }
+
+    /**
+     * Moves the independent D-pad browser pointer by a direction key.
+     * Returns scroll hints when the pointer reaches viewport edges so the pointer
+     * remains predictable across scrolling without clobbering active text selection.
+     */
+    fun movePointer(key: S40Key, isLongPress: Boolean = false, repeatTicks: Int = 0): BrowserCommandResult {
+        val cur = _pointerState.value
+        val baseStep = 0.055f * cur.speed.coerceIn(0.5f, 3.0f)
+        val accel = if (isLongPress) (1.0f + repeatTicks.coerceIn(1, 5) * 0.28f) else 1.0f
+        val step = (baseStep * accel).coerceAtMost(0.22f)
+
+        var nx = cur.normX
+        var ny = cur.normY
+        var scrollDx = 0
+        var scrollDy = 0
+        val scrollStep = (84f * cur.speed * accel).toInt().coerceIn(48, 280)
+
+        when (key) {
+            S40Key.DPAD_UP, S40Key.NUM_2 -> {
+                if (ny - step < 0.06f) {
+                    ny = 0.06f
+                    scrollDy = -scrollStep
+                } else {
+                    ny -= step
+                }
+            }
+            S40Key.DPAD_DOWN, S40Key.NUM_8 -> {
+                if (ny + step > 0.92f) {
+                    ny = 0.92f
+                    scrollDy = scrollStep
+                } else {
+                    ny += step
+                }
+            }
+            S40Key.DPAD_LEFT, S40Key.NUM_4 -> {
+                if (nx - step < 0.04f) {
+                    nx = 0.04f
+                    scrollDx = -scrollStep
+                } else {
+                    nx -= step
+                }
+            }
+            S40Key.DPAD_RIGHT, S40Key.NUM_6 -> {
+                if (nx + step > 0.96f) {
+                    nx = 0.96f
+                    scrollDx = scrollStep
+                } else {
+                    nx += step
+                }
+            }
+            else -> return BrowserCommandResult(BrowserCommandType.NONE)
+        }
+
+        _pointerState.value = cur.copy(
+            normX = nx.coerceIn(0.02f, 0.98f),
+            normY = ny.coerceIn(0.02f, 0.98f),
+            isVisible = true
+        )
+        updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
+        return BrowserCommandResult(
+            type = BrowserCommandType.MOVE_POINTER,
+            scrollDx = scrollDx,
+            scrollDy = scrollDy,
+            targetNodeId = _pointerState.value.hoveredNodeId,
+            repeatMultiplier = if (isLongPress) (repeatTicks + 1).coerceIn(2, 6) else 1
+        )
+    }
+
+    /**
+     * Re-evaluates which DOM candidate lies beneath the pointer after a scroll or DOM refresh
+     * without resetting the pointer coordinates.
+     */
+    fun onViewportScrolled() {
+        if (_pointerState.value.isVisible) {
+            updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
+        }
+    }
+
+    fun updateSelectionAndCaretState(
+        hasSelection: Boolean,
+        selectedText: String,
+        isEditableFocused: Boolean,
+        focusedLinkHref: String = ""
+    ) {
+        _selectionState.value = BrowserSelectionState(
+            hasSelection = hasSelection && selectedText.isNotEmpty(),
+            selectedText = if (hasSelection) selectedText else "",
+            isEditableFocused = isEditableFocused,
+            focusedLinkHref = focusedLinkHref
+        )
+        if (!_pointerState.value.isVisible) {
+            _interactionMode.value = when {
+                hasSelection && selectedText.isNotEmpty() -> BrowserInteractionMode.TEXT_SELECTION
+                isEditableFocused -> BrowserInteractionMode.TEXT_CARET
+                else -> BrowserInteractionMode.PAGE_SCROLL
+            }
+        }
+    }
+
+    fun updatePointerHoverFromDom(tag: String, label: String, href: String, isEditable: Boolean) {
+        val cur = _pointerState.value
+        _pointerState.value = cur.copy(
+            hoveredLabel = label,
+            hoveredHref = href,
+            hoveredIsEditable = isEditable
+        )
+        if (label.isNotBlank() || href.isNotBlank()) {
+            _focusHighlight.value = _focusHighlight.value.copy(
+                label = label.ifBlank { tag },
+                href = href,
+                isEditable = isEditable
+            )
+        }
+    }
+
+    private fun updateHoveredCandidateAt(normX: Float, normY: Float) {
+        val hit = focusCandidates.firstOrNull { c ->
+            normX >= c.normX && normX <= c.normX + c.normW &&
+                normY >= c.normY && normY <= c.normY + c.normH
+        }
+        _pointerState.value = _pointerState.value.copy(
+            hoveredNodeId = hit?.nodeId ?: -1,
+            hoveredLabel = hit?.label.orEmpty(),
+            hoveredHref = hit?.href.orEmpty(),
+            hoveredIsEditable = hit?.isEditable ?: false
+        )
+        if (hit != null) {
+            _focusHighlight.value = BrowserFocusHighlight(
+                nodeId = hit.nodeId,
+                label = hit.label,
+                href = hit.href,
+                normX = hit.normX,
+                normY = hit.normY,
+                normW = hit.normW,
+                normH = hit.normH,
+                isEditable = hit.isEditable
+            )
+        }
     }
 
     fun onNavigationUpdate(
