@@ -231,6 +231,63 @@ class SoundEngine(private val context: Context) {
         scope.launch { playToneBurst(freq, ms, 0.14f) }
     }
 
+    fun playLocalAudioFile(path: String, silent: Boolean = false) {
+        if (silent) return
+        val realPath = path.removePrefix("file://")
+        val file = java.io.File(realPath)
+        if (!file.exists() || file.length() == 0L) {
+            playMusicPreview("synth_nordic")
+            return
+        }
+        stopMelody()
+        val token = playbackToken.incrementAndGet()
+        melodyJob = scope.launch {
+            var mp: MediaPlayer? = null
+            try {
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(realPath)
+                    setVolume(0.85f, 0.85f)
+                    prepare()
+                }
+                if (!isActive || playbackToken.get() != token) {
+                    mp.release()
+                    return@launch
+                }
+                synchronized(playerLock) {
+                    if (playbackToken.get() != token) {
+                        mp.release()
+                        return@launch
+                    }
+                    releasePlayerLocked()
+                    mediaPlayer = mp
+                }
+                mp.setOnCompletionListener { finished ->
+                    synchronized(playerLock) {
+                        if (mediaPlayer === finished) mediaPlayer = null
+                    }
+                    runCatching { finished.release() }
+                }
+                mp.setOnErrorListener { failed, _, _ ->
+                    synchronized(playerLock) {
+                        if (mediaPlayer === failed) mediaPlayer = null
+                    }
+                    runCatching { failed.release() }
+                    true
+                }
+                mp.start()
+            } catch (_: Exception) {
+                runCatching { mp?.release() }
+                playMusicPreview("synth_nordic")
+            }
+        }
+    }
+
     fun stopMelody() {
         playbackToken.incrementAndGet()
         melodyJob?.cancel()

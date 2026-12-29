@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Security
@@ -48,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,10 +60,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,31 +79,25 @@ import com.example.data.BookmarkEntity
 import com.example.data.J2meAppEntity
 import com.example.data.PermissionLogEntity
 import com.example.data.PermissionRecordEntity
+import com.example.engine.FileStorageEngine
 import com.example.engine.J2meCanvasSnapshot
 import com.example.engine.J2meRuntime
+import com.example.engine.JarIconExtractor
 import com.example.engine.PermissionDecision
 import com.example.engine.PermissionManager
 import com.example.engine.S40Settings
 import com.example.engine.SandboxPermission
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.model.S40Key
 import com.example.model.S40Screen
 import com.example.ui.S40ListRow
 import com.example.ui.ensureVisibleGridItem
 import com.example.ui.ensureVisibleItem
 import com.example.ui.theme.S40Mono
-import com.example.ui.theme.S40Pixel
 import java.util.Locale
 import kotlin.math.roundToInt
-
-data class InstallablePackagePreset(
-    val name: String,
-    val vendor: String,
-    val version: String,
-    val category: String,
-    val jad: String
-)
-
-val installablePackagePresets: List<InstallablePackagePreset> = emptyList()
+import androidx.compose.foundation.clickable
 
 /**
  * Direct unified Apps list: all installed Java games and apps appear together here.
@@ -118,8 +118,7 @@ fun ApplicationsHomeScreen(
         settings = settings,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
-        onLaunch = onLaunchApp,
-        onDeleteRequest = {}
+        onLaunch = onLaunchApp
     )
 }
 
@@ -130,8 +129,7 @@ fun AppCategoryScreen(
     settings: S40Settings,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    onLaunch: (J2meAppEntity) -> Unit,
-    onDeleteRequest: (J2meAppEntity) -> Unit
+    onLaunch: (J2meAppEntity) -> Unit
 ) {
     val safeIdx = if (apps.isEmpty()) 0 else selectedIndex.coerceIn(0, apps.lastIndex)
     val gridState = rememberLazyGridState()
@@ -181,9 +179,19 @@ fun AppCategoryScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 gridItemsIndexed(apps, key = { _, app -> app.id }) { idx, app ->
+                    val jarIcon by produceState<ImageBitmap?>(initialValue = null, app.midletClass) {
+                        value = if (!app.isBuiltIn && FileStorageEngine.isRealFilePath(app.midletClass)) {
+                            withContext(Dispatchers.IO) { JarIconExtractor.getIcon(app.midletClass)?.asImageBitmap() }
+                        } else null
+                    }
                     val isSel = idx == safeIdx
                     val isGame = app.category == "Games"
-                    val accentColor = if (isGame) Color(0xFF6366F1) else settings.theme.accent
+                    val isCustomJar = !app.isBuiltIn
+                    val accentColor = when {
+                        isGame -> Color(0xFF6366F1)
+                        isCustomJar -> Color(0xFFD97706)
+                        else -> settings.theme.accent
+                    }
                     val cardBrush = if (isSel) {
                         Brush.verticalGradient(listOf(settings.theme.highlightTop, settings.theme.highlightBottom))
                     } else {
@@ -206,6 +214,11 @@ fun AppCategoryScreen(
                                 else settings.theme.dividerColor.copy(alpha = 0.7f),
                                 shape = RoundedCornerShape(10.dp)
                             )
+                            .clickable {
+                                onSelect(idx)
+                                onLaunch(app)
+                            }
+                            .testTag("app_tile_${app.id}")
                             .padding(horizontal = 4.dp, vertical = 5.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -215,17 +228,31 @@ fun AppCategoryScreen(
                                 .size(iconBoxSize)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(
-                                    if (isSel) Color.White.copy(alpha = 0.22f)
+                                    if (jarIcon != null) Color.Transparent
+                                    else if (isSel) Color.White.copy(alpha = 0.22f)
                                     else accentColor.copy(alpha = 0.16f)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isGame) Icons.Filled.SportsEsports else Icons.Filled.Apps,
-                                contentDescription = app.name,
-                                tint = if (isSel) settings.theme.highlightText else accentColor,
-                                modifier = Modifier.size(iconSize)
-                            )
+                            if (jarIcon != null) {
+                                Image(
+                                    bitmap = jarIcon!!,
+                                    contentDescription = app.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        isGame -> Icons.Filled.SportsEsports
+                                        isCustomJar -> Icons.Filled.Coffee
+                                        else -> Icons.Filled.Apps
+                                    },
+                                    contentDescription = app.name,
+                                    tint = if (isSel) settings.theme.highlightText else accentColor,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                            }
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -250,6 +277,8 @@ fun AppCategoryScreen(
 fun J2meRunnerScreen(
     snapshot: J2meCanvasSnapshot,
     settings: S40Settings,
+    vmFrameBitmap: Bitmap? = null,
+    vmUiState: com.example.j2me.MidletUiSnapshot? = null,
     onKey: (S40Key) -> Unit
 ) {
     val density = LocalDensity.current
@@ -260,12 +289,7 @@ fun J2meRunnerScreen(
             .background(Color(0xFF0E1B2A))
             .padding(6.dp)
     ) {
-        if (snapshot.midletClass == "SnakeMidlet" || snapshot.midletClass == "SpaceImpactMidlet") {
-            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(snapshot.appName, fontFamily = S40Pixel, fontSize = 11.sp, color = Color(0xFFC8E6C9))
-                Text("SC:${snapshot.score} HI:${snapshot.highScore}", fontFamily = S40Mono, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC8E6C9))
-            }
-        } else if (snapshot.midletClass == "NativeDisplayMidlet") {
+        if (snapshot.midletClass == "NativeDisplayMidlet") {
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("C++17 / C11 HAL", fontFamily = S40Mono, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF81D4FA))
                 Text("${vp.logicalW}×${vp.logicalH} • ${vp.scalePercent}%", fontFamily = S40Mono, fontSize = 10.5.sp, color = Color(0xFFA7F3D0))
@@ -306,119 +330,82 @@ fun J2meRunnerScreen(
                     .border(2.dp, Color(0xFF1C331C))
                     .background(Color(0xFF9EBC8F))
             ) {
-                when (snapshot.midletClass) {
-                    "SnakeMidlet" -> Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-                        val cols = snapshot.gridCols.coerceAtLeast(12).toFloat()
-                        val rows = snapshot.gridRows.coerceAtLeast(10).toFloat()
-                        val cellW = size.width / cols
-                        val cellH = size.height / rows
-                        snapshot.snakeBody.forEachIndexed { idx, (x, y) ->
-                            drawRect(
-                                color = if (idx == 0) Color(0xFF0A1A0A) else Color(0xFF203820),
-                                topLeft = Offset(x * cellW + 1f, y * cellH + 1f),
-                                size = Size((cellW - 2f).coerceAtLeast(2f), (cellH - 2f).coerceAtLeast(2f))
-                            )
-                        }
-                        drawCircle(
-                            color = Color(0xFF6A1B1A),
-                            radius = (minOf(cellW, cellH) * 0.4f).coerceAtLeast(2f),
-                            center = Offset(snapshot.snakeFood.first * cellW + cellW / 2f, snapshot.snakeFood.second * cellH + cellH / 2f)
+                if (snapshot.midletClass == "NativeDisplayMidlet") {
+                    val bmpW = with(density) { boxW.toPx() }.toInt().coerceIn(128, 640)
+                    val bmpH = with(density) { boxH.toPx() }.toInt().coerceIn(160, 800)
+                    val bmp = remember(bmpW, bmpH) { Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888) }
+                    val rendered = remember(bmp, snapshot.nativeTick, vp) {
+                        com.example.nativeos.NokiaNativeBridge.renderNativeFrame(
+                            bitmap = bmp,
+                            targetW = vp.logicalW,
+                            targetH = vp.logicalH,
+                            mode = vp.mode,
+                            tick = snapshot.nativeTick
                         )
                     }
-                    "SpaceImpactMidlet" -> Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-                        val cols = snapshot.gridCols.coerceAtLeast(12).toFloat()
-                        val rows = snapshot.gridRows.coerceAtLeast(7).toFloat()
-                        val cellW = size.width / cols
-                        val cellH = size.height / rows
-                        drawRect(Color(0xFF0F200F), Offset(cellW * 0.5f, snapshot.shipY * cellH + 2f), Size(cellW * 1.4f, (cellH - 4f).coerceAtLeast(3f)))
-                        snapshot.bullets.forEach { (bx, by) ->
-                            drawRect(Color(0xFF1A1A1A), Offset(bx * cellW, by * cellH + cellH * 0.35f), Size(cellW * 0.7f, 4f))
+                    if (rendered) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val frameTrigger = snapshot.nativeTick
+                            if (frameTrigger >= 0) {
+                                drawImage(
+                                    image = bmp.asImageBitmap(),
+                                    dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
+                                )
+                            }
                         }
-                        snapshot.enemies.forEach { (ex, ey) ->
-                            drawCircle(Color(0xFF5D1212), radius = (minOf(cellW, cellH) * 0.4f).coerceAtLeast(2f), center = Offset(ex * cellW + cellW / 2f, ey * cellH + cellH / 2f))
+                    } else {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF0F2334)), contentAlignment = Alignment.Center) {
+                            Text("Native C++ HAL Standby", fontFamily = S40Mono, fontSize = 11.sp, color = Color(0xFF81D4FA))
                         }
                     }
-                    "NativeDisplayMidlet" -> {
-                        val bmpW = with(density) { boxW.toPx() }.toInt().coerceIn(128, 640)
-                        val bmpH = with(density) { boxH.toPx() }.toInt().coerceIn(160, 800)
-                        val bmp = remember(bmpW, bmpH) { Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888) }
-                        val rendered = remember(bmp, snapshot.nativeTick, vp) {
-                            com.example.nativeos.NokiaNativeBridge.renderNativeFrame(
-                                bitmap = bmp,
-                                targetW = vp.logicalW,
-                                targetH = vp.logicalH,
-                                mode = vp.mode,
-                                tick = snapshot.nativeTick
+                } else if (vmFrameBitmap != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val seq = vmUiState?.frameSeq ?: 0L
+                        if (seq >= 0L) {
+                            drawImage(
+                                image = vmFrameBitmap.asImageBitmap(),
+                                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None
                             )
                         }
-                        if (rendered) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val frameTrigger = snapshot.nativeTick
-                                if (frameTrigger >= 0) {
-                                    drawImage(
-                                        image = bmp.asImageBitmap(),
-                                        dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
-                                    )
-                                }
-                            }
-                        } else {
-                            Box(Modifier.fillMaxSize().background(Color(0xFF0F2334)), contentAlignment = Alignment.Center) {
-                                Text("Native C++ HAL Standby", fontFamily = S40Mono, fontSize = 11.sp, color = Color(0xFF81D4FA))
-                            }
-                        }
                     }
-                    "ConverterMidlet" -> {
-                        val cats = listOf("°C → °F", "km → mi", "kg → lb", "m → ft")
-                        val v = snapshot.convInput.toDoubleOrNull() ?: 0.0
-                        val res = when (snapshot.convCategoryIdx) {
-                            0 -> v * 9.0 / 5.0 + 32.0
-                            1 -> v * 0.621371
-                            2 -> v * 2.20462
-                            else -> v * 3.28084
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize().background(Color(0xFF0E1B2A)).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        snapshot.infoLines.forEach { line ->
+                            Text("> $line", fontFamily = S40Mono, fontSize = 11.5.sp, color = Color(0xFF81D4FA))
                         }
-                        Column(
-                            modifier = Modifier.fillMaxSize().background(settings.theme.screenBg).padding(16.dp),
-                            verticalArrangement = Arrangement.SpaceEvenly,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(cats[snapshot.convCategoryIdx], fontSize = 18.sp, fontWeight = FontWeight.Bold, color = settings.theme.accent)
-                            Text(snapshot.convInput, fontFamily = S40Mono, fontSize = 30.sp, color = settings.theme.textPrimary)
-                            Text("= ${String.format(Locale.US, "%.2f", res)}", fontFamily = S40Mono, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = Color(0xFF28B84C))
-                        }
-                    }
-                    else -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize().background(Color(0xFF0E1B2A)).padding(12.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                snapshot.pulseLog.forEach { line ->
-                                    Text("> $line", fontFamily = S40Mono, fontSize = 11.5.sp, color = Color(0xFF81D4FA))
-                                }
-                            }
-                            if (snapshot.midletClass == "WorldPulseMidlet") {
-                                Text("Keys: 1 Net • 2 Loc • 3 Alert • 5 Vib", fontFamily = S40Mono, fontSize = 11.sp, color = Color(0xFFFFD54F))
-                            }
+                        if (vmUiState?.errorText != null) {
+                            Text(vmUiState.errorText, fontFamily = S40Mono, fontSize = 10.5.sp, color = Color(0xFFFF8A80))
                         }
                     }
                 }
             }
         }
         Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            val isVm = vmFrameBitmap != null || vmUiState?.running == true
             Text(
-                text = if (snapshot.midletClass == "SpaceImpactMidlet") "${snapshot.statusText} • Lives:${snapshot.lives}" else snapshot.statusText,
+                text = if (isVm) vmUiState?.statusText.orEmpty().ifBlank { snapshot.statusText } else snapshot.statusText,
                 fontFamily = S40Mono,
-                fontSize = 9.5.sp,
+                fontSize = 11.sp,
                 color = Color(0xFF90CAF9),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "${vp.mode.id.uppercase()} ${vp.logicalW}×${vp.logicalH}",
+                text = if (isVm) {
+                    val l = vmUiState?.leftCommandLabel?.ifBlank { "Opt" } ?: "Opt"
+                    val r = vmUiState?.rightCommandLabel?.ifBlank { "Back" } ?: "Back"
+                    "L:$l R:$r"
+                } else {
+                    "${vp.mode.id.uppercase()} ${vp.logicalW}×${vp.logicalH}"
+                },
                 fontFamily = S40Mono,
-                fontSize = 9.5.sp,
-                color = Color(0xFF64748B)
+                fontSize = 11.sp,
+                color = Color(0xFF94A3B8)
             )
         }
     }
@@ -430,64 +417,144 @@ fun J2meRunnerScreen(
 @Composable
 fun J2meInstallerScreen(
     settings: S40Settings,
+    packageFiles: List<com.example.data.FileItemEntity> = emptyList(),
     selectedIndex: Int = 0,
+    onInstallFile: (com.example.data.FileItemEntity) -> Unit = {},
+    onOpenFilesApps: () -> Unit = {},
+    onPickFile: () -> Unit = {},
     onInstall: (String, String, String, String) -> Unit
 ) {
-    if (installablePackagePresets.isEmpty()) {
-        Box(
+    if (packageFiles.isNotEmpty()) {
+        val safeIdx = selectedIndex.coerceIn(0, packageFiles.lastIndex)
+        val listState = rememberLazyListState()
+        LaunchedEffect(safeIdx, packageFiles.size) { listState.ensureVisibleItem(safeIdx) }
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(settings.theme.screenBg),
-            contentAlignment = Alignment.Center
+                .background(settings.theme.screenBg)
         ) {
-            Text(
-                text = "Install .jar files from Files",
-                fontSize = 13.sp,
-                color = settings.theme.textSecondary
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(settings.theme.dividerColor.copy(alpha = 0.35f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Saved packages in Files",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = settings.theme.textSecondary
+                )
+                Text(
+                    text = "${packageFiles.size}",
+                    fontFamily = S40Mono,
+                    fontSize = 11.sp,
+                    color = settings.theme.accent
+                )
+            }
+            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                itemsIndexed(packageFiles, key = { _, f -> f.id }) { idx, f ->
+                    val isSel = idx == safeIdx
+                    val isJar = f.name.endsWith(".jar", ignoreCase = true)
+                    val jarIcon by produceState<ImageBitmap?>(initialValue = null, f.resourceKey) {
+                        value = if (isJar && FileStorageEngine.isRealFilePath(f.resourceKey)) {
+                            withContext(Dispatchers.IO) { JarIconExtractor.getIcon(f.resourceKey)?.asImageBitmap() }
+                        } else null
+                    }
+                    S40ListRow(
+                        title = f.name,
+                        subtitle = "${FileStorageEngine.folderDisplayName(f.folder)} • ${FileStorageEngine.formatSize(f.sizeKb)}",
+                        trailing = if (isJar) "JAR" else "JAD",
+                        selected = isSel,
+                        theme = settings.theme,
+                        fontScale = settings.fontScale,
+                        onClick = { onInstallFile(f) },
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (jarIcon != null) Color.Black.copy(alpha = 0.08f)
+                                        else if (isSel) Color.White.copy(alpha = 0.22f)
+                                        else Color(0xFFD97706).copy(alpha = 0.16f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (jarIcon != null) {
+                                    Image(
+                                        bitmap = jarIcon!!,
+                                        contentDescription = f.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(6.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Coffee,
+                                        contentDescription = f.name,
+                                        tint = if (isSel) Color.White else Color(0xFFD97706),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
         }
         return
     }
-    val safeIdx = selectedIndex.coerceIn(0, installablePackagePresets.lastIndex)
-    val listState = rememberLazyListState()
-    LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
-
+    val actions = listOf(
+        Triple("Open Files → Apps", "Click any .jar / .jad to install", onOpenFilesApps)
+    )
+    val safeActionIdx = selectedIndex.coerceIn(0, actions.lastIndex)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-            itemsIndexed(installablePackagePresets) { idx, pkg ->
-                val isSel = idx == safeIdx
-                S40ListRow(
-                    title = pkg.name,
-                    subtitle = "${pkg.vendor} • v${pkg.version}",
-                    trailing = pkg.category,
-                    selected = isSel,
-                    theme = settings.theme,
-                    fontScale = settings.fontScale,
-                    leading = {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(
-                                    if (isSel) Color.White.copy(alpha = 0.22f)
-                                    else Color(0xFF28B84C).copy(alpha = 0.16f)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                if (pkg.category == "Game") Icons.Filled.SportsEsports else Icons.Filled.Apps,
-                                contentDescription = null,
-                                tint = if (isSel) Color.White else Color(0xFF2E7D32),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                )
-            }
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFFD97706).copy(alpha = 0.16f))
+                .border(1.dp, Color(0xFFD97706).copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Coffee,
+                contentDescription = "Java installer",
+                tint = Color(0xFFD97706),
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "No packages in Files",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = settings.theme.textPrimary
+        )
+        Text(
+            text = "Add a .jar or .jad, then click it",
+            fontSize = 10.5.sp,
+            color = settings.theme.textSecondary
+        )
+        Spacer(Modifier.height(14.dp))
+        actions.forEachIndexed { idx, (title, subtitle, action) ->
+            S40ListRow(
+                title = title,
+                subtitle = subtitle,
+                selected = idx == safeActionIdx,
+                theme = settings.theme,
+                fontScale = settings.fontScale,
+                onClick = action
+            )
         }
     }
 }
@@ -522,7 +589,11 @@ fun PermissionManagerScreen(
                         subtitle = app.jarName,
                         trailing = badge,
                         selected = idx == safeIdx,
-                        theme = settings.theme
+                        theme = settings.theme,
+                        onClick = {
+                            onSelect(idx)
+                            onOpenAppPerms(app.id)
+                        }
                     )
                 }
             }
@@ -590,7 +661,8 @@ fun AppPermissionDetailScreen(
                         subtitle = perm.description,
                         trailing = cur.label,
                         selected = idx == safeIdx,
-                        theme = settings.theme
+                        theme = settings.theme,
+                        onClick = { onCycle(perm) }
                     )
                 }
             }
@@ -789,7 +861,7 @@ fun WebBrowserScreen(
                     Text(
                         text = addr.removePrefix("https://").removePrefix("http://"),
                         fontFamily = S40Mono,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = Color(0xFF102030),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -798,7 +870,7 @@ fun WebBrowserScreen(
                 }
             }
             if (progress in 1..99) {
-                Text("${progress}%", fontFamily = S40Mono, fontSize = 9.5.sp, color = Color.White)
+                Text("${progress}%", fontFamily = S40Mono, fontSize = 11.sp, color = Color.White)
             }
         }
 
@@ -820,7 +892,7 @@ fun WebBrowserScreen(
             ) {
                 Text(
                     text = sslWarning.orEmpty(),
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -835,7 +907,7 @@ fun WebBrowserScreen(
             ) {
                 Text(
                     text = pageError.orEmpty(),
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1056,7 +1128,11 @@ fun BookmarksListScreen(
                     title = b.title,
                     subtitle = b.url,
                     selected = idx == safeIdx,
-                    theme = settings.theme
+                    theme = settings.theme,
+                    onClick = {
+                        onSelect(idx)
+                        onOpenUrl(b.url)
+                    }
                 )
             }
         }

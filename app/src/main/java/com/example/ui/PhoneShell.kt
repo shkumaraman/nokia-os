@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -53,6 +55,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.S40Key
@@ -78,6 +81,7 @@ fun NokiaPhoneShell(
     hapticEnabled: Boolean = true,
     longPressMs: Long = 420L,
     keyRepeatMs: Long = 140L,
+    allowDisplayTouch: Boolean = false,
     screenContent: @Composable () -> Unit
 ) {
     BoxWithConstraints(
@@ -85,8 +89,9 @@ fun NokiaPhoneShell(
             .fillMaxSize()
             .background(Color(0xFF0A0C10))
     ) {
-        val keypadAreaHeight = (maxHeight * 0.43f).coerceIn(296.dp, 388.dp)
-        val navHeight = (keypadAreaHeight * 0.34f).coerceIn(106.dp, 134.dp)
+        val hostDensity = LocalDensity.current
+        val keypadAreaHeight = (maxHeight * 0.42f).coerceIn(236.dp, 372.dp)
+        val navHeight = (keypadAreaHeight * 0.34f).coerceIn(92.dp, 130.dp)
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Upper dark glossy glass bezel containing earpiece, NOKIA wordmark, and 4:5 (128x160) LCD
@@ -172,6 +177,8 @@ fun NokiaPhoneShell(
                     val widthFromHeight = maxHeight * (128f / 160f)
                     val lcdWidth = minOf(maxWidth, widthFromHeight)
                     val lcdHeight = lcdWidth * (160f / 128f)
+                    val lcdScale = (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
+                    val safeOsFontScale = hostDensity.fontScale.coerceIn(0.94f, 1.10f)
                     Box(
                         modifier = Modifier
                             .width(lcdWidth)
@@ -184,20 +191,30 @@ fun NokiaPhoneShell(
                                 shape = RoundedCornerShape(4.dp)
                             )
                     ) {
-                        screenContent()
-                        // Hard touch shield: consume ALL pointer input on the display so ONLY keypad controls the phone.
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                                            event.changes.forEach { it.consume() }
+                        CompositionLocalProvider(
+                            LocalDensity provides Density(
+                                density = hostDensity.density * lcdScale,
+                                fontScale = safeOsFontScale
+                            )
+                        ) {
+                            screenContent()
+                        }
+                        // Hard touch shield on classic Nokia OS screens; disabled in the Web Browser
+                        // so users can tap the search/URL bar, scroll pages, and type directly in web inputs.
+                        if (!allowDisplayTouch) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
                                         }
                                     }
-                                }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -211,48 +228,55 @@ fun NokiaPhoneShell(
             )
 
             // Full edge-to-edge Hardware Keypad Deck
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF161C26),
-                                Color(0xFF10141C),
-                                Color(0xFF0B0E14)
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = hostDensity.density,
+                    fontScale = hostDensity.fontScale.coerceIn(0.92f, 1.10f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF161C26),
+                                    Color(0xFF10141C),
+                                    Color(0xFF0B0E14)
+                                )
                             )
                         )
+                        .navigationBarsPadding()
+                        .height(keypadAreaHeight)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NavigationCluster(
+                        model = model,
+                        lastPressedKey = lastPressedKey,
+                        hapticEnabled = hapticEnabled,
+                        longPressMs = longPressMs,
+                        keyRepeatMs = keyRepeatMs,
+                        onKeyPress = onKeyPress,
+                        onKeyLongPress = onKeyLongPress,
+                        onKeyLongPressRepeat = onKeyLongPressRepeat,
+                        onKeyRelease = onKeyRelease,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(navHeight)
                     )
-                    .navigationBarsPadding()
-                    .height(keypadAreaHeight)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NavigationCluster(
-                    model = model,
-                    lastPressedKey = lastPressedKey,
-                    hapticEnabled = hapticEnabled,
-                    longPressMs = longPressMs,
-                    keyRepeatMs = keyRepeatMs,
-                    onKeyPress = onKeyPress,
-                    onKeyLongPress = onKeyLongPress,
-                    onKeyLongPressRepeat = onKeyLongPressRepeat,
-                    onKeyRelease = onKeyRelease,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(navHeight)
-                )
 
-                NumericKeypad(
-                    model = model,
-                    lastPressedKey = lastPressedKey,
-                    hapticEnabled = hapticEnabled,
-                    onKeyPress = onKeyPress,
-                    onKeyLongPress = onKeyLongPress,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                    NumericKeypad(
+                        model = model,
+                        lastPressedKey = lastPressedKey,
+                        hapticEnabled = hapticEnabled,
+                        onKeyPress = onKeyPress,
+                        onKeyLongPress = onKeyLongPress,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             }
         }
     }

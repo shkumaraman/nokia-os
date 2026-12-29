@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "S40 Revival"
+rootProject.name = "Nokia"
 
 include(":app")

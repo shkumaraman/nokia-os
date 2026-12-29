@@ -143,4 +143,144 @@ class BrowserAndTorchFixesTest {
         assertEquals("https://example.org/docs", first.href)
         assertFalse(first.isEditable)
     }
+
+    @Test
+    fun customWallpaperSettingsAndDisplayLabelWork() {
+        val defaultSettings = com.example.engine.S40Settings.fromMap(emptyMap())
+        assertEquals("", defaultSettings.customWallpaperPath)
+        assertEquals(defaultSettings.wallpaper.displayName, defaultSettings.wallpaperDisplayLabel)
+
+        val customPath = "/data/user/0/com.example/files/Images/sunset.jpg"
+        val customSettings = com.example.engine.S40Settings.fromMap(
+            mapOf("custom_wallpaper_path" to customPath)
+        )
+        assertEquals(customPath, customSettings.customWallpaperPath)
+        assertEquals("sunset.jpg", customSettings.wallpaperDisplayLabel)
+    }
+
+    @Test
+    fun googleSuggestionsParsingAndUrlDetectionWork() {
+        assertTrue(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("google.com"))
+        assertTrue(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("https://en.wikipedia.org/wiki/Nokia"))
+        assertTrue(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("localhost:8080"))
+        assertFalse(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("nokia 112 phone"))
+        assertFalse(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("weather today"))
+        assertFalse(com.example.browser.BrowserSearchSuggestions.isLikelyUrl("hello."))
+
+        val raw = """["nokia",["nokia 112","nokia phone","nokia india","nokia 112"]]"""
+        val parsed = com.example.browser.BrowserSearchSuggestions.parseGoogleSuggestionsJson(raw)
+        assertEquals(listOf("nokia 112", "nokia phone", "nokia india"), parsed)
+
+        val bookmarks = listOf(
+            com.example.data.BookmarkEntity(title = "Nokia Wiki", url = "https://en.wikipedia.org/wiki/Nokia", folder = "Bookmarks"),
+            com.example.data.BookmarkEntity(title = "Nokia Search", url = "https://www.google.com/search?q=nokia", folder = "History")
+        )
+        val combined = com.example.browser.BrowserSearchSuggestions.buildCombinedSuggestions(
+            query = "nokia",
+            googleSuggestions = parsed,
+            bookmarks = bookmarks,
+            searchEngineName = "Google",
+            homeUrl = "https://www.google.com"
+        )
+        assertEquals(com.example.browser.SearchSuggestionKind.QUERY_ACTION, combined.first().kind)
+        assertEquals("Search Google", combined.first().subtitle)
+        assertTrue(combined.any { it.kind == com.example.browser.SearchSuggestionKind.GOOGLE_SUGGEST && it.text == "nokia 112" })
+        assertTrue(combined.any { it.kind == com.example.browser.SearchSuggestionKind.BOOKMARK && it.titleOrText() == "Nokia Wiki" })
+        assertTrue(combined.any { it.kind == com.example.browser.SearchSuggestionKind.HISTORY })
+
+        val urlSuggestions = com.example.browser.BrowserSearchSuggestions.buildCombinedSuggestions(
+            query = "example.com",
+            googleSuggestions = emptyList(),
+            bookmarks = emptyList(),
+            searchEngineName = "Google",
+            homeUrl = "https://www.google.com"
+        )
+        assertEquals(com.example.browser.SearchSuggestionKind.URL_ACTION, urlSuggestions.first().kind)
+    }
+
+    private fun com.example.browser.BrowserSuggestionItem.titleOrText(): String = text
+
+    @Test
+    fun dpadUpFocusesUrlBarAtTopAndDownReturnsToPage() {
+        assertTrue(
+            com.example.browser.NokiaBrowserFacade.shouldFocusUrlBarOnUp(
+                scrollY = 0,
+                commandType = com.example.browser.BrowserCommandType.SCROLL_BY,
+                scrollDy = -96,
+                hasCandidateAbove = false
+            )
+        )
+        assertFalse(
+            com.example.browser.NokiaBrowserFacade.shouldFocusUrlBarOnUp(
+                scrollY = 120,
+                commandType = com.example.browser.BrowserCommandType.SCROLL_BY,
+                scrollDy = -96,
+                hasCandidateAbove = false
+            )
+        )
+        assertFalse(
+            com.example.browser.NokiaBrowserFacade.shouldFocusUrlBarOnUp(
+                scrollY = 0,
+                commandType = com.example.browser.BrowserCommandType.FOCUS_NEXT,
+                scrollDy = -12,
+                hasCandidateAbove = true
+            )
+        )
+
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.navigateTo(com.example.model.S40Screen.WebBrowserView("https://www.google.com"))
+        vm.updateBrowserScrollY(0)
+
+        com.example.browser.NokiaBrowserFacade.setUrlBarFocused(true)
+        assertTrue(vm.browserUrlBarFocused.value)
+
+        // Pressing DOWN returns focus back to the webpage
+        vm.handleBrowserPageKey(S40Key.DPAD_DOWN, isLongPress = false, repeatTicks = 0)
+        assertFalse(vm.browserUrlBarFocused.value)
+
+        // Pressing SELECT while URL bar is focused opens BrowserAddressBar (Nokia keypad address bar)
+        com.example.browser.NokiaBrowserFacade.setUrlBarFocused(true)
+        vm.handleBrowserPageKey(S40Key.SELECT, isLongPress = false, repeatTicks = 0)
+        assertFalse(vm.browserUrlBarFocused.value)
+        assertTrue(vm.currentScreen.value is com.example.model.S40Screen.BrowserAddressBar)
+    }
+
+    @Test
+    fun editableWebFieldFocusesDirectlyWithoutCustomDialog() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.navigateTo(com.example.model.S40Screen.WebBrowserView("https://www.google.com"))
+
+        com.example.browser.NokiaBrowserFacade.updateDomFocusCandidates(
+            listOf(
+                com.example.browser.BrowserFocusCandidate(
+                    nodeId = 1,
+                    tagName = "INPUT",
+                    label = "Search",
+                    href = "",
+                    normX = 0.1f,
+                    normY = 0.3f,
+                    normW = 0.8f,
+                    normH = 0.08f,
+                    isEditable = true
+                )
+            )
+        )
+        val before = vm.browserFocusInputEvent.value
+        vm.handleBrowserPageKey(S40Key.SELECT, isLongPress = false, repeatTicks = 0)
+        assertEquals(before + 1, vm.browserFocusInputEvent.value)
+        assertNull("Custom text input popup dialog must NOT appear on SELECT before DOM confirms editable", vm.dialog.value)
+
+        // When DOM signals editable element activated, Nokia keypad dialog captures text without Android IME
+        vm.openBrowserEditableInputDialog("Search")
+        val dlg = vm.dialog.value
+        assertTrue(dlg != null && dlg.isInput)
+        dlg?.onConfirmText?.invoke("nokia s40")
+        assertEquals("nokia s40", vm.browserInjectTextEvent.value?.second)
+    }
 }

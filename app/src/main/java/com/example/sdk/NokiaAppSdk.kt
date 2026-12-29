@@ -59,27 +59,6 @@ data class AdaptiveViewport(
      * Converts density-independent SDK dp units into physical viewport pixels.
      */
     fun dpToViewportPx(dp: Float): Float = dp * (vpW / logicalW.coerceAtLeast(1).toFloat())
-
-    /**
-     * Computes adaptive Snake grid dimensions from the OS-resolved viewport.
-     * In legacy AspectFit/Integer modes, keeps classic 16x14; in Adaptive mode, scales gently with logical size.
-     */
-    fun snakeGridSize(): Pair<Int, Int> {
-        if (mode != NokiaScaleMode.ADAPTIVE) return 16 to 14
-        val cols = (logicalW / 12).coerceIn(14, 24)
-        val rows = (logicalH / 12).coerceIn(12, 22)
-        return cols to rows
-    }
-
-    /**
-     * Computes adaptive Space Impact grid dimensions from the OS-resolved viewport.
-     */
-    fun spaceGridSize(): Pair<Int, Int> {
-        if (mode != NokiaScaleMode.ADAPTIVE) return 17 to 9
-        val cols = (logicalW / 11).coerceIn(15, 26)
-        val rows = (logicalH / 18).coerceIn(8, 16)
-        return cols to rows
-    }
 }
 
 /**

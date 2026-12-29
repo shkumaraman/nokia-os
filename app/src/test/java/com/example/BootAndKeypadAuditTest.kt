@@ -180,7 +180,7 @@ class BootAndKeypadAuditTest {
         assertEquals(2, jumpCmd.targetNodeId)
         assertTrue("Expected edge auto-scroll when focusing bottom node", jumpCmd.scrollDy > 0)
 
-        // Editable focused node triggers text prompt -> injects typed text into WebView event
+        // Editable focused node directly focuses the DOM input (no custom popup dialog)
         val vm = S40ViewModel(app)
         vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
         shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
@@ -188,12 +188,10 @@ class BootAndKeypadAuditTest {
         NokiaBrowserFacade.updateDomFocusCandidates(
             listOf(BrowserFocusCandidate(2, "INPUT", "Search box", "", 0.1f, 0.2f, 0.6f, 0.08f, true))
         )
+        val beforeFocus = vm.browserFocusInputEvent.value
         vm.handleBrowserPageKey(S40Key.SELECT, isLongPress = false, repeatTicks = 0)
-        assertNotNull(vm.dialog.value)
-        vm.setDialogInput("nokia s40")
-        vm.confirmDialog()
-        assertTrue(vm.browserInjectTextEvent.value.first > 0)
-        assertEquals("nokia s40", vm.browserInjectTextEvent.value.second)
+        assertNull(vm.dialog.value)
+        assertEquals(beforeFocus + 1, vm.browserFocusInputEvent.value)
     }
 
     @Test

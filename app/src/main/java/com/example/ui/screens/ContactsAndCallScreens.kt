@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.CallMissed
 import androidx.compose.material.icons.filled.CallReceived
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -97,7 +96,7 @@ fun ContactsListScreen(
             Text(
                 text = "${filtered.size}",
                 fontFamily = S40Mono,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 color = settings.theme.accent,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -158,21 +157,12 @@ fun ContactsListScreen(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (c.storage == "SIM") {
-                                    Icon(
-                                        imageVector = Icons.Filled.SimCard,
-                                        contentDescription = "SIM",
-                                        tint = if (isSel) Color.White else settings.theme.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = c.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSel) Color.White else settings.theme.accent
-                                    )
-                                }
+                                Text(
+                                    text = c.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSel) Color.White else settings.theme.accent
+                                )
                             }
                         }
                     )
@@ -267,7 +257,7 @@ private fun ContactDetailRow(
     mono: Boolean = false
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(label, fontSize = 10.sp, color = settings.theme.textSecondary)
+        Text(label, fontSize = 11.sp, color = settings.theme.textSecondary)
         Text(
             text = value,
             fontSize = 13.sp,
@@ -321,7 +311,7 @@ fun ContactEditScreen(
             ) {
                 Text(
                     text = label,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
                     color = if (focused) settings.theme.accent else settings.theme.textSecondary
                 )
@@ -427,7 +417,7 @@ fun CallLogListScreen(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "No ${filter.lowercase()} calls",
+                text = if (normalized == "ALL") "No recent calls" else "No ${filter.lowercase()} calls",
                 fontSize = 12.sp,
                 color = settings.theme.textSecondary
             )

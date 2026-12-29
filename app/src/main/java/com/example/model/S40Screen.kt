@@ -10,22 +10,39 @@ sealed class S40Screen(
     data object MainMenu : S40Screen("Menu", "Options", "Select", "Back")
     data object GoToShortcuts : S40Screen("Go to", "Options", "Select", "Back")
     data object Dialer : S40Screen("Dial", "Options", "Call", "Clear")
-    data object ActiveCall : S40Screen("Calling", "Mute", "End", "Loudsp.")
+    data object ActiveCall : S40Screen("Active call", "Options", "Mute", "Loudsp.")
 
     // A. Messaging
     data object MessagingHome : S40Screen("Messaging", "Options", "Select", "Back")
+    data object MailHome : S40Screen("Mail", "Options", "Open", "Back")
     data class MessageCompose(
         val type: String = "SMS",
         val initialRecipient: String = "",
         val initialBody: String = "",
-        val editDraftId: Long? = null
-    ) : S40Screen("Create $type", "Options", "Send", "Back")
+        val editDraftId: Long? = null,
+        val initialSubject: String = "",
+        val initialAttachmentPath: String = "",
+        val initialAttachmentName: String = "",
+        val initialAttachmentMime: String = "",
+        val initialAttachmentSizeKb: Int = 0
+    ) : S40Screen(
+        when (type.uppercase()) {
+            "MMS" -> "Create MMS"
+            "AUDIO" -> "Audio msg."
+            "FLASH" -> "Flash msg."
+            "EMAIL" -> "Write mail"
+            else -> "Create msg."
+        },
+        "Options",
+        "Send",
+        "Back"
+    )
     data class MessageSendTo(val type: String = "SMS") : S40Screen("Send to", "Options", "Send", "Back")
     data class MessageFolder(val folder: String) : S40Screen(folder, "Options", "Open", "Back")
     data class MessageRead(val messageId: Long) : S40Screen("Message", "Options", "Reply", "Back")
     data object MessageTemplates : S40Screen("Templates", "Options", "Use", "Back")
     data object MessageSettings : S40Screen("Msg. settings", "Options", "Select", "Back")
-    data object ServiceCommands : S40Screen("Service cmd", "Send", "Send", "Back")
+    data object ServiceCommands : S40Screen("Service cmd", "Options", "Send", "Back")
     data object InstantMessaging : S40Screen("Chat / IM", "Options", "Send", "Back")
     data object VoiceMailbox : S40Screen("Voice msg.", "Call", "Call", "Back")
 
@@ -42,7 +59,18 @@ sealed class S40Screen(
 
     // C. Call Register
     data object CallRegisterHome : S40Screen("Call register", "Options", "Select", "Back")
-    data class CallLogList(val filter: String) : S40Screen(filter, "Options", "Call", "Back")
+    data class CallLogList(val filter: String) : S40Screen(
+        when (filter.uppercase()) {
+            "ALL" -> "Recent calls"
+            "MISSED" -> "Missed calls"
+            "RECEIVED" -> "Received calls"
+            "DIALLED" -> "Dialled calls"
+            else -> filter
+        },
+        "Options",
+        "Call",
+        "Back"
+    )
     data object CallTimers : S40Screen("Call timers", "Reset", "Reset", "Back")
     data object DataCounters : S40Screen("Packet data", "Reset", "Reset", "Back")
     data object MessageLog : S40Screen("Message log", "Clear", "", "Back")
@@ -56,15 +84,18 @@ sealed class S40Screen(
     data object DisplaySettings : S40Screen("Display", "Select", "Change", "Back")
     data object DateTimeSettings : S40Screen("Date & time", "Select", "Change", "Back")
     data object ShortcutsSettings : S40Screen("My shortcuts", "Select", "Change", "Back")
-    data object ConnectivitySettings : S40Screen("Connectivity", "Select", "Toggle", "Back")
+    data object ConnectivitySettings : S40Screen("Connectivity", "Select", "Open", "Back")
     data object DualSimSettings : S40Screen("Dual SIM", "Select", "Change", "Back")
-    data object BluetoothManager : S40Screen("Bluetooth", "Options", "Toggle", "Back")
-    data object WifiHotspot : S40Screen("Wi-Fi hotspot", "Select", "Toggle", "Back")
-    data object CallSettings : S40Screen("Call settings", "Select", "Toggle", "Back")
+    data object BluetoothManager : S40Screen("Bluetooth", "Select", "Open", "Back")
+    data object WifiHotspot : S40Screen("Hotspot & USB", "Options", "Open", "Back")
+    data object CallSettings : S40Screen("Call settings", "Select", "Open", "Back")
+    data object CallDivertSettings : S40Screen("Call divert", "Select", "Change", "Back")
+    data object CallBarringSettings : S40Screen("Call barring", "Select", "Change", "Back")
     data object PhoneSettings : S40Screen("Phone settings", "Select", "Change", "Back")
     data object EnhancementsSettings : S40Screen("Enhancements", "Select", "Toggle", "Back")
     data object ConfigSettings : S40Screen("Configuration", "Select", "Change", "Back")
-    data object SecuritySettings : S40Screen("Security", "Select", "Toggle", "Back")
+    data object SecuritySettings : S40Screen("Security", "Select", "Open", "Back")
+    data object AccessCodesSettings : S40Screen("Access codes", "Select", "Change", "Back")
     data object AccessibilitySettings : S40Screen("Accessibility", "Select", "Toggle", "Back")
     data object BootSettings : S40Screen("Boot & Power", "Select", "Change", "Back")
     data object ThemePicker : S40Screen("Themes", "Select", "Apply", "Back")
@@ -72,7 +103,7 @@ sealed class S40Screen(
     data object DeviceInfo : S40Screen("Device info", "OK", "", "Back")
     data object SoftwareUpdate : S40Screen("SW update", "Check", "Check", "Back")
     data object MemoryStatus : S40Screen("Memory & storage", "Clean", "Select", "Back")
-    data object SimServices : S40Screen("SIM services", "Select", "Select", "Back")
+    data object SimServices : S40Screen("SIM services", "Options", "Select", "Back")
     data object RestoreFactory : S40Screen("Restore factory sett.", "Select", "Select", "Back")
 
     // E. Gallery & File Manager
@@ -83,6 +114,8 @@ sealed class S40Screen(
     data class FileManagerFolder(val folder: String) :
         S40Screen(folder, "Options", "Open", "Back")
     data class FileDetail(val fileId: Long) : S40Screen("Photo", "Options", "Zoom+", "Back")
+    data class ImageEditor(val fileId: Long) : S40Screen("Image editor", "Options", "Apply", "Back")
+    data class Slideshow(val startFileId: Long? = null) : S40Screen("Slideshow", "Options", "Pause", "Back")
 
     // F. Media
     data object MediaHome : S40Screen("Media", "Select", "Open", "Back")
@@ -104,7 +137,7 @@ sealed class S40Screen(
     )
     data object Calculator : S40Screen("Calculator", "Options", "=", "Clear")
     data object CountdownTimer : S40Screen("Timer", "Options", "Start", "Back")
-    data object Stopwatch : S40Screen("Stopwatch", "Lap", "Start", "Back")
+    data object Stopwatch : S40Screen("Stopwatch", "Options", "Start", "Back")
 
     // H. Applications & J2ME
     data object ApplicationsHome : S40Screen("Apps", "Options", "Open", "Back")
@@ -142,11 +175,24 @@ data class S40Dialog(
     val isConfirm: Boolean = false,
     val isError: Boolean = false,
     val isInput: Boolean = false,
+    val isPassword: Boolean = false,
+    val isNumeric: Boolean = false,
     val inputLabel: String = "",
     val inputInitial: String = "",
+    val leftSoftLabel: String = "OK",
     val onConfirmText: ((String) -> Unit)? = null,
     val onConfirm: (() -> Unit)? = null,
     val onDismiss: (() -> Unit)? = null
+)
+
+data class CallParticipant(
+    val id: Int,
+    val number: String,
+    val contactName: String,
+    val isHeld: Boolean = false,
+    val isInConference: Boolean = false,
+    val isConnected: Boolean = false,
+    val durationSeconds: Int = 0
 )
 
 data class InCallState(
@@ -160,8 +206,16 @@ data class InCallState(
     val durationSeconds: Int = 0,
     val simSlot: String = "SIM 1",
     val callerIdHidden: Boolean = false,
-    val statusNote: String = ""
-)
+    val statusNote: String = "",
+    val participants: List<CallParticipant> = emptyList(),
+    val isConference: Boolean = false,
+    val conferenceHeld: Boolean = false
+) {
+    val activeParticipant: CallParticipant?
+        get() = participants.firstOrNull { !it.isHeld } ?: participants.firstOrNull()
+    val heldParticipant: CallParticipant?
+        get() = participants.firstOrNull { it.isHeld && !it.isInConference }
+}
 
 data class AlarmRingingState(
     val alarmId: Long,

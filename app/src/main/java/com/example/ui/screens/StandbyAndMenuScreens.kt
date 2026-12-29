@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,30 +28,43 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import com.example.engine.FileStorageEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,20 +90,29 @@ data class MainMenuItem(
     val screen: S40Screen
 )
 
-fun buildMainMenuItems(str: S40Strings): List<MainMenuItem> = listOf(
-    MainMenuItem("messaging", str.messaging, Icons.Filled.Email, Color(0xFFF59E0B), S40Screen.MessagingHome),
-    MainMenuItem("contacts", str.contacts, Icons.Filled.Contacts, Color(0xFF3B82F6), S40Screen.ContactsList),
-    MainMenuItem("log", str.callRegister, Icons.Filled.Call, Color(0xFF22C55E), S40Screen.CallRegisterHome),
-    MainMenuItem("gallery", str.gallery, Icons.Filled.PhotoLibrary, Color(0xFFEC4899), S40Screen.GalleryHome),
-    MainMenuItem("files", str.files, Icons.Filled.Folder, Color(0xFF14B8A6), S40Screen.FileManagerHome),
-    MainMenuItem("media", str.media, Icons.Filled.LibraryMusic, Color(0xFFEF4444), S40Screen.MediaHome),
-    MainMenuItem("organiser", str.organiser, Icons.Filled.CalendarMonth, Color(0xFF8B5CF6), S40Screen.OrganiserHome),
-    MainMenuItem("apps", str.applications, Icons.Filled.Apps, Color(0xFF0EA5E9), S40Screen.ApplicationsHome),
-    MainMenuItem("alarms", "Alarm clock", Icons.Filled.Alarm, Color(0xFF6366F1), S40Screen.AlarmClock),
-    MainMenuItem("camera", str.camera, Icons.Filled.CameraAlt, Color(0xFF64748B), S40Screen.CameraApp),
-    MainMenuItem("web", str.web, Icons.Filled.Language, Color(0xFF06B6D4), S40Screen.WebHome),
-    MainMenuItem("settings", str.settings, Icons.Filled.Settings, Color(0xFF78909C), S40Screen.SettingsHome)
-)
+fun buildMainMenuItems(
+    str: S40Strings,
+    showSimServices: Boolean = false
+): List<MainMenuItem> = buildList {
+    add(MainMenuItem("messaging", str.messaging, Icons.Filled.Email, Color(0xFFF59E0B), S40Screen.MessagingHome))
+    add(MainMenuItem("email", "Mail", Icons.Filled.AlternateEmail, Color(0xFF0284C7), S40Screen.MailHome))
+    add(MainMenuItem("contacts", str.contacts, Icons.Filled.Contacts, Color(0xFF3B82F6), S40Screen.ContactsList))
+    add(MainMenuItem("log", str.callRegister, Icons.Filled.Call, Color(0xFF22C55E), S40Screen.CallRegisterHome))
+    add(MainMenuItem("gallery", str.gallery, Icons.Filled.PhotoLibrary, Color(0xFFEC4899), S40Screen.GalleryHome))
+    add(MainMenuItem("files", str.files, Icons.Filled.Folder, Color(0xFF14B8A6), S40Screen.FileManagerHome))
+    add(MainMenuItem("media", str.media, Icons.Filled.LibraryMusic, Color(0xFFEF4444), S40Screen.MediaHome))
+    add(MainMenuItem("organiser", str.organiser, Icons.Filled.EventNote, Color(0xFF8B5CF6), S40Screen.OrganiserHome))
+    add(MainMenuItem("calendar", "Calendar", Icons.Filled.CalendarMonth, Color(0xFF0EA5E9), S40Screen.CalendarMonth))
+    add(MainMenuItem("calculator", "Calculator", Icons.Filled.Calculate, Color(0xFFF97316), S40Screen.Calculator))
+    add(MainMenuItem("apps", str.applications, Icons.Filled.Apps, Color(0xFF2563EB), S40Screen.ApplicationsHome))
+    add(MainMenuItem("alarms", "Alarm clock", Icons.Filled.Alarm, Color(0xFF6366F1), S40Screen.AlarmClock))
+    add(MainMenuItem("camera", str.camera, Icons.Filled.CameraAlt, Color(0xFF64748B), S40Screen.CameraApp))
+    add(MainMenuItem("web", str.web, Icons.Filled.Language, Color(0xFF06B6D4), S40Screen.WebHome))
+    add(MainMenuItem("settings", str.settings, Icons.Filled.Settings, Color(0xFF78909C), S40Screen.SettingsHome))
+    if (showSimServices) {
+        add(MainMenuItem("sim_services", "SIM services", Icons.Filled.SimCard, Color(0xFF10B981), S40Screen.SimServices))
+    }
+}
 
 @Composable
 fun StandbyScreen(
@@ -101,6 +124,7 @@ fun StandbyScreen(
     fmFreq: Float,
     unreadCount: Int,
     focusedShortcutIdx: Int = -1,
+    simInfo: com.example.engine.DeviceSimInfo = com.example.engine.DeviceSimInfo(com.example.engine.DeviceSimStatus.READY),
     onOpenShortcut: (String) -> Unit,
     onOpenMainMenu: () -> Unit,
     onOpenInbox: () -> Unit
@@ -120,13 +144,37 @@ fun StandbyScreen(
         else -> Color.White
     }
 
+    val customWallpaperBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = settings.customWallpaperPath
+    ) {
+        val path = settings.customWallpaperPath
+        value = if (path.isNotBlank() && FileStorageEngine.isRealFilePath(path)) {
+            withContext(Dispatchers.IO) {
+                FileStorageEngine.decodeSampledBitmap(path, 720, 960)?.asImageBitmap()
+            }
+        } else {
+            null
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(id = settings.wallpaper.drawableRes),
-            contentDescription = "Wallpaper ${settings.wallpaper.displayName}",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        val customBmp = customWallpaperBitmap
+        if (customBmp != null) {
+            Image(
+                bitmap = customBmp,
+                contentDescription = "Wallpaper ${settings.wallpaperDisplayLabel}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Image(
+                painter = painterResource(id = settings.wallpaper.drawableRes),
+                contentDescription = "Wallpaper ${settings.wallpaper.displayName}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -156,15 +204,18 @@ fun StandbyScreen(
                 ) {
                     val operatorHeader = when {
                         settings.flightMode -> "Flight mode"
-                        settings.dualSimMode == "Dual SIM" -> "${settings.sim1Name} • ${settings.sim2Name}"
-                        settings.dualSimMode == "SIM 2 only" -> settings.sim2Name
+                        settings.simPukBlocked || simInfo.status == com.example.engine.DeviceSimStatus.PUK_LOCKED -> "SIM PUK locked"
+                        simInfo.status == com.example.engine.DeviceSimStatus.NO_SIM ||
+                            simInfo.status == com.example.engine.DeviceSimStatus.NO_CELLULAR -> "No SIM card"
+                        simInfo.status == com.example.engine.DeviceSimStatus.PIN_LOCKED -> "SIM locked"
+                        simInfo.operatorLabel.isNotBlank() -> simInfo.operatorLabel
                         else -> settings.operatorName
                     }
                     Text(
                         text = operatorHeader,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = clockColor,
+                        color = if (!settings.flightMode && (!simInfo.hasReadySim || settings.simPukBlocked)) Color(0xFFFFD54F) else clockColor,
                         letterSpacing = 0.5.sp
                     )
                     if (settings.activeProfile != com.example.model.S40ProfileId.GENERAL) {
@@ -176,7 +227,7 @@ fun StandbyScreen(
                         ) {
                             Text(
                                 text = settings.activeProfile.displayName,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = clockColor.copy(alpha = 0.92f)
                             )
@@ -222,6 +273,7 @@ fun StandbyScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.50f))
                             .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.80f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenInbox)
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -261,6 +313,7 @@ fun StandbyScreen(
                             )
                         }
                     }
+                    val dockShortcutIds = listOf("create_sms", "camera", "music", "radio", "browser")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -275,12 +328,14 @@ fun StandbyScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         dockItems.forEachIndexed { idx, (icon, desc, tint) ->
+                            val shortcutId = dockShortcutIds[idx]
                             StandbyQuickIcon(
                                 icon = icon,
                                 desc = desc,
                                 tint = tint,
                                 focused = idx == focusedShortcutIdx,
-                                focusColor = settings.theme.accent
+                                focusColor = settings.theme.accent,
+                                onClick = { onOpenShortcut(shortcutId) }
                             )
                         }
                     }
@@ -311,7 +366,7 @@ fun StandbyScreen(
                     ) {
                         Text(
                             text = "▲${settings.upShortcut.take(3).uppercase()}  ◄${settings.leftShortcut.take(3).uppercase()}  ● MENU  ►${settings.rightShortcut.take(3).uppercase()}  ▼${settings.downShortcut.take(3).uppercase()}",
-                            fontSize = 9.5.sp,
+                            fontSize = 10.5.sp,
                             fontFamily = S40Mono,
                             color = Color.White.copy(alpha = 0.72f)
                         )
@@ -328,10 +383,12 @@ private fun StandbyQuickIcon(
     desc: String,
     tint: Color,
     focused: Boolean = false,
-    focusColor: Color = Color.White
+    focusColor: Color = Color.White,
+    onClick: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(if (focused) 38.dp else 34.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(if (focused) focusColor.copy(alpha = 0.85f) else tint.copy(alpha = 0.16f))
@@ -339,7 +396,9 @@ private fun StandbyQuickIcon(
                 width = if (focused) 1.5.dp else 0.dp,
                 color = if (focused) Color.White else Color.Transparent,
                 shape = RoundedCornerShape(9.dp)
-            ),
+            )
+            .clickable(onClick = onClick)
+            .testTag("standby_quick_${desc.lowercase(Locale.US).replace(" ", "_")}"),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -356,10 +415,11 @@ fun MainMenuScreen(
     settings: S40Settings,
     strings: S40Strings,
     selectedIndex: Int,
+    showSimServices: Boolean = false,
     onSelectIndex: (Int) -> Unit,
     onOpenItem: (S40Screen) -> Unit
 ) {
-    val items = buildMainMenuItems(strings)
+    val items = buildMainMenuItems(strings, showSimServices)
     val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
     val theme = settings.theme
     val listState = rememberLazyListState()
@@ -416,6 +476,10 @@ fun MainMenuScreen(
                         selected = isSel,
                         theme = theme,
                         fontScale = settings.fontScale,
+                        onClick = {
+                            onSelectIndex(idx)
+                            onOpenItem(item.screen)
+                        },
                         leading = {
                             Box(
                                 modifier = Modifier
@@ -438,7 +502,7 @@ fun MainMenuScreen(
                 val tileHeight = ((maxHeight - edgePad * 2 - gap * 2) / 3f + 0.5.dp).coerceAtLeast(62.dp)
                 val iconBoxSize = (tileHeight * 0.48f).coerceIn(32.dp, 48.dp)
                 val iconSize = (iconBoxSize * 0.62f).coerceIn(20.dp, 30.dp)
-                val labelSize = ((tileHeight.value * 0.142f).coerceIn(10f, 12.5f) * settings.fontScale).sp
+                val labelSize = ((tileHeight.value * 0.145f).coerceIn(11f, 13f) * settings.fontScale).sp
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
@@ -464,6 +528,11 @@ fun MainMenuScreen(
                                     color = if (isSelected) Color.White.copy(alpha = 0.55f) else theme.dividerColor.copy(alpha = 0.55f),
                                     shape = RoundedCornerShape(10.dp)
                                 )
+                                .clickable {
+                                    onSelectIndex(idx)
+                                    onOpenItem(item.screen)
+                                }
+                                .testTag("menu_tile_${item.id}")
                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -535,12 +604,16 @@ fun GoToShortcutsScreen(
             .background(settings.theme.screenBg)
             .padding(vertical = 4.dp)
     ) {
-        itemsIndexed(items) { idx, (_, label) ->
+        itemsIndexed(items) { idx, (id, label) ->
             S40ListRow(
                 title = label,
                 selected = idx == safeIdx,
                 theme = settings.theme,
-                fontScale = settings.fontScale
+                fontScale = settings.fontScale,
+                onClick = {
+                    onSelect(idx)
+                    onOpenShortcut(id)
+                }
             )
         }
     }
@@ -550,25 +623,59 @@ fun GoToShortcutsScreen(
 fun DialerScreen(
     dialBuffer: String,
     settings: S40Settings,
+    matchedContactName: String? = null,
     onCall: () -> Unit,
     onClear: () -> Unit
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .padding(horizontal = 12.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = dialBuffer,
-            fontFamily = S40Mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (dialBuffer.length > 12) 28.sp else 38.sp,
-            lineHeight = 44.sp,
-            color = settings.theme.textPrimary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        val singleLine12Sp = (maxWidth.value / 7.9f).coerceIn(15.5f, 27f)
+        val computedSize = when {
+            dialBuffer.length <= 12 -> singleLine12Sp
+            dialBuffer.length <= 16 -> (singleLine12Sp * 0.85f).coerceAtLeast(15f)
+            else -> (singleLine12Sp * 0.74f).coerceAtLeast(14f)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = dialBuffer,
+                fontFamily = S40Mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = computedSize.sp,
+                lineHeight = (computedSize * 1.24f).sp,
+                color = settings.theme.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = if (dialBuffer.length <= 12) 1 else 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dialer_number_text")
+            )
+            if (!matchedContactName.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(settings.theme.accent.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = matchedContactName,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = settings.theme.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }

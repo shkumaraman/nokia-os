@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -20,16 +24,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.engine.FileStorageEngine
 import com.example.engine.S40Settings
 import com.example.model.S40BootStyle
 import com.example.model.S40Language
@@ -41,7 +57,8 @@ import com.example.model.S40Wallpaper
 import com.example.ui.S40ListRow
 import com.example.ui.ensureVisibleItem
 import com.example.ui.theme.S40Mono
-import com.example.viewmodel.BtDevice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsHomeScreen(
@@ -57,7 +74,6 @@ fun SettingsHomeScreen(
         ("Display" to settings.theme.displayName) to { onNavigate(S40Screen.DisplaySettings) },
         ("Date and time" to if (settings.time24h) "24-hour" else "12-hour") to { onNavigate(S40Screen.DateTimeSettings) },
         ("My shortcuts" to "") to { onNavigate(S40Screen.ShortcutsSettings) },
-        ("Dual SIM" to settings.dualSimMode) to { onNavigate(S40Screen.DualSimSettings) },
         ("Connectivity" to if (settings.wifiHotspotOn) "Hotspot On" else if (settings.bluetoothOn) "BT On" else "") to { onNavigate(S40Screen.ConnectivitySettings) },
         ("Call settings" to "") to { onNavigate(S40Screen.CallSettings) },
         ("Phone settings" to settings.language.label) to { onNavigate(S40Screen.PhoneSettings) },
@@ -67,7 +83,6 @@ fun SettingsHomeScreen(
         ("Accessibility" to if (settings.a11yHighContrastFocus) "High Contrast" else "Standard") to { onNavigate(S40Screen.AccessibilitySettings) },
         ("App permissions" to "") to { onNavigate(S40Screen.PermissionManagerScreen) },
         ("Start-up" to settings.bootStyle.label) to { onNavigate(S40Screen.BootSettings) },
-        ("Operator menu" to settings.operatorName) to { onNavigate(S40Screen.SimServices) },
         ("Phone updates" to settings.modelProfile.firmware) to { onNavigate(S40Screen.SoftwareUpdate) },
         ("Memory & storage" to "") to { onNavigate(S40Screen.MemoryStatus) },
         ("Device details" to settings.modelProfile.displayName) to { onNavigate(S40Screen.DeviceInfo) },
@@ -146,74 +161,44 @@ fun ProfilesListScreen(
 @Composable
 fun BluetoothManagerScreen(
     settings: S40Settings,
-    devices: List<BtDevice>,
     selectedIndex: Int = 0,
     onSelect: (Int) -> Unit = {},
-    onToggleBt: () -> Unit,
-    onToggleVisibility: () -> Unit,
-    onEditName: () -> Unit = {},
-    onTogglePair: (String) -> Unit
+    onToggleBluetooth: () -> Unit,
+    onToggleVisibility: () -> Unit = {},
+    onEditName: () -> Unit = {}
 ) {
-    val total = if (settings.bluetoothOn) 3 + devices.size else 3
-    val safeIdx = selectedIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+    val rows = listOf(
+        Triple("Bluetooth", if (settings.bluetoothOn) "On" else "Off", onToggleBluetooth),
+        Triple("Phone's visibility", if (settings.bluetoothVisible) "Shown to all" else "Hidden", onToggleVisibility),
+        Triple("Device label", settings.bluetoothName, onEditName)
+    )
+    val safeIdx = selectedIndex.coerceIn(0, rows.lastIndex)
     val listState = rememberLazyListState()
-    LaunchedEffect(safeIdx, total) {
-        listState.ensureVisibleItem(if (safeIdx >= 3) safeIdx + 1 else safeIdx)
-    }
+    LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
     Column(modifier = Modifier.fillMaxSize().background(settings.theme.screenBg)) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
-            item {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(settings.theme.dividerColor.copy(alpha = 0.55f))
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = if (settings.bluetoothOn) "Nokia Bluetooth active • ${settings.bluetoothName}" else "Nokia Bluetooth off",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = settings.theme.textSecondary
+            )
+        }
+        LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+            itemsIndexed(rows) { idx, (title, value, action) ->
                 S40ListRow(
-                    title = "Bluetooth",
-                    trailing = if (settings.bluetoothOn) "On" else "Off",
-                    selected = safeIdx == 0,
+                    title = title,
+                    subtitle = if (idx == 2) value else "",
+                    trailing = if (idx != 2) value else "",
+                    selected = idx == safeIdx,
                     theme = settings.theme,
-                    onClick = { onSelect(0); onToggleBt() }
+                    onClick = { onSelect(idx); action() }
                 )
-            }
-            item {
-                S40ListRow(
-                    title = "My visibility",
-                    trailing = if (settings.bluetoothVisible) "Shown" else "Hidden",
-                    selected = safeIdx == 1,
-                    theme = settings.theme,
-                    onClick = { onSelect(1); onToggleVisibility() }
-                )
-            }
-            item {
-                S40ListRow(
-                    title = "My phone's name",
-                    subtitle = settings.bluetoothName,
-                    selected = safeIdx == 2,
-                    theme = settings.theme,
-                    onClick = { onSelect(2); onEditName() }
-                )
-            }
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(settings.theme.dividerColor.copy(alpha = 0.55f))
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        if (settings.bluetoothOn) "Paired & nearby devices" else "Bluetooth is off",
-                        fontSize = 10.sp,
-                        color = settings.theme.textSecondary
-                    )
-                }
-            }
-            if (settings.bluetoothOn) {
-                itemsIndexed(devices) { idx, dev ->
-                    S40ListRow(
-                        title = dev.name,
-                        subtitle = dev.type,
-                        trailing = if (dev.paired) "Paired" else "Pair",
-                        selected = safeIdx == 3 + idx,
-                        theme = settings.theme,
-                        onClick = { onTogglePair(dev.name) }
-                    )
-                }
             }
         }
     }
@@ -232,9 +217,8 @@ fun WifiHotspotManagerScreen(
     val rows = listOf(
         Triple("Wi-Fi hotspot", if (settings.wifiHotspotOn) "On" else "Off", onToggleHotspot),
         Triple("Network name", settings.wifiHotspotSsid, onEditSsid),
-        Triple("Password", if (settings.wifiHotspotSecurity == "Open") "None" else settings.wifiHotspotPassword, onEditPassword),
-        Triple("Security", settings.wifiHotspotSecurity, onCycleSecurity),
-        Triple("Connected", if (settings.wifiHotspotOn) "${settings.wifiHotspotClients} device" else "0 devices") {}
+        Triple("Password", if (settings.wifiHotspotSecurity == "Open") "None" else "*".repeat(settings.wifiHotspotPassword.length.coerceAtLeast(4)), onEditPassword),
+        Triple("Security", settings.wifiHotspotSecurity, onCycleSecurity)
     )
     val safeIdx = selectedIndex.coerceIn(0, rows.lastIndex)
     val listState = rememberLazyListState()
@@ -243,17 +227,14 @@ fun WifiHotspotManagerScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    if (settings.wifiHotspotOn) Color(0xFF1B5E20).copy(alpha = 0.16f)
-                    else settings.theme.dividerColor.copy(alpha = 0.6f)
-                )
+                .background(settings.theme.dividerColor.copy(alpha = 0.55f))
                 .padding(horizontal = 12.dp, vertical = 7.dp)
         ) {
             Text(
-                text = if (settings.wifiHotspotOn) "● Active (virtual)" else "○ Off",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (settings.wifiHotspotOn) Color(0xFF2E7D32) else settings.theme.textSecondary
+                text = if (settings.wifiHotspotOn) "Hotspot active: ${settings.wifiHotspotSsid}" else "Nokia Wi-Fi hotspot off",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = settings.theme.textSecondary
             )
         }
         LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
@@ -308,21 +289,252 @@ fun WallpaperPickerScreen(
     settings: S40Settings,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    onApply: (S40Wallpaper) -> Unit
+    onApply: (S40Wallpaper) -> Unit,
+    onPickCustom: () -> Unit = {}
 ) {
     val walls = S40Wallpaper.entries
-    val safeIdx = selectedIndex.coerceIn(0, walls.lastIndex)
+    val totalCount = walls.size + 1
+    val safeIdx = selectedIndex.coerceIn(0, totalCount - 1)
+    val hasCustom = settings.customWallpaperPath.isNotBlank()
+    val customWallpaperBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = settings.customWallpaperPath
+    ) {
+        val path = settings.customWallpaperPath
+        value = if (path.isNotBlank() && FileStorageEngine.isRealFilePath(path)) {
+            withContext(Dispatchers.IO) {
+                FileStorageEngine.decodeSampledBitmap(path, 720, 960)?.asImageBitmap()
+            }
+        } else null
+    }
+
+    val isCustomHighlighted = safeIdx == walls.size
+    val highlightedPreset = if (!isCustomHighlighted) walls[safeIdx] else settings.wallpaper
+    val showCustomBackground = isCustomHighlighted && customWallpaperBitmap != null
+    val previewKey = if (showCustomBackground) "custom:${settings.customWallpaperPath}" else "preset:${highlightedPreset.id}"
+    val previewLabel = if (isCustomHighlighted) {
+        if (hasCustom) settings.wallpaperDisplayLabel else "Custom photo"
+    } else {
+        highlightedPreset.displayName
+    }
+
     val listState = rememberLazyListState()
     LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(settings.theme.screenBg).padding(vertical = 4.dp)) {
-        itemsIndexed(walls) { idx, w ->
-            S40ListRow(
-                title = w.displayName,
-                trailing = if (w == settings.wallpaper) "Active" else "",
-                selected = idx == safeIdx,
-                theme = settings.theme,
-                onClick = { onSelect(idx); onApply(w) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Crossfade(
+            targetState = previewKey,
+            animationSpec = tween(durationMillis = 240),
+            label = "wallpaperLivePreview"
+        ) { key ->
+            val customBmp = customWallpaperBitmap
+            if (key.startsWith("custom:") && customBmp != null) {
+                Image(
+                    bitmap = customBmp,
+                    contentDescription = "Wallpaper preview $previewLabel",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                val wpId = key.removePrefix("preset:")
+                val wp = S40Wallpaper.fromId(wpId)
+                Image(
+                    painter = painterResource(id = wp.drawableRes),
+                    contentDescription = "Wallpaper preview ${wp.displayName}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.24f),
+                            Color.Black.copy(alpha = 0.42f),
+                            Color.Black.copy(alpha = 0.62f)
+                        )
+                    )
+                )
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Preview: $previewLabel",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${safeIdx + 1}/$totalCount",
+                    fontFamily = S40Mono,
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.80f)
+                )
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+            ) {
+                itemsIndexed(walls) { idx, w ->
+                    val isSelected = idx == safeIdx
+                    val isActive = !hasCustom && w == settings.wallpaper
+                    WallpaperOverlayRow(
+                        title = w.displayName,
+                        subtitle = if (isActive) "Active wallpaper" else "",
+                        badge = if (isActive) "Active" else "",
+                        selected = isSelected,
+                        theme = settings.theme,
+                        leading = {
+                            Image(
+                                painter = painterResource(id = w.drawableRes),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) Color.White else Color.White.copy(alpha = 0.45f),
+                                        RoundedCornerShape(7.dp)
+                                    )
+                            )
+                        },
+                        onClick = { onSelect(idx); onApply(w) }
+                    )
+                }
+                item(key = "custom_wallpaper_picker") {
+                    val customIdx = walls.size
+                    val isSelected = safeIdx == customIdx
+                    WallpaperOverlayRow(
+                        title = "Pick custom photo...",
+                        subtitle = if (hasCustom) settings.wallpaperDisplayLabel else "From Device Gallery",
+                        badge = if (hasCustom) "Active" else "",
+                        selected = isSelected,
+                        theme = settings.theme,
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color.White.copy(alpha = 0.18f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(7.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val customBmp = customWallpaperBitmap
+                                if (customBmp != null) {
+                                    Image(
+                                        bitmap = customBmp,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        onClick = {
+                            onSelect(customIdx)
+                            onPickCustom()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperOverlayRow(
+    title: String,
+    subtitle: String,
+    badge: String,
+    selected: Boolean,
+    theme: S40ThemePreset,
+    leading: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    val bgBrush = if (selected) {
+        Brush.verticalGradient(listOf(theme.highlightTop.copy(alpha = 0.94f), theme.highlightBottom.copy(alpha = 0.94f)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0x88101824), Color(0x88101824)))
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgBrush)
+            .border(
+                width = if (selected) 1.2.dp else 0.7.dp,
+                color = if (selected) Color.White.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(10.dp)
             )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        leading()
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.80f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (badge.isNotBlank()) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.22f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = badge,
+                    fontFamily = S40Mono,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
         }
     }
 }

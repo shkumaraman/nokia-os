@@ -208,6 +208,9 @@ object NokiaBrowserFacade {
     private val _selectionState = MutableStateFlow(BrowserSelectionState())
     val selectionState: StateFlow<BrowserSelectionState> = _selectionState.asStateFlow()
 
+    private val _urlBarFocused = MutableStateFlow(false)
+    val urlBarFocused: StateFlow<Boolean> = _urlBarFocused.asStateFlow()
+
     private var focusCandidates: List<BrowserFocusCandidate> = emptyList()
     private var nextTabId: Int = 2
     private var detectedRamMb: Int = 512
@@ -352,6 +355,7 @@ object NokiaBrowserFacade {
 
     fun clearFocus() {
         focusCandidates = emptyList()
+        _urlBarFocused.value = false
         _focusHighlight.value = BrowserFocusHighlight()
         _pointerState.value = _pointerState.value.copy(
             hoveredNodeId = -1,
@@ -359,6 +363,36 @@ object NokiaBrowserFacade {
             hoveredHref = "",
             hoveredIsEditable = false
         )
+    }
+
+    fun setUrlBarFocused(focused: Boolean) {
+        _urlBarFocused.value = focused
+    }
+
+    /**
+     * Determines whether a D-pad UP action should move focus into the top browser URL bar
+     * (when the page is scrolled at the top and there is no focusable DOM element above).
+     */
+    fun shouldFocusUrlBarOnUp(
+        scrollY: Int,
+        commandType: BrowserCommandType,
+        scrollDy: Int,
+        hasCandidateAbove: Boolean
+    ): Boolean {
+        if (scrollY > 16) return false
+        return commandType == BrowserCommandType.SCROLL_BY && scrollDy < 0 && !hasCandidateAbove
+    }
+
+    /**
+     * Checks if there is any scanned DOM focus candidate strictly above the currently highlighted node.
+     */
+    fun hasFocusCandidateAboveCurrent(): Boolean {
+        val cur = _focusHighlight.value
+        if (!cur.isVisible || focusCandidates.size <= 1) return false
+        val cy = cur.normY + cur.normH * 0.5f
+        return focusCandidates.any { cand ->
+            cand.nodeId != cur.nodeId && (cand.normY + cand.normH * 0.5f) < (cy - 0.012f)
+        }
     }
 
     fun setPointerMode(enabled: Boolean) {

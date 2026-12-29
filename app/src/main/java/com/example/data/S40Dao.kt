@@ -41,6 +41,8 @@ interface S40Dao {
     fun getCallLogs(): Flow<List<CallLogEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCallLog(log: CallLogEntity): Long
+    @Delete
+    suspend fun deleteCallLog(log: CallLogEntity)
     @Query("DELETE FROM call_logs WHERE type = :type")
     suspend fun clearCallLogsByType(type: String)
     @Query("DELETE FROM call_logs")

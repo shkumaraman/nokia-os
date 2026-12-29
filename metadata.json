@@ -1,5 +1,5 @@
 {
-  "name": "S40 Revival",
+  "name": "Nokia",
   "description": "Classic Nokia Series 40 virtual phone with physical keypad, authentic menus, T9 input, web browser, organizer, media tools, and sandboxed J2ME runtime.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

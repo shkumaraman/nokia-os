@@ -1,0 +1,543 @@
+package com.example.j2me
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.Random
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+/**
+ * Native CLDC 1.1 standard library implementation (`java/lang`, `java/io`, `java/util`)
+ * backing the sandboxed J2ME bytecode VM.
+ */
+class CldcLibraryHandler(
+    private val loader: JarClassLoader,
+    private val onStartThread: (JvmObject) -> Unit,
+    private val onScheduleTimerTask: (JvmObject, Long, Long) -> Unit,
+    private val onLog: (String) -> Unit
+) {
+    private val rng = Random()
+
+    fun handle(
+        owner: String,
+        name: String,
+        desc: String,
+        receiver: Any?,
+        args: Array<Any?>,
+        isStatic: Boolean
+    ): HostCallResult = when (owner) {
+        "java/lang/Object" -> when (name) {
+            "<init>" -> HostCallResult.Handled(null)
+            "getClass" -> HostCallResult.Handled(
+                JvmObject("java/lang/Class", nativeData = (receiver as? JvmObject)?.className ?: receiver?.javaClass?.name?.replace('.', '/') ?: "java/lang/Object")
+            )
+            "toString" -> HostCallResult.Handled(JvmConvert.asString(receiver))
+            "hashCode" -> HostCallResult.Handled(System.identityHashCode(receiver))
+            "equals" -> HostCallResult.Handled(if (receiver === args.getOrNull(0)) 1 else 0)
+            "notify", "notifyAll", "wait" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
+        "java/lang/Class" -> handleClass(name, receiver, args)
+        "java/lang/String" -> handleString(name, desc, receiver, args, isStatic)
+        "java/lang/StringBuffer", "java/lang/StringBuilder" -> handleStringBuffer(owner, name, desc, receiver, args)
+        "java/lang/System" -> handleSystem(name, args)
+        "java/lang/Math" -> handleMath(name, desc, args)
+        "java/lang/Integer" -> handleInteger(name, desc, receiver, args, isStatic)
+        "java/lang/Long" -> handleLong(name, desc, receiver, args, isStatic)
+        "java/lang/Boolean" -> when (name) {
+            "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]) != 0; HostCallResult.Handled(null) }
+            "booleanValue" -> HostCallResult.Handled(if ((receiver as? JvmObject)?.nativeData == true) 1 else 0)
+            "toString" -> HostCallResult.Handled(if (isStatic) (if (JvmConvert.toInt(args[0]) != 0) "true" else "false") else ((receiver as? JvmObject)?.nativeData == true).toString())
+            else -> HostCallResult.NotHandled
+        }
+        "java/lang/Character" -> when (name) {
+            "toLowerCase" -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toChar().lowercaseChar().code)
+            "toUpperCase" -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toChar().uppercaseChar().code)
+            "isDigit" -> HostCallResult.Handled(if (JvmConvert.toInt(args[0]).toChar().isDigit()) 1 else 0)
+            "isLetter" -> HostCallResult.Handled(if (JvmConvert.toInt(args[0]).toChar().isLetter()) 1 else 0)
+            "digit" -> HostCallResult.Handled(Character.digit(JvmConvert.toInt(args[0]).toChar(), JvmConvert.toInt(args[1])))
+            else -> HostCallResult.NotHandled
+        }
+        "java/lang/Runtime" -> when (name) {
+            "getRuntime" -> HostCallResult.Handled(JvmObject("java/lang/Runtime"))
+            "freeMemory" -> HostCallResult.Handled(Runtime.getRuntime().freeMemory())
+            "totalMemory" -> HostCallResult.Handled(Runtime.getRuntime().totalMemory())
+            "gc" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
+        "java/lang/Thread" -> handleThread(name, desc, receiver, args, isStatic)
+        "java/lang/Throwable", "java/lang/Exception", "java/lang/RuntimeException",
+        "java/lang/NullPointerException", "java/lang/IllegalArgumentException",
+        "java/lang/ArrayIndexOutOfBoundsException", "java/lang/NumberFormatException",
+        "java/io/IOException" -> when (name) {
+            "<init>" -> {
+                val obj = receiver as? JvmObject
+                if (obj != null && args.isNotEmpty()) obj.fields["detailMessage"] = JvmConvert.asString(args[0])
+                HostCallResult.Handled(null)
+            }
+            "getMessage" -> HostCallResult.Handled((receiver as? JvmObject)?.fields?.get("detailMessage"))
+            "printStackTrace" -> { onLog("Exception: ${(receiver as? JvmObject)?.className}: ${(receiver as? JvmObject)?.fields?.get("detailMessage")}"); HostCallResult.Handled(null) }
+            "toString" -> HostCallResult.Handled("${(receiver as? JvmObject)?.className}: ${(receiver as? JvmObject)?.fields?.get("detailMessage") ?: ""}")
+            else -> HostCallResult.NotHandled
+        }
+        "java/io/PrintStream" -> when (name) {
+            "println", "print" -> { onLog(if (args.isNotEmpty()) JvmConvert.asString(args[0]) else ""); HostCallResult.Handled(null) }
+            "flush", "close" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
+        "java/io/ByteArrayInputStream" -> handleByteArrayIn(name, desc, receiver, args)
+        "java/io/DataInputStream" -> handleDataIn(name, desc, receiver, args)
+        "java/io/InputStream" -> handleInputStream(name, desc, receiver, args)
+        "java/io/ByteArrayOutputStream" -> handleByteArrayOut(name, desc, receiver, args)
+        "java/io/DataOutputStream" -> handleDataOut(name, desc, receiver, args)
+        "java/io/OutputStream" -> handleOutputStream(name, desc, receiver, args)
+        "java/util/Vector", "java/util/Stack" -> handleVector(name, desc, receiver, args)
+        "java/util/Hashtable" -> handleHashtable(name, desc, receiver, args)
+        "java/util/Enumeration" -> handleEnumeration(name, receiver)
+        "java/util/Random" -> handleRandom(name, desc, receiver, args)
+        "java/util/Timer" -> when (name) {
+            "<init>" -> HostCallResult.Handled(null)
+            "schedule", "scheduleAtFixedRate" -> {
+                val task = args.getOrNull(0) as? JvmObject
+                val delayMs = JvmConvert.toLong(args.getOrNull(1)).coerceAtLeast(16L)
+                val periodMs = if (args.size >= 3) JvmConvert.toLong(args[2]).coerceAtLeast(16L) else 0L
+                if (task != null) onScheduleTimerTask(task, delayMs, periodMs)
+                HostCallResult.Handled(null)
+            }
+            "cancel" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
+        "java/util/TimerTask" -> when (name) {
+            "<init>", "cancel" -> HostCallResult.Handled(null)
+            "scheduledExecutionTime" -> HostCallResult.Handled(System.currentTimeMillis())
+            else -> HostCallResult.NotHandled
+        }
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleClass(name: String, receiver: Any?, args: Array<Any?>): HostCallResult = when (name) {
+        "forName" -> {
+            val cls = JvmConvert.asString(args[0]).replace('.', '/')
+            HostCallResult.Handled(JvmObject("java/lang/Class", nativeData = cls))
+        }
+        "getResourceAsStream" -> {
+            val path = JvmConvert.asString(args[0])
+            val bytes = loader.getResource(path)
+            if (bytes != null) {
+                HostCallResult.Handled(JvmObject("java/io/ByteArrayInputStream", nativeData = ByteArrayInputStream(bytes)))
+            } else {
+                HostCallResult.Handled(null)
+            }
+        }
+        "getName" -> HostCallResult.Handled(((receiver as? JvmObject)?.nativeData as? String ?: "java/lang/Object").replace('/', '.'))
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleString(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult {
+        if (isStatic && name == "valueOf") {
+            val v = args.getOrNull(0)
+            val str = when {
+                desc.startsWith("(Z") -> (JvmConvert.toInt(v) != 0).toString()
+                desc.startsWith("(C") -> JvmConvert.toInt(v).toChar().toString()
+                desc.startsWith("([C") && args.size == 3 && v is CharArray ->
+                    String(v, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+                desc.startsWith("([C") && v is CharArray -> String(v)
+                else -> JvmConvert.asString(v)
+            }
+            return HostCallResult.Handled(str)
+        }
+        val s = JvmConvert.asString(receiver)
+        return when (name) {
+            "<init>" -> HostCallResult.Handled(null)
+            "length" -> HostCallResult.Handled(s.length)
+            "charAt" -> HostCallResult.Handled(s[JvmConvert.toInt(args[0])].code)
+            "substring" -> {
+                val start = JvmConvert.toInt(args[0]).coerceIn(0, s.length)
+                val end = if (args.size >= 2) JvmConvert.toInt(args[1]).coerceIn(start, s.length) else s.length
+                HostCallResult.Handled(s.substring(start, end))
+            }
+            "concat" -> HostCallResult.Handled(s + JvmConvert.asString(args[0]))
+            "equals" -> HostCallResult.Handled(if (args[0] is String && s == args[0]) 1 else 0)
+            "equalsIgnoreCase" -> HostCallResult.Handled(if (s.equals(JvmConvert.asString(args[0]), true)) 1 else 0)
+            "compareTo" -> HostCallResult.Handled(s.compareTo(JvmConvert.asString(args[0])))
+            "startsWith" -> HostCallResult.Handled(if (s.startsWith(JvmConvert.asString(args[0]), if (args.size >= 2) JvmConvert.toInt(args[1]) else 0)) 1 else 0)
+            "endsWith" -> HostCallResult.Handled(if (s.endsWith(JvmConvert.asString(args[0]))) 1 else 0)
+            "indexOf" -> {
+                val from = if (args.size >= 2) JvmConvert.toInt(args[1]) else 0
+                val res = if (desc.startsWith("(I")) s.indexOf(JvmConvert.toInt(args[0]).toChar(), from)
+                else s.indexOf(JvmConvert.asString(args[0]), from)
+                HostCallResult.Handled(res)
+            }
+            "lastIndexOf" -> {
+                val res = if (desc.startsWith("(I")) {
+                    if (args.size >= 2) s.lastIndexOf(JvmConvert.toInt(args[0]).toChar(), JvmConvert.toInt(args[1]))
+                    else s.lastIndexOf(JvmConvert.toInt(args[0]).toChar())
+                } else s.lastIndexOf(JvmConvert.asString(args[0]))
+                HostCallResult.Handled(res)
+            }
+            "toLowerCase" -> HostCallResult.Handled(s.lowercase())
+            "toUpperCase" -> HostCallResult.Handled(s.uppercase())
+            "trim" -> HostCallResult.Handled(s.trim())
+            "replace" -> HostCallResult.Handled(s.replace(JvmConvert.toInt(args[0]).toChar(), JvmConvert.toInt(args[1]).toChar()))
+            "toCharArray" -> HostCallResult.Handled(s.toCharArray())
+            "getBytes" -> HostCallResult.Handled(s.toByteArray(Charsets.UTF_8))
+            "getChars" -> {
+                val srcBegin = JvmConvert.toInt(args[0])
+                val srcEnd = JvmConvert.toInt(args[1])
+                val dst = args[2] as CharArray
+                val dstBegin = JvmConvert.toInt(args[3])
+                s.toCharArray(dst, dstBegin, srcBegin, srcEnd)
+                HostCallResult.Handled(null)
+            }
+            "toString" -> HostCallResult.Handled(s)
+            "hashCode" -> HostCallResult.Handled(s.hashCode())
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleStringBuffer(owner: String, name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        val sb = (obj.nativeData as? StringBuilder) ?: StringBuilder().also { obj.nativeData = it }
+        return when (name) {
+            "<init>" -> {
+                if (args.isNotEmpty() && desc.startsWith("(Ljava/lang/String;")) sb.append(JvmConvert.asString(args[0]))
+                HostCallResult.Handled(null)
+            }
+            "append" -> {
+                val v = args.getOrNull(0)
+                when {
+                    desc.startsWith("(Z") -> sb.append(JvmConvert.toInt(v) != 0)
+                    desc.startsWith("(C") -> sb.append(JvmConvert.toInt(v).toChar())
+                    desc.startsWith("(I") -> sb.append(JvmConvert.toInt(v))
+                    desc.startsWith("(J") -> sb.append(JvmConvert.toLong(v))
+                    desc.startsWith("(F") -> sb.append(JvmConvert.toFloat(v))
+                    desc.startsWith("(D") -> sb.append(JvmConvert.toDouble(v))
+                    v is CharArray && args.size == 3 -> sb.append(v, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+                    v is CharArray -> sb.append(v)
+                    else -> sb.append(JvmConvert.asString(v))
+                }
+                HostCallResult.Handled(obj)
+            }
+            "insert" -> {
+                val offset = JvmConvert.toInt(args[0]).coerceIn(0, sb.length)
+                sb.insert(offset, JvmConvert.asString(args.getOrNull(1)))
+                HostCallResult.Handled(obj)
+            }
+            "delete" -> { sb.delete(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1])); HostCallResult.Handled(obj) }
+            "deleteCharAt" -> { sb.deleteCharAt(JvmConvert.toInt(args[0])); HostCallResult.Handled(obj) }
+            "length" -> HostCallResult.Handled(sb.length)
+            "setLength" -> { sb.setLength(JvmConvert.toInt(args[0]).coerceAtLeast(0)); HostCallResult.Handled(null) }
+            "charAt" -> HostCallResult.Handled(sb[JvmConvert.toInt(args[0])].code)
+            "setCharAt" -> { sb.setCharAt(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]).toChar()); HostCallResult.Handled(null) }
+            "toString" -> HostCallResult.Handled(sb.toString())
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleSystem(name: String, args: Array<Any?>): HostCallResult = when (name) {
+        "currentTimeMillis" -> HostCallResult.Handled(System.currentTimeMillis())
+        "gc" -> HostCallResult.Handled(null)
+        "getProperty" -> {
+            val key = JvmConvert.asString(args[0])
+            val valStr = when (key) {
+                "microedition.platform" -> "Nokia6300/07.21"
+                "microedition.profiles" -> "MIDP-2.0"
+                "microedition.configuration" -> "CLDC-1.1"
+                "microedition.locale" -> "en-US"
+                "microedition.encoding" -> "UTF-8"
+                else -> null
+            }
+            HostCallResult.Handled(valStr)
+        }
+        "arraycopy" -> {
+            val src = args[0]
+            val srcPos = JvmConvert.toInt(args[1])
+            val dst = args[2]
+            val dstPos = JvmConvert.toInt(args[3])
+            val len = JvmConvert.toInt(args[4])
+            if (src != null && dst != null && len > 0) {
+                System.arraycopy(src, srcPos, dst, dstPos, len)
+            }
+            HostCallResult.Handled(null)
+        }
+        "exit" -> throw JvmMidletDestroyedException()
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleMath(name: String, desc: String, args: Array<Any?>): HostCallResult = when (name) {
+        "abs" -> when {
+            desc.startsWith("(I") -> HostCallResult.Handled(abs(JvmConvert.toInt(args[0])))
+            desc.startsWith("(J") -> HostCallResult.Handled(abs(JvmConvert.toLong(args[0])))
+            desc.startsWith("(F") -> HostCallResult.Handled(abs(JvmConvert.toFloat(args[0])))
+            else -> HostCallResult.Handled(abs(JvmConvert.toDouble(args[0])))
+        }
+        "min" -> when {
+            desc.startsWith("(II") -> HostCallResult.Handled(min(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1])))
+            desc.startsWith("(JJ") -> HostCallResult.Handled(min(JvmConvert.toLong(args[0]), JvmConvert.toLong(args[1])))
+            desc.startsWith("(FF") -> HostCallResult.Handled(min(JvmConvert.toFloat(args[0]), JvmConvert.toFloat(args[1])))
+            else -> HostCallResult.Handled(min(JvmConvert.toDouble(args[0]), JvmConvert.toDouble(args[1])))
+        }
+        "max" -> when {
+            desc.startsWith("(II") -> HostCallResult.Handled(max(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1])))
+            desc.startsWith("(JJ") -> HostCallResult.Handled(max(JvmConvert.toLong(args[0]), JvmConvert.toLong(args[1])))
+            desc.startsWith("(FF") -> HostCallResult.Handled(max(JvmConvert.toFloat(args[0]), JvmConvert.toFloat(args[1])))
+            else -> HostCallResult.Handled(max(JvmConvert.toDouble(args[0]), JvmConvert.toDouble(args[1])))
+        }
+        "sqrt" -> HostCallResult.Handled(sqrt(JvmConvert.toDouble(args[0])))
+        "sin" -> HostCallResult.Handled(sin(JvmConvert.toDouble(args[0])))
+        "cos" -> HostCallResult.Handled(cos(JvmConvert.toDouble(args[0])))
+        "tan" -> HostCallResult.Handled(tan(JvmConvert.toDouble(args[0])))
+        "floor" -> HostCallResult.Handled(floor(JvmConvert.toDouble(args[0])))
+        "ceil" -> HostCallResult.Handled(kotlin.math.ceil(JvmConvert.toDouble(args[0])))
+        "toRadians" -> HostCallResult.Handled(Math.toRadians(JvmConvert.toDouble(args[0])))
+        "toDegrees" -> HostCallResult.Handled(Math.toDegrees(JvmConvert.toDouble(args[0])))
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleInteger(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]); HostCallResult.Handled(null) }
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData))
+        name == "parseInt" -> {
+            val s = JvmConvert.asString(args[0]).trim()
+            val radix = if (args.size >= 2) JvmConvert.toInt(args[1]) else 10
+            HostCallResult.Handled(s.toIntOrNull(radix) ?: 0)
+        }
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toString(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10))
+        name == "toHexString" -> HostCallResult.Handled(Integer.toHexString(JvmConvert.toInt(args[0])))
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toString())
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Integer", nativeData = if (desc.startsWith("(I")) JvmConvert.toInt(args[0]) else JvmConvert.asString(args[0]).trim().toIntOrNull() ?: 0))
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleLong(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toLong(args[0]); HostCallResult.Handled(null) }
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData))
+        name == "parseLong" -> HostCallResult.Handled(JvmConvert.asString(args[0]).trim().toLongOrNull(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10) ?: 0L)
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toLong(args[0]).toString())
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleThread(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        isStatic && name == "sleep" -> {
+            val ms = JvmConvert.toLong(args[0]).coerceIn(1L, 120L)
+            try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+            HostCallResult.Handled(null)
+        }
+        isStatic && name == "yield" -> { Thread.yield(); HostCallResult.Handled(null) }
+        isStatic && name == "currentThread" -> HostCallResult.Handled(JvmObject("java/lang/Thread"))
+        name == "<init>" -> {
+            val t = receiver as? JvmObject
+            if (t != null && args.isNotEmpty() && desc.startsWith("(Ljava/lang/Runnable;")) {
+                t.fields["__target__"] = args[0]
+            }
+            HostCallResult.Handled(null)
+        }
+        name == "start" -> {
+            val t = receiver as? JvmObject
+            if (t != null) onStartThread(t)
+            HostCallResult.Handled(null)
+        }
+        name == "isAlive" -> HostCallResult.Handled(1)
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleByteArrayIn(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        if (name == "<init>") {
+            val b = args[0] as ByteArray
+            obj.nativeData = if (args.size >= 3) ByteArrayInputStream(b, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+            else ByteArrayInputStream(b)
+            return HostCallResult.Handled(null)
+        }
+        return handleInputStream(name, desc, receiver, args)
+    }
+
+    private fun handleDataIn(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        if (name == "<init>") {
+            val srcObj = args[0] as? JvmObject
+            val src = srcObj?.nativeData as? InputStream ?: ByteArrayInputStream(ByteArray(0))
+            obj.nativeData = DataInputStream(src)
+            return HostCallResult.Handled(null)
+        }
+        val dis = obj.nativeData as? DataInputStream ?: return HostCallResult.NotHandled
+        return when (name) {
+            "readByte" -> HostCallResult.Handled(dis.readByte().toInt())
+            "readUnsignedByte" -> HostCallResult.Handled(dis.readUnsignedByte())
+            "readBoolean" -> HostCallResult.Handled(if (dis.readBoolean()) 1 else 0)
+            "readShort" -> HostCallResult.Handled(dis.readShort().toInt())
+            "readUnsignedShort" -> HostCallResult.Handled(dis.readUnsignedShort())
+            "readChar" -> HostCallResult.Handled(dis.readChar().code)
+            "readInt" -> HostCallResult.Handled(dis.readInt())
+            "readLong" -> HostCallResult.Handled(dis.readLong())
+            "readUTF" -> HostCallResult.Handled(dis.readUTF())
+            "readFully" -> {
+                val buf = args[0] as ByteArray
+                if (args.size >= 3) dis.readFully(buf, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+                else dis.readFully(buf)
+                HostCallResult.Handled(null)
+            }
+            "skipBytes" -> HostCallResult.Handled(dis.skipBytes(JvmConvert.toInt(args[0])))
+            else -> handleInputStream(name, desc, receiver, args)
+        }
+    }
+
+    private fun handleInputStream(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val stream = (receiver as? JvmObject)?.nativeData as? InputStream ?: return HostCallResult.Handled(-1)
+        return when (name) {
+            "read" -> when {
+                args.isEmpty() -> HostCallResult.Handled(stream.read())
+                args.size == 1 && args[0] is ByteArray -> HostCallResult.Handled(stream.read(args[0] as ByteArray))
+                args.size >= 3 && args[0] is ByteArray -> HostCallResult.Handled(stream.read(args[0] as ByteArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2])))
+                else -> HostCallResult.Handled(-1)
+            }
+            "available" -> HostCallResult.Handled(stream.available())
+            "skip" -> HostCallResult.Handled(stream.skip(JvmConvert.toLong(args[0])))
+            "close" -> { stream.close(); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleByteArrayOut(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        if (name == "<init>") {
+            obj.nativeData = ByteArrayOutputStream()
+            return HostCallResult.Handled(null)
+        }
+        val baos = obj.nativeData as? ByteArrayOutputStream ?: ByteArrayOutputStream().also { obj.nativeData = it }
+        return when (name) {
+            "toByteArray" -> HostCallResult.Handled(baos.toByteArray())
+            "size" -> HostCallResult.Handled(baos.size())
+            "reset" -> { baos.reset(); HostCallResult.Handled(null) }
+            else -> handleOutputStream(name, desc, receiver, args)
+        }
+    }
+
+    private fun handleDataOut(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        if (name == "<init>") {
+            val outObj = args[0] as? JvmObject
+            val out = outObj?.nativeData as? OutputStream ?: ByteArrayOutputStream()
+            obj.nativeData = DataOutputStream(out)
+            return HostCallResult.Handled(null)
+        }
+        val dos = obj.nativeData as? DataOutputStream ?: return HostCallResult.NotHandled
+        return when (name) {
+            "writeByte" -> { dos.writeByte(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+            "writeBoolean" -> { dos.writeBoolean(JvmConvert.toInt(args[0]) != 0); HostCallResult.Handled(null) }
+            "writeShort" -> { dos.writeShort(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+            "writeChar" -> { dos.writeChar(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+            "writeInt" -> { dos.writeInt(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+            "writeLong" -> { dos.writeLong(JvmConvert.toLong(args[0])); HostCallResult.Handled(null) }
+            "writeUTF" -> { dos.writeUTF(JvmConvert.asString(args[0])); HostCallResult.Handled(null) }
+            else -> handleOutputStream(name, desc, receiver, args)
+        }
+    }
+
+    private fun handleOutputStream(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val out = (receiver as? JvmObject)?.nativeData as? OutputStream ?: return HostCallResult.Handled(null)
+        return when (name) {
+            "write" -> {
+                when {
+                    args.size == 1 && args[0] is ByteArray -> out.write(args[0] as ByteArray)
+                    args.size >= 3 && args[0] is ByteArray -> out.write(args[0] as ByteArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+                    args.isNotEmpty() -> out.write(JvmConvert.toInt(args[0]))
+                }
+                HostCallResult.Handled(null)
+            }
+            "flush" -> { out.flush(); HostCallResult.Handled(null) }
+            "close" -> { out.close(); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun handleVector(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        val list = (obj.nativeData as? MutableList<Any?>) ?: mutableListOf<Any?>().also { obj.nativeData = it }
+        return when (name) {
+            "<init>" -> HostCallResult.Handled(null)
+            "addElement", "push" -> { list.add(args[0]); HostCallResult.Handled(args[0]) }
+            "insertElementAt" -> { list.add(JvmConvert.toInt(args[1]).coerceIn(0, list.size), args[0]); HostCallResult.Handled(null) }
+            "setElementAt" -> { list[JvmConvert.toInt(args[1])] = args[0]; HostCallResult.Handled(null) }
+            "elementAt" -> HostCallResult.Handled(list[JvmConvert.toInt(args[0])])
+            "firstElement" -> HostCallResult.Handled(list.firstOrNull())
+            "lastElement" -> HostCallResult.Handled(list.lastOrNull())
+            "pop" -> HostCallResult.Handled(if (list.isNotEmpty()) list.removeAt(list.lastIndex) else null)
+            "peek" -> HostCallResult.Handled(list.lastOrNull())
+            "removeElementAt" -> { list.removeAt(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+            "removeElement" -> HostCallResult.Handled(if (list.remove(args[0])) 1 else 0)
+            "removeAllElements" -> { list.clear(); HostCallResult.Handled(null) }
+            "contains" -> HostCallResult.Handled(if (list.contains(args[0])) 1 else 0)
+            "indexOf" -> HostCallResult.Handled(list.indexOf(args[0]))
+            "size" -> HostCallResult.Handled(list.size)
+            "isEmpty", "empty" -> HostCallResult.Handled(if (list.isEmpty()) 1 else 0)
+            "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = list.toList().iterator()))
+            "copyInto" -> {
+                val arr = args[0] as Array<Any?>
+                for (i in list.indices) if (i < arr.size) arr[i] = list[i]
+                HostCallResult.Handled(null)
+            }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun handleHashtable(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        val map = (obj.nativeData as? MutableMap<Any, Any?>) ?: HashMap<Any, Any?>().also { obj.nativeData = it }
+        return when (name) {
+            "<init>" -> HostCallResult.Handled(null)
+            "put" -> { val k = args[0] ?: return HostCallResult.Handled(null); HostCallResult.Handled(map.put(k, args[1])) }
+            "get" -> HostCallResult.Handled(args[0]?.let { map[it] })
+            "remove" -> HostCallResult.Handled(args[0]?.let { map.remove(it) })
+            "containsKey" -> HostCallResult.Handled(if (args[0] != null && map.containsKey(args[0])) 1 else 0)
+            "contains" -> HostCallResult.Handled(if (map.containsValue(args[0])) 1 else 0)
+            "size" -> HostCallResult.Handled(map.size)
+            "isEmpty" -> HostCallResult.Handled(if (map.isEmpty()) 1 else 0)
+            "clear" -> { map.clear(); HostCallResult.Handled(null) }
+            "keys" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.keys.toList().iterator()))
+            "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.values.toList().iterator()))
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleEnumeration(name: String, receiver: Any?): HostCallResult {
+        val it = (receiver as? JvmObject)?.nativeData as? Iterator<*> ?: return HostCallResult.Handled(0)
+        return when (name) {
+            "hasMoreElements" -> HostCallResult.Handled(if (it.hasNext()) 1 else 0)
+            "nextElement" -> HostCallResult.Handled(if (it.hasNext()) it.next() else null)
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleRandom(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(0)
+        val r = (obj.nativeData as? Random) ?: rng.also { obj.nativeData = it }
+        return when (name) {
+            "<init>" -> {
+                obj.nativeData = if (args.isNotEmpty()) Random(JvmConvert.toLong(args[0])) else Random()
+                HostCallResult.Handled(null)
+            }
+            "nextInt" -> HostCallResult.Handled(if (args.isNotEmpty()) {
+                val n = JvmConvert.toInt(args[0])
+                if (n > 0) r.nextInt(n) else 0
+            } else r.nextInt())
+            "nextLong" -> HostCallResult.Handled(r.nextLong())
+            "nextFloat" -> HostCallResult.Handled(r.nextFloat())
+            "nextDouble" -> HostCallResult.Handled(r.nextDouble())
+            "setSeed" -> { r.setSeed(JvmConvert.toLong(args[0])); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+}

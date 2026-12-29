@@ -31,6 +31,7 @@ class S40Repository(private val dao: S40Dao) {
     suspend fun markMessageRead(id: Long) = dao.markMessageRead(id)
 
     suspend fun addCallLog(log: CallLogEntity) = dao.insertCallLog(log)
+    suspend fun deleteCallLog(log: CallLogEntity) = dao.deleteCallLog(log)
     suspend fun clearCallLogs(type: String? = null) =
         if (type == null) dao.clearAllCallLogs() else dao.clearCallLogsByType(type)
 

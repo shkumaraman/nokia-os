@@ -99,7 +99,8 @@ class MainActivity : ComponentActivity() {
                         torchOn = torchOn,
                         hapticEnabled = settings.hapticFeedback && !settings.batterySaver,
                         longPressMs = settings.a11yLongPressMs,
-                        keyRepeatMs = settings.a11yKeyRepeatMs
+                        keyRepeatMs = settings.a11yKeyRepeatMs,
+                        allowDisplayTouch = currentScreen is S40Screen.WebBrowserView
                     ) {
                         S40DisplayHost(vm = viewModel)
                     }

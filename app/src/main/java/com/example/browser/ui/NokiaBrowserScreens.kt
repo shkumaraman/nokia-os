@@ -1,10 +1,13 @@
 package com.example.browser.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -69,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,7 +138,7 @@ fun NokiaBrowserHomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (NokiaBrowserFacade.isChromiumContentApiActive) "Chromium Content" else "Nokia Web (Chromium)",
+                text = "Nokia Web",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = settings.theme.accent
@@ -333,6 +337,10 @@ fun NokiaWebViewportScreen(
     readSelectionEvent: Int = 0,
     pasteIntoPageEvent: Pair<Int, String> = 0 to "",
     inspectPointerEvent: Int = 0,
+    focusInputEvent: Int = 0,
+    isUrlBarFocused: Boolean = false,
+    onUrlBarClick: () -> Unit = {},
+    onScrollYChanged: (Int) -> Unit = {},
     onSelectionAndCaretUpdate: (hasSelection: Boolean, selectedText: String, isEditable: Boolean, linkHref: String) -> Unit = { _, _, _, _ -> },
     onPointerHoverResult: (tag: String, label: String, href: String, isEditable: Boolean) -> Unit = { _, _, _, _ -> },
     onSelectionReadResult: (String) -> Unit = {},
@@ -350,6 +358,7 @@ fun NokiaWebViewportScreen(
     onFocusNodesScanned: (List<BrowserFocusCandidate>) -> Unit,
     onDownloadRequested: (fileName: String, url: String, mime: String, sizeBytes: Long) -> Unit,
     onShowFileChooser: ((filePathCallback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams?) -> Boolean)? = null,
+    onEditableActivated: (fieldLabel: String) -> Unit = {},
     onOpenConnectivity: () -> Unit
 ) {
     val context = LocalContext.current
@@ -464,8 +473,38 @@ fun NokiaWebViewportScreen(
             val view = webViewRef
             view?.evaluateJavascript(
                 BrowserClipboardPolicy.jsActivateNodeFirst(nodeId, href, nx, ny)
-            ) {
+            ) { raw ->
+                val result = decodeJsJsonString(raw).orEmpty()
+                if (result == "EDITABLE") {
+                    val label = if (pointerState.isVisible) pointerState.hoveredLabel else target.label
+                    onEditableActivated(label)
+                }
                 scanDomFocus(view)
+                queryInteractionState(view)
+            }
+        }
+    }
+
+    LaunchedEffect(focusInputEvent) {
+        if (focusInputEvent > 0) {
+            val view = webViewRef ?: return@LaunchedEffect
+            val target = focusHighlight
+            val nx = when {
+                pointerState.isVisible -> pointerState.normX
+                target.isVisible -> target.normX + target.normW * 0.5f
+                else -> 0.5f
+            }
+            val ny = when {
+                pointerState.isVisible -> pointerState.normY
+                target.isVisible -> target.normY + target.normH * 0.5f
+                else -> 0.45f
+            }
+            val nodeId = if (pointerState.isVisible && pointerState.hoveredNodeId >= 0) pointerState.hoveredNodeId else target.nodeId
+            val label = if (pointerState.isVisible) pointerState.hoveredLabel else target.label
+            view.evaluateJavascript(
+                BrowserClipboardPolicy.jsFocusEditableDirect(nodeId, nx, ny)
+            ) {
+                onEditableActivated(label)
                 queryInteractionState(view)
             }
         }
@@ -583,27 +622,45 @@ fun NokiaWebViewportScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val urlPillBorderColor = when {
+                isUrlBarFocused && settings.a11yHighContrastFocus -> Color(0xFFFFD600)
+                isUrlBarFocused -> Color(0xFF42A5F5)
+                else -> Color.Transparent
+            }
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.94f))
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (isUrlBarFocused) Color(0xFFEAF4FF) else Color.White.copy(alpha = 0.94f))
+                    .border(
+                        width = if (isUrlBarFocused) 1.8.dp else 0.dp,
+                        color = urlPillBorderColor,
+                        shape = RoundedCornerShape(11.dp)
+                    )
+                    .clickable(onClick = onUrlBarClick)
+                    .testTag("browser_url_bar")
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
-                    imageVector = if (isSecure) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                    contentDescription = if (isSecure) "HTTPS verified" else "Insecure",
-                    tint = if (sslWarning != null) Color(0xFFD32F2F) else if (isSecure) Color(0xFF1B8A3A) else Color(0xFFEF6C00),
+                    imageVector = if (isUrlBarFocused) Icons.Filled.Search else if (isSecure) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                    contentDescription = if (isUrlBarFocused) "Search or enter URL" else if (isSecure) "HTTPS verified" else "Insecure",
+                    tint = when {
+                        isUrlBarFocused -> settings.theme.accent
+                        sslWarning != null -> Color(0xFFD32F2F)
+                        isSecure -> Color(0xFF1B8A3A)
+                        else -> Color(0xFFEF6C00)
+                    },
                     modifier = Modifier.size(11.dp)
                 )
                 Text(
-                    text = addr.removePrefix("https://").removePrefix("http://"),
+                    text = if (isUrlBarFocused) "OK: Search / URL" else addr.removePrefix("https://").removePrefix("http://"),
                     fontFamily = S40Mono,
                     fontSize = 9.5.sp,
-                    color = Color(0xFF102030),
+                    fontWeight = if (isUrlBarFocused) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isUrlBarFocused) settings.theme.accent else Color(0xFF102030),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -653,7 +710,23 @@ fun NokiaWebViewportScreen(
                     .alpha(if (hasErrorOverlay) 0f else 1f),
                 factory = { ctx ->
                         val realUa = BrowserEnvironment.realDeviceUserAgent(ctx)
-                        WebView(ctx).apply {
+                        object : WebView(ctx) {
+                            override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? = null
+                        }.apply {
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                                onScrollYChanged(scrollY)
+                            }
+                            setOnTouchListener { v, event ->
+                                if (event.action == android.view.MotionEvent.ACTION_UP) {
+                                    NokiaBrowserFacade.setUrlBarFocused(false)
+                                    v.postDelayed({
+                                        queryInteractionState(this)
+                                    }, 160L)
+                                }
+                                false
+                            }
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(settings.browserCookiesEnabled)
                             cm.setAcceptThirdPartyCookies(this, settings.browserCookiesEnabled && !settings.configTlsRequired)
@@ -857,9 +930,9 @@ fun NokiaWebViewportScreen(
                     }
                 )
 
-                // Classic Nokia feature-phone spatial focus ring (high-contrast aware)
+                // Classic Nokia feature-phone spatial focus ring (high-contrast aware; hidden when URL bar is focused)
                 val hc = settings.a11yHighContrastFocus
-                if (!hasErrorOverlay && focusHighlight.isVisible && viewW > 0f && viewH > 0f) {
+                if (!hasErrorOverlay && !isUrlBarFocused && focusHighlight.isVisible && viewW > 0f && viewH > 0f) {
                     val fx = (focusHighlight.normX * viewW).roundToInt()
                     val fy = (focusHighlight.normY * viewH).roundToInt()
                     val fw = with(density) { (focusHighlight.normW * viewW).coerceAtLeast(18f).toDp() }

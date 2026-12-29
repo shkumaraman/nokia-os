@@ -2,7 +2,7 @@ package com.example
 
 import com.example.engine.J2meHostBridge
 import com.example.engine.J2meRuntime
-import com.example.model.S40Key
+import com.example.engine.MidletState
 import com.example.nativeos.NokiaNativeBridge
 import com.example.sdk.NokiaDisplayProfile
 import com.example.sdk.NokiaScaleMode
@@ -71,7 +71,7 @@ class NativeSdkAndAdaptiveTest {
     }
 
     @Test
-    fun j2meRuntimeAdaptsGridAndClampsOnLiveViewportChange() {
+    fun j2meRuntimeUpdatesViewportAndTickForNativeDisplayDiagnostic() {
         val host = object : J2meHostBridge {
             override fun requestPermission(
                 appId: String,
@@ -88,38 +88,26 @@ class NativeSdkAndAdaptiveTest {
         val rt = J2meRuntime(host)
         NokiaNativeBridge.initialize(physW = 720, physH = 900, dpi = 240)
         rt.startApp(
-            appId = "snake",
-            appName = "Snake EX",
-            midletClass = "SnakeMidlet",
+            appId = "native_sdk_preview",
+            appName = "Native Display",
+            midletClass = "NativeDisplayMidlet",
             initialRmsJson = "{}",
             displayProfile = NokiaDisplayProfile.AUTO_NATIVE,
             scaleMode = NokiaScaleMode.ADAPTIVE
         )
         val snap1 = rt.snapshot.value
-        assertTrue(snap1.gridCols >= 16)
-        assertTrue(snap1.gridRows >= 14)
+        assertEquals(MidletState.ACTIVE, snap1.state)
+        assertTrue(snap1.viewport.logicalW >= 128)
+        assertTrue(snap1.viewport.logicalH >= 160)
+
+        rt.tick()
+        assertEquals(1, rt.snapshot.value.nativeTick)
 
         val smallVp = NokiaNativeBridge.computeJvmFallback(512, 640, 240, 128, 160, NokiaScaleMode.ASPECT_FIT)
         rt.onViewportChanged(smallVp)
         val snap2 = rt.snapshot.value
-        assertEquals(16, snap2.gridCols)
-        assertEquals(14, snap2.gridRows)
-        assertTrue(snap2.snakeBody.all { (x, y) -> x in 0 until snap2.gridCols && y in 0 until snap2.gridRows })
-
-        rt.handleKey(S40Key.DPAD_DOWN)
-        rt.tick()
-        assertEquals(2, rt.snapshot.value.snakeDir)
-
-        rt.startApp(
-            appId = "space",
-            appName = "Space Impact",
-            midletClass = "SpaceImpactMidlet",
-            initialRmsJson = "{}",
-            displayProfile = NokiaDisplayProfile.QVGA_240,
-            scaleMode = NokiaScaleMode.ADAPTIVE
-        )
-        assertTrue(rt.snapshot.value.gridCols >= 17)
-        rt.handleKey(S40Key.SELECT)
-        assertTrue(rt.snapshot.value.bullets.isNotEmpty())
+        assertEquals(128, snap2.viewport.logicalW)
+        assertEquals(160, snap2.viewport.logicalH)
+        assertEquals(NokiaScaleMode.ASPECT_FIT, snap2.viewport.mode)
     }
 }

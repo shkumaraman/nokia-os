@@ -81,9 +81,9 @@ object FileStorageEngine {
                 lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif") -> "Images"
             mime.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".3gp") ||
                 lower.endsWith(".mkv") || lower.endsWith(".webm") -> "Videos"
+            lower.endsWith(".amr") || mime == "audio/amr" -> "Recordings"
             mime.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
                 lower.endsWith(".ogg") || lower.endsWith(".wav") || lower.endsWith(".mid") -> "Music"
-            lower.endsWith(".amr") -> "Recordings"
             else -> "Others"
         }
     }
@@ -165,7 +165,7 @@ object FileStorageEngine {
 
     fun copyFileOnDisk(context: Context, srcPath: String, targetFolder: String, newName: String): File? {
         return try {
-            val src = File(srcPath)
+            val src = File(srcPath.removePrefix("file://"))
             if (!src.exists()) return null
             val dest = uniqueFile(folderDir(context, targetFolder), sanitizeFileName(newName))
             src.copyTo(dest, overwrite = false)
@@ -175,9 +175,27 @@ object FileStorageEngine {
         }
     }
 
+    fun moveFileOnDisk(context: Context, srcPath: String, targetFolder: String, name: String): File? {
+        return try {
+            val src = File(srcPath.removePrefix("file://"))
+            if (!src.exists()) return null
+            val dest = uniqueFile(folderDir(context, targetFolder), sanitizeFileName(name))
+            if (src.absolutePath == dest.absolutePath) return src
+            if (src.renameTo(dest)) {
+                dest
+            } else {
+                src.copyTo(dest, overwrite = false)
+                src.delete()
+                dest
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun renameFileOnDisk(srcPath: String, newName: String): File? {
         return try {
-            val src = File(srcPath)
+            val src = File(srcPath.removePrefix("file://"))
             if (!src.exists()) return null
             val dest = File(src.parentFile, sanitizeFileName(newName))
             if (src.renameTo(dest)) dest else null

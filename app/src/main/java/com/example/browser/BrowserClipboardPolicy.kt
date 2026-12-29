@@ -209,10 +209,34 @@ object BrowserClipboardPolicy {
             "if(!target){target=document.elementFromPoint((window.innerWidth||1)*$fx,(window.innerHeight||1)*$fy);}" +
             "if(!target)return 'NONE';" +
             "var tag=(target.tagName||'').toUpperCase();" +
-            "if(tag==='INPUT'||tag==='TEXTAREA'||target.isContentEditable===true){target.focus();return 'EDITABLE';}" +
+            "if(tag==='INPUT'||tag==='TEXTAREA'||target.isContentEditable===true){" +
+            "if(target.scrollIntoView)target.scrollIntoView({block:'center',inline:'nearest'});" +
+            "if(target.focus)target.focus();" +
+            "if(target.click)target.click();" +
+            "return 'EDITABLE';}" +
             "if(target.focus)target.focus();" +
             "if(target.click)target.click();" +
             "return 'CLICKED';" +
+            "}catch(e){return 'ERROR';}})();"
+    }
+
+    /**
+     * Directly focuses and clicks the targeted editable DOM element so the system soft keyboard
+     * opens natively into the webpage input (no custom popup dialog).
+     */
+    fun jsFocusEditableDirect(nodeId: Int, fallbackNormX: Float, fallbackNormY: Float): String {
+        val fx = fallbackNormX.coerceIn(0f, 1f)
+        val fy = fallbackNormY.coerceIn(0f, 1f)
+        return "(function(){try{" +
+            "var target=null;" +
+            "if($nodeId>=0){target=document.querySelector('[data-nokia-node-id=\"$nodeId\"]');}" +
+            "if(!target){target=document.elementFromPoint((window.innerWidth||1)*$fx,(window.innerHeight||1)*$fy);}" +
+            "if(!target&&document.activeElement&&document.activeElement!==document.body){target=document.activeElement;}" +
+            "if(!target)return 'NONE';" +
+            "if(target.scrollIntoView)target.scrollIntoView({block:'center',inline:'nearest'});" +
+            "if(target.focus)target.focus();" +
+            "if(target.click)target.click();" +
+            "return 'FOCUSED';" +
             "}catch(e){return 'ERROR';}})();"
     }
 

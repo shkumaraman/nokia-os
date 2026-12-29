@@ -40,12 +40,17 @@ import com.example.data.PermissionRecordEntity
 import com.example.data.S40Database
 import com.example.data.S40Repository
 import com.example.engine.BootCrashManager
+import com.example.engine.DeviceSimStatus
+import com.example.engine.EditorTool
 import com.example.engine.FileStorageEngine
+import com.example.engine.GsmMmiCommand
+import com.example.engine.ImageEditState
 import com.example.engine.InputEngine
 import com.example.engine.J2meCanvasSnapshot
 import com.example.engine.J2meHostBridge
 import com.example.engine.J2meRuntime
 import com.example.engine.MidletState
+import com.example.engine.NokiaImageEditor
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -54,9 +59,13 @@ import com.example.engine.PermissionDecision
 import com.example.engine.PermissionManager
 import com.example.engine.S40Settings
 import com.example.engine.SandboxPermission
+import com.example.engine.SimToolkitAction
+import com.example.engine.SimToolkitEngine
+import com.example.engine.SimToolkitItem
 import com.example.engine.SoundEngine
 import com.example.engine.TextInputMode
 import com.example.model.AlarmRingingState
+import com.example.model.CallParticipant
 import com.example.model.ContextOption
 import com.example.model.InCallState
 import com.example.model.S40BootState
@@ -85,7 +94,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class BtDevice(val name: String, val type: String, val paired: Boolean)
+enum class FileSortMode(val label: String) {
+    NAME("Name"),
+    DATE("Date"),
+    SIZE("Size")
+}
 
 data class MediaUiState(
     val isPlaying: Boolean = false,
@@ -119,6 +132,13 @@ data class MediaUiState(
     val videoSeconds: Int = 0
 )
 
+data class SlideshowState(
+    val isPlaying: Boolean = true,
+    val currentIndex: Int = 0,
+    val intervalSec: Int = 3,
+    val shuffle: Boolean = false
+)
+
 data class ContactEditDraft(
     val id: Long? = null,
     val name: String = "",
@@ -135,6 +155,24 @@ data class ProgressOverlayState(
     val progress: Float
 )
 
+enum class InstallStage { INSTALLING, DONE, ERROR }
+
+data class InstallOverlayState(
+    val stage: InstallStage,
+    val name: String,
+    val vendor: String,
+    val version: String,
+    val category: String,
+    val profile: String,
+    val sizeKb: Int,
+    val entryCount: Int = 0,
+    val jarPath: String = "",
+    val declaredPermissions: List<SandboxPermission> = emptyList(),
+    val progress: Float = 0f,
+    val statusText: String = "",
+    val installedApp: J2meAppEntity? = null
+)
+
 data class OrganizerUiState(
     val calcDisplay: String = "0",
     val calcPrev: Double? = null,
@@ -146,7 +184,7 @@ data class OrganizerUiState(
     val timerRunning: Boolean = false,
     val timerSecondsLeft: Int = 60,
     val timerInitialSeconds: Int = 60,
-    val selectedCalDay: Int = 15
+    val selectedCalDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
 )
 
 class S40ViewModel(application: Application) : AndroidViewModel(application), J2meHostBridge {
@@ -186,6 +224,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val permissionLogs: StateFlow<List<PermissionLogEntity>> =
         repository.permissionLogs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val j2meSnapshot: StateFlow<J2meCanvasSnapshot> = j2meRuntime.snapshot
+    val j2meVmFrameBitmap: StateFlow<android.graphics.Bitmap?> = j2meRuntime.vmFrameBitmap
+    val j2meVmUiState: StateFlow<com.example.j2me.MidletUiSnapshot> = j2meRuntime.vmUiState
     val browserTabs: StateFlow<List<BrowserTabState>> = NokiaBrowserFacade.tabs
     val browserPageInfo: StateFlow<BrowserPageInfoState> = NokiaBrowserFacade.pageInfo
     val browserFocusHighlight: StateFlow<BrowserFocusHighlight> = NokiaBrowserFacade.focusHighlight
@@ -249,6 +289,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _progressOverlay = MutableStateFlow<ProgressOverlayState?>(null)
     val progressOverlay: StateFlow<ProgressOverlayState?> = _progressOverlay.asStateFlow()
 
+    private val _installOverlay = MutableStateFlow<InstallOverlayState?>(null)
+    val installOverlay: StateFlow<InstallOverlayState?> = _installOverlay.asStateFlow()
+
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
 
@@ -257,6 +300,29 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _inCall = MutableStateFlow<InCallState?>(null)
     val inCall: StateFlow<InCallState?> = _inCall.asStateFlow()
+
+    private val _simInfo = MutableStateFlow(com.example.engine.S40SystemActions.readDeviceSimInfo(application))
+    val simInfo: StateFlow<com.example.engine.DeviceSimInfo> = _simInfo.asStateFlow()
+
+    private val _stkPath = MutableStateFlow<List<String>>(emptyList())
+    val stkPath: StateFlow<List<String>> = _stkPath.asStateFlow()
+
+    private var nextCallParticipantId = 2
+    private var localPukBlockedOverride: Boolean? = null
+
+    fun shouldShowSimServices(
+        st: S40Settings = settings.value,
+        sim: com.example.engine.DeviceSimInfo = _simInfo.value
+    ): Boolean {
+        val pukBlocked = localPukBlockedOverride ?: st.simPukBlocked
+        return sim.hasReadySim && !st.flightMode && !pukBlocked
+    }
+
+    private val _imageEditState = MutableStateFlow(ImageEditState())
+    val imageEditState: StateFlow<ImageEditState> = _imageEditState.asStateFlow()
+
+    private val _slideshowState = MutableStateFlow(SlideshowState())
+    val slideshowState: StateFlow<SlideshowState> = _slideshowState.asStateFlow()
 
     private val _ringingAlarm = MutableStateFlow<AlarmRingingState?>(null)
     val ringingAlarm: StateFlow<AlarmRingingState?> = _ringingAlarm.asStateFlow()
@@ -280,10 +346,23 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _addressEditorState = MutableStateFlow(TextEditorState())
     val addressEditorState: StateFlow<TextEditorState> = _addressEditorState.asStateFlow()
 
+    data class ComposeAttachment(
+        val path: String,
+        val name: String,
+        val mimeType: String,
+        val sizeKb: Int
+    )
+
     private val _textBuffer = MutableStateFlow("")
     val textBuffer: StateFlow<String> = _textBuffer.asStateFlow()
     private val _composeRecipient = MutableStateFlow("")
     val composeRecipient: StateFlow<String> = _composeRecipient.asStateFlow()
+    private val _composeSubject = MutableStateFlow("")
+    val composeSubject: StateFlow<String> = _composeSubject.asStateFlow()
+    private val _composeAttachment = MutableStateFlow<ComposeAttachment?>(null)
+    val composeAttachment: StateFlow<ComposeAttachment?> = _composeAttachment.asStateFlow()
+    private val _composeEditDraftId = MutableStateFlow<Long?>(null)
+    val composeEditDraftId: StateFlow<Long?> = _composeEditDraftId.asStateFlow()
     private val _composeFocusRecipient = MutableStateFlow(false)
     val composeFocusRecipient: StateFlow<Boolean> = _composeFocusRecipient.asStateFlow()
     private val _inputMode = MutableStateFlow(TextInputMode.ABC_TITLE)
@@ -295,16 +374,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _t9CandidateIdx = MutableStateFlow(0)
     val t9CandidateIdx: StateFlow<Int> = _t9CandidateIdx.asStateFlow()
 
-    // Bluetooth simulated device list
-    private val _btDevices = MutableStateFlow(
-        listOf(
-            BtDevice("Nokia BH-214 Headset", "Audio", true),
-            BtDevice("ThinkPad T61", "Computer", false),
-            BtDevice("Sony Ericsson K750i", "Phone", false),
-            BtDevice("Pioneer Car Audio", "Audio", true)
-        )
-    )
-    val btDevices: StateFlow<List<BtDevice>> = _btDevices.asStateFlow()
+    // File Manager sort & filter state
+    private val _fileSortMode = MutableStateFlow(FileSortMode.DATE)
+    val fileSortMode: StateFlow<FileSortMode> = _fileSortMode.asStateFlow()
+    private val _fileSearchQuery = MutableStateFlow("")
+    val fileSearchQuery: StateFlow<String> = _fileSearchQuery.asStateFlow()
 
     // Media & Organizer
     private val _mediaState = MutableStateFlow(MediaUiState())
@@ -312,6 +386,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _organizerState = MutableStateFlow(OrganizerUiState())
     val organizerState: StateFlow<OrganizerUiState> = _organizerState.asStateFlow()
+
+    private val _ussdCode = MutableStateFlow("*#06#")
+    val ussdCode: StateFlow<String> = _ussdCode.asStateFlow()
 
     // Native Chromium-backed Nokia Browser state, S40 keypad editor & viewport scroll
     private val browserInputAdapter = BrowserInputAdapter()
@@ -345,9 +422,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val browserPastePageEvent: StateFlow<Pair<Int, String>> = _browserPastePageEvent.asStateFlow()
     private val _browserInspectPointerEvent = MutableStateFlow(0)
     val browserInspectPointerEvent: StateFlow<Int> = _browserInspectPointerEvent.asStateFlow()
+    private val _browserFocusInputEvent = MutableStateFlow(0)
+    val browserFocusInputEvent: StateFlow<Int> = _browserFocusInputEvent.asStateFlow()
+    private var browserScrollY: Int = 0
     private var pendingSelectionAction: ((String) -> Unit)? = null
     val browserPointerState: StateFlow<BrowserPointerState> = NokiaBrowserFacade.pointerState
     val browserSelectionState: StateFlow<BrowserSelectionState> = NokiaBrowserFacade.selectionState
+    val browserUrlBarFocused: StateFlow<Boolean> = NokiaBrowserFacade.urlBarFocused
+    val browserInteractionMode: StateFlow<com.example.browser.BrowserInteractionMode> = NokiaBrowserFacade.interactionMode
     private var browserLongPressTicks = 0
     private var lastBrowserLongPressKey: S40Key? = null
 
@@ -371,6 +453,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private var bootJob: Job? = null
     private var j2meJob: Job? = null
     private var cameraTimerJob: Job? = null
+    private var callSessionJob: Job? = null
 
     init {
         NokiaNativeBridge.initialize()
@@ -403,10 +486,25 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 val effectiveNow = System.currentTimeMillis() + if (st.autoTimeUpdate) 0L else st.clockOffsetMinutes * 60_000L
                 _nowMillis.value = effectiveNow
 
-                // In-call duration timer
+                // In-call & conference participant duration timers
                 _inCall.value?.let { call ->
-                    if (call.isConnected && !call.isHeld) {
-                        _inCall.value = call.copy(durationSeconds = call.durationSeconds + 1)
+                    val hasAnyActiveLeg = if (call.participants.isNotEmpty()) {
+                        call.participants.any { p ->
+                            p.isConnected && !p.isHeld && !(call.isConference && p.isInConference && call.conferenceHeld)
+                        }
+                    } else {
+                        call.isConnected && !call.isHeld
+                    }
+                    if (hasAnyActiveLeg) {
+                        val updatedParticipants = call.participants.map { p ->
+                            val legActive = p.isConnected && !p.isHeld && !(call.isConference && p.isInConference && call.conferenceHeld)
+                            if (legActive) p.copy(durationSeconds = p.durationSeconds + 1) else p
+                        }
+                        val nextMasterSec = call.durationSeconds + 1
+                        _inCall.value = call.copy(
+                            durationSeconds = nextMasterSec,
+                            participants = updatedParticipants
+                        )
                     }
                 }
 
@@ -467,6 +565,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     _ringingAlarm.value == null &&
                     _dialog.value == null &&
                     _pendingPermission.value == null &&
+                    _installOverlay.value == null &&
                     _contextMenu.value.isEmpty()
                 if (isIdleStandby && idleMs >= timeoutMs) {
                     if (st.autoKeyguard && !_keyguardLocked.value) {
@@ -511,7 +610,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         forceFastBoot: Boolean? = null
     ) {
         bootJob?.cancel()
+        callSessionJob?.cancel()
         pinVerifiedForSession = false
+        _stkPath.value = emptyList()
         _isScreenSaverActive.value = false
         lastInteractionMillis = System.currentTimeMillis()
         _backstack.value = listOf(S40Screen.Standby)
@@ -684,36 +785,448 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private fun checkSimPinOnBoot() {
         val st = settings.value
-        if (st.pinRequest && !pinVerifiedForSession && !st.flightMode) {
-            showDialog(
-                S40Dialog(
-                    title = "Enter PIN code",
-                    message = "Enter SIM PIN (default 1234):",
-                    isInput = true,
-                    inputLabel = "PIN",
-                    inputInitial = "",
-                    onConfirmText = { entered ->
-                        if (entered == settings.value.simPinCode) {
-                            pinVerifiedForSession = true
-                            showToast("PIN accepted")
+        val sim = _simInfo.value
+        val pukBlocked = (localPukBlockedOverride ?: st.simPukBlocked) || sim.status == DeviceSimStatus.PUK_LOCKED
+        when {
+            st.flightMode -> {
+                val note = st.welcomeNote
+                if (note.isNotBlank()) showToast(note, 2200L)
+            }
+            pukBlocked -> {
+                promptPukUnlock(isBootFlow = true)
+            }
+            st.pinRequest && !pinVerifiedForSession -> {
+                promptSimPinEntry(retriesLeft = st.simPinRetriesLeft, isBootFlow = true)
+            }
+            else -> {
+                val note = st.welcomeNote
+                if (note.isNotBlank()) showToast(note, 2200L)
+            }
+        }
+    }
+
+    fun promptSimPinEntry(
+        retriesLeft: Int = settings.value.simPinRetriesLeft,
+        isBootFlow: Boolean = false,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val st = settings.value
+        if ((localPukBlockedOverride ?: st.simPukBlocked) || retriesLeft <= 0) {
+            promptPukUnlock(pukRetriesLeft = st.simPukRetriesLeft, isBootFlow = isBootFlow, onSuccess = onSuccess)
+            return
+        }
+        showDialog(
+            S40Dialog(
+                title = "Enter PIN code",
+                message = "Enter SIM PIN ($retriesLeft tries left, default 1234):",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "PIN",
+                inputInitial = "",
+                onConfirmText = { entered ->
+                    val clean = entered.trim()
+                    if (clean == settings.value.simPinCode) {
+                        pinVerifiedForSession = true
+                        localPukBlockedOverride = false
+                        setSetting("sim_pin_retries", "3")
+                        setSetting("sim_puk_blocked", "false")
+                        showToast("PIN accepted")
+                        if (onSuccess != null) {
+                            onSuccess()
+                        } else if (isBootFlow) {
                             val note = settings.value.welcomeNote
                             if (note.isNotBlank()) showToast(note, 2200L)
-                        } else {
-                            soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
-                            showToast("Wrong PIN")
-                            checkSimPinOnBoot()
                         }
-                    },
-                    onDismiss = {
+                    } else {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        val nextRetries = (retriesLeft - 1).coerceAtLeast(0)
+                        setSetting("sim_pin_retries", nextRetries.toString())
+                        if (nextRetries <= 0) {
+                            localPukBlockedOverride = true
+                            pinVerifiedForSession = false
+                            setSetting("sim_puk_blocked", "true")
+                            showToast("PIN blocked! Enter PUK code")
+                            promptPukUnlock(
+                                pukRetriesLeft = settings.value.simPukRetriesLeft,
+                                isBootFlow = isBootFlow,
+                                onSuccess = onSuccess
+                            )
+                        } else {
+                            showToast("Wrong PIN ($nextRetries tries left)")
+                            promptSimPinEntry(
+                                retriesLeft = nextRetries,
+                                isBootFlow = isBootFlow,
+                                onSuccess = onSuccess
+                            )
+                        }
+                    }
+                },
+                onDismiss = {
+                    if (isBootFlow) {
                         setSetting("flight_mode", "true")
                         showToast("PIN cancelled • Flight mode On")
                     }
-                )
+                }
             )
-        } else {
-            val note = st.welcomeNote
-            if (note.isNotBlank()) showToast(note, 2200L)
+        )
+    }
+
+    fun promptPukUnlock(
+        pukRetriesLeft: Int = settings.value.simPukRetriesLeft,
+        isBootFlow: Boolean = false,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (pukRetriesLeft <= 0) {
+            showDialog(S40Dialog("SIM rejected", "PUK retries exhausted. Insert a valid SIM card.", isError = true))
+            return
         }
+        showDialog(
+            S40Dialog(
+                title = "Enter PUK code",
+                message = "SIM PIN blocked ($pukRetriesLeft tries left, default 12345678):",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "PUK",
+                inputInitial = "",
+                onConfirmText = { enteredPuk ->
+                    val cleanPuk = enteredPuk.trim()
+                    if (cleanPuk == settings.value.simPukCode) {
+                        promptNewPinAfterPuk(isBootFlow = isBootFlow, onSuccess = onSuccess)
+                    } else {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        val nextPukRetries = (pukRetriesLeft - 1).coerceAtLeast(0)
+                        setSetting("sim_puk_retries", nextPukRetries.toString())
+                        if (nextPukRetries <= 0) {
+                            showDialog(S40Dialog("SIM rejected", "PUK attempts exhausted.", isError = true))
+                        } else {
+                            showToast("Wrong PUK ($nextPukRetries tries left)")
+                            promptPukUnlock(
+                                pukRetriesLeft = nextPukRetries,
+                                isBootFlow = isBootFlow,
+                                onSuccess = onSuccess
+                            )
+                        }
+                    }
+                },
+                onDismiss = {
+                    if (isBootFlow) {
+                        setSetting("flight_mode", "true")
+                        showToast("SIM locked • Flight mode On")
+                    }
+                }
+            )
+        )
+    }
+
+    private fun promptNewPinAfterPuk(isBootFlow: Boolean = false, onSuccess: (() -> Unit)? = null) {
+        showDialog(
+            S40Dialog(
+                title = "Enter new PIN",
+                message = "Enter new 4-8 digit SIM PIN:",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "New PIN",
+                inputInitial = "",
+                onConfirmText = { newPin ->
+                    val cleanPin = newPin.trim()
+                    if (cleanPin.length !in 4..8 || !cleanPin.all { it.isDigit() }) {
+                        showToast("PIN must be 4-8 digits")
+                        promptNewPinAfterPuk(isBootFlow, onSuccess)
+                        return@S40Dialog
+                    }
+                    showDialog(
+                        S40Dialog(
+                            title = "Verify new PIN",
+                            message = "Re-enter new PIN code:",
+                            isInput = true,
+                            isPassword = true,
+                            isNumeric = true,
+                            inputLabel = "Verify PIN",
+                            inputInitial = "",
+                            onConfirmText = { confirmPin ->
+                                if (confirmPin.trim() == cleanPin) {
+                                    applyPukUnlockWithNewPin(cleanPin)
+                                    showToast("PIN code changed & SIM unlocked")
+                                    if (onSuccess != null) {
+                                        onSuccess()
+                                    } else if (isBootFlow) {
+                                        val note = settings.value.welcomeNote
+                                        if (note.isNotBlank()) showToast(note, 2200L)
+                                    }
+                                } else {
+                                    soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                                    showToast("PIN codes do not match")
+                                    promptNewPinAfterPuk(isBootFlow, onSuccess)
+                                }
+                            }
+                        )
+                    )
+                }
+            )
+        )
+    }
+
+    private fun applyPukUnlockWithNewPin(newPin: String) {
+        localPukBlockedOverride = false
+        pinVerifiedForSession = true
+        setSetting("sim_pin_code", newPin)
+        setSetting("sim_pin_retries", "3")
+        setSetting("sim_puk_retries", "10")
+        setSetting("sim_puk_blocked", "false")
+    }
+
+    fun togglePinRequestWithCheck() {
+        val st = settings.value
+        val next = !st.pinRequest
+        if (localPukBlockedOverride ?: st.simPukBlocked) {
+            promptPukUnlock { setSetting("pin_request", next.toString()) }
+            return
+        }
+        promptSimPinEntry(retriesLeft = st.simPinRetriesLeft) {
+            setSetting("pin_request", next.toString())
+            showToast(if (next) "PIN request On" else "PIN request Off")
+        }
+    }
+
+    fun toggleFixedDiallingWithPin2() {
+        val st = settings.value
+        val next = !st.fixedDialling
+        showDialog(
+            S40Dialog(
+                title = "Enter PIN2 code",
+                message = "Enter PIN2 to ${if (next) "activate" else "cancel"} Fixed dialling (default 1234):",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "PIN2",
+                inputInitial = "",
+                onConfirmText = { entered ->
+                    if (entered.trim() == settings.value.simPin2Code) {
+                        setSetting("fixed_dialling", next.toString())
+                        showToast(if (next) "Fixed dialling On" else "Fixed dialling Off")
+                    } else {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        showToast("Wrong PIN2 code")
+                    }
+                }
+            )
+        )
+    }
+
+    fun promptChangePinCode() {
+        if (localPukBlockedOverride ?: settings.value.simPukBlocked) {
+            promptPukUnlock()
+            return
+        }
+        showDialog(
+            S40Dialog(
+                title = "Current PIN code",
+                message = "Enter current SIM PIN:",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "PIN",
+                inputInitial = "",
+                onConfirmText = { current ->
+                    if (current.trim() == settings.value.simPinCode) {
+                        setSetting("sim_pin_retries", "3")
+                        promptNewPinAfterPuk()
+                    } else {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        val nextRetries = (settings.value.simPinRetriesLeft - 1).coerceAtLeast(0)
+                        setSetting("sim_pin_retries", nextRetries.toString())
+                        if (nextRetries <= 0) {
+                            localPukBlockedOverride = true
+                            pinVerifiedForSession = false
+                            setSetting("sim_puk_blocked", "true")
+                            showToast("PIN blocked! Enter PUK code")
+                            promptPukUnlock()
+                        } else {
+                            showToast("Wrong PIN ($nextRetries tries left)")
+                        }
+                    }
+                }
+            )
+        )
+    }
+
+    fun promptChangePin2Code() {
+        showDialog(
+            S40Dialog(
+                title = "Current PIN2 code",
+                message = "Enter current PIN2 (default 1234):",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "PIN2",
+                inputInitial = "",
+                onConfirmText = { cur ->
+                    if (cur.trim() != settings.value.simPin2Code) {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        showToast("Wrong PIN2 code")
+                        return@S40Dialog
+                    }
+                    showDialog(
+                        S40Dialog(
+                            title = "New PIN2 code",
+                            message = "Enter new 4-8 digit PIN2:",
+                            isInput = true,
+                            isPassword = true,
+                            isNumeric = true,
+                            inputLabel = "New PIN2",
+                            inputInitial = "",
+                            onConfirmText = { np ->
+                                val clean = np.trim()
+                                if (clean.length in 4..8 && clean.all { it.isDigit() }) {
+                                    setSetting("sim_pin2_code", clean)
+                                    showToast("PIN2 code updated")
+                                } else {
+                                    showToast("PIN2 must be 4-8 digits")
+                                }
+                            }
+                        )
+                    )
+                }
+            )
+        )
+    }
+
+    fun promptChangeSecurityCode() {
+        showDialog(
+            S40Dialog(
+                title = "Security code",
+                message = "Enter current code (default 12345):",
+                isInput = true,
+                isPassword = true,
+                isNumeric = true,
+                inputLabel = "Code",
+                inputInitial = "",
+                onConfirmText = { cur ->
+                    if (cur.trim() != settings.value.securityCode) {
+                        soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
+                        showToast("Wrong security code")
+                        return@S40Dialog
+                    }
+                    showDialog(
+                        S40Dialog(
+                            title = "New security code",
+                            message = "Enter new 5-10 digit security code:",
+                            isInput = true,
+                            isPassword = true,
+                            isNumeric = true,
+                            inputLabel = "New code",
+                            inputInitial = "",
+                            onConfirmText = { newCode ->
+                                val clean = newCode.trim()
+                                if (clean.length >= 4) {
+                                    setSetting("security_code", clean)
+                                    showToast("Security code updated")
+                                } else {
+                                    showToast("Code too short")
+                                }
+                            }
+                        )
+                    )
+                }
+            )
+        )
+    }
+
+    fun promptDivertNumber(onSaved: (() -> Unit)? = null) {
+        showDialog(
+            S40Dialog(
+                title = "Divert to number",
+                message = "Enter forwarding phone number:",
+                isInput = true,
+                isNumeric = true,
+                inputLabel = "Number",
+                inputInitial = settings.value.divertNumber,
+                onConfirmText = { entered ->
+                    val clean = entered.trim()
+                    if (clean.isNotEmpty()) {
+                        setSetting("divert_number", clean)
+                        showToast("Divert number set: $clean")
+                        onSaved?.invoke()
+                    } else {
+                        showToast("Enter a valid number")
+                    }
+                }
+            )
+        )
+    }
+
+    fun toggleCallDivertOption(settingKey: String, label: String) {
+        val st = settings.value
+        val cur = when (settingKey) {
+            "divert_all_calls" -> st.divertAllCalls
+            "divert_if_busy" -> st.divertIfBusy
+            "divert_if_not_answered" -> st.divertIfNotAnswered
+            "divert_if_out_of_reach" -> st.divertIfOutOfReach
+            else -> false
+        }
+        val next = !cur
+        if (next && st.divertNumber.isBlank()) {
+            promptDivertNumber {
+                setSetting(settingKey, "true")
+                setSetting("call_divert", "true")
+                showToast("$label active")
+            }
+            return
+        }
+        setSetting(settingKey, next.toString())
+        val updatedAny = when (settingKey) {
+            "divert_all_calls" -> next || st.divertIfBusy || st.divertIfNotAnswered || st.divertIfOutOfReach
+            "divert_if_busy" -> st.divertAllCalls || next || st.divertIfNotAnswered || st.divertIfOutOfReach
+            "divert_if_not_answered" -> st.divertAllCalls || st.divertIfBusy || next || st.divertIfOutOfReach
+            "divert_if_out_of_reach" -> st.divertAllCalls || st.divertIfBusy || st.divertIfNotAnswered || next
+            else -> st.hasAnyCallDivert
+        }
+        setSetting("call_divert", updatedAny.toString())
+        showToast(if (next) "$label active" else "$label cancelled")
+    }
+
+    fun cancelAllDiverts(showResultDialog: Boolean = false) {
+        setSetting("divert_all_calls", "false")
+        setSetting("divert_if_busy", "false")
+        setSetting("divert_if_not_answered", "false")
+        setSetting("divert_if_out_of_reach", "false")
+        setSetting("call_divert", "false")
+        if (showResultDialog) {
+            showDialog(S40Dialog("Call divert", "All voice call diverts cancelled."))
+        } else {
+            showToast("All call diverts cancelled")
+        }
+    }
+
+    fun toggleCallBarringOption(settingKey: String, label: String) {
+        val st = settings.value
+        val cur = when (settingKey) {
+            "barring_outgoing" -> st.callBarring || st.callBarringOutgoing
+            "barring_international" -> st.callBarringInternational
+            "barring_incoming" -> st.callBarringIncoming
+            else -> false
+        }
+        val next = !cur
+        setSetting(settingKey, next.toString())
+        if (settingKey == "barring_outgoing") {
+            setSetting("call_barring", next.toString())
+        }
+        showToast(if (next) "$label barred" else "$label allowed")
+    }
+
+    fun cancelAllBarrings() {
+        setSetting("call_barring", "false")
+        setSetting("barring_outgoing", "false")
+        setSetting("barring_international", "false")
+        setSetting("barring_incoming", "false")
+        showToast("All call barrings cancelled")
+    }
+
+    fun refreshSimState() {
+        _simInfo.value = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
     }
 
     fun finishBootFromVideo() {
@@ -725,6 +1238,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             )
             _bootState.value = S40BootState.STANDBY
             lastInteractionMillis = System.currentTimeMillis()
+            refreshSimState()
             checkSimPinOnBoot()
         }
     }
@@ -739,6 +1253,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             )
             _bootState.value = S40BootState.STANDBY
             lastInteractionMillis = System.currentTimeMillis()
+            refreshSimState()
             checkSimPinOnBoot()
         }
     }
@@ -779,6 +1294,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             recipientEditor.setText(screen.initialRecipient, recordUndo = false)
             bodyEditor.setText(screen.initialBody, recordUndo = false)
             syncEditorStates()
+            _composeSubject.value = screen.initialSubject
+            _composeEditDraftId.value = screen.editDraftId
+            _composeAttachment.value = if (
+                screen.initialAttachmentName.isNotBlank() || screen.initialAttachmentPath.isNotBlank()
+            ) {
+                ComposeAttachment(
+                    path = screen.initialAttachmentPath,
+                    name = screen.initialAttachmentName.ifBlank { File(screen.initialAttachmentPath).name },
+                    mimeType = screen.initialAttachmentMime.ifBlank { "application/octet-stream" },
+                    sizeKb = screen.initialAttachmentSizeKb.coerceAtLeast(1)
+                )
+            } else {
+                null
+            }
             _composeFocusRecipient.value = false
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
@@ -788,6 +1317,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             syncEditorStates()
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
+        } else if (screen is S40Screen.InstantMessaging) {
+            bodyEditor.setText("", recordUndo = false)
+            syncEditorStates()
+            _t9Digits.value = ""
+            _t9Candidates.value = emptyList()
+        } else if (screen is S40Screen.ServiceCommands) {
+            if (_ussdCode.value.isBlank()) _ussdCode.value = "*#06#"
         } else if (screen is S40Screen.WebBrowserView) {
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
             _browserUrl.value = normalized
@@ -819,6 +1355,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             lastTapCount = 0
         } else if (screen is S40Screen.FileDetail) {
             resetViewer()
+        } else if (screen is S40Screen.SimServices) {
+            _stkPath.value = emptyList()
         } else if (screen is S40Screen.ProfileEdit) {
             val prof = S40ProfileId.fromId(screen.profileId)
             _profileDraft.value = prof to settings.value.profileConfig(prof)
@@ -863,11 +1401,23 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun navigateBack() {
+        val activeInstall = _installOverlay.value
+        if (activeInstall != null) {
+            if (activeInstall.stage != InstallStage.INSTALLING) {
+                dismissInstallOverlay()
+            }
+            return
+        }
         if (_contextMenu.value.isNotEmpty()) {
             _contextMenu.value = emptyList()
             return
         }
         val cur = currentScreen.value
+        if (cur is S40Screen.SimServices && _stkPath.value.isNotEmpty()) {
+            _stkPath.value = _stkPath.value.dropLast(1)
+            _selectedIndex.value = 0
+            return
+        }
         if (cur is S40Screen.ProfileEdit) {
             _profileDraft.value = null
         }
@@ -1210,6 +1760,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
+        // Nokia S40 Java package installer overlay (Installing -> Done with Open / Close)
+        val activeInstall = _installOverlay.value
+        if (activeInstall != null) {
+            when (activeInstall.stage) {
+                InstallStage.INSTALLING -> Unit
+                InstallStage.DONE -> when (key) {
+                    S40Key.SOFT_LEFT, S40Key.SELECT -> openInstalledAppFromOverlay()
+                    S40Key.SOFT_RIGHT, S40Key.END_POWER -> dismissInstallOverlay()
+                    else -> Unit
+                }
+                InstallStage.ERROR -> when (key) {
+                    S40Key.SOFT_LEFT, S40Key.SELECT, S40Key.SOFT_RIGHT, S40Key.END_POWER -> dismissInstallOverlay()
+                    else -> Unit
+                }
+            }
+            return
+        }
+
         // Permission dialog overlay (Android 16 style: 3 choices)
         if (_pendingPermission.value != null) {
             val decisions = listOf(
@@ -1239,7 +1807,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (activeDialog != null) {
             if (activeDialog.isInput) {
                 val lbl = activeDialog.inputLabel.lowercase(Locale.US)
-                val isNumericDialog = lbl.contains("number") || lbl.contains("phone") || lbl.contains("pin") || lbl.contains("code") || lbl.contains("pass") || lbl.contains("hh:mm")
+                val isNumericDialog = activeDialog.isNumeric ||
+                    lbl.contains("number") || lbl.contains("phone") || lbl.contains("pin") ||
+                    lbl.contains("code") || lbl.contains("hh:mm")
                 when (key) {
                     S40Key.SOFT_LEFT, S40Key.SELECT, S40Key.CALL -> confirmDialog()
                     S40Key.END_POWER -> dismissDialog()
@@ -1336,12 +1906,29 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Active Call overlay
+        // Active Call overlay (Classic Nokia S40: physical red END_POWER ends call, no on-screen red circle)
         _inCall.value?.let { call ->
             when (key) {
-                S40Key.END_POWER, S40Key.SELECT -> endCall()
-                S40Key.SOFT_LEFT -> _inCall.value = call.copy(isMuted = !call.isMuted)
+                S40Key.END_POWER -> endCall()
+                S40Key.SOFT_LEFT -> openInCallOptionsMenu()
+                S40Key.SELECT -> {
+                    if (call.participants.size > 1 && !call.isConference) {
+                        swapCalls()
+                    } else {
+                        _inCall.value = call.copy(isMuted = !call.isMuted)
+                    }
+                }
                 S40Key.SOFT_RIGHT -> _inCall.value = call.copy(isSpeaker = !call.isSpeaker)
+                S40Key.CALL -> {
+                    if (call.participants.size > 1 && !call.isConference) {
+                        swapCalls()
+                    }
+                }
+                S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
+                S40Key.STAR, S40Key.HASH -> {
+                    showToast("DTMF: ${key.label}", 700L)
+                }
                 else -> Unit
             }
             return
@@ -1365,8 +1952,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (screen is S40Screen.J2meRunner) {
             when (key) {
                 S40Key.END_POWER -> goHomeStandby()
-                S40Key.SOFT_RIGHT -> navigateBack()
-                S40Key.SOFT_LEFT -> openJ2meOptions(screen.appId)
+                S40Key.SOFT_RIGHT -> {
+                    if (j2meRuntime.isRealJarVmActive) {
+                        j2meRuntime.handleKey(key)
+                    } else {
+                        navigateBack()
+                    }
+                }
+                S40Key.SOFT_LEFT -> {
+                    if (j2meRuntime.isRealJarVmActive) {
+                        j2meRuntime.handleKey(key)
+                    } else {
+                        openJ2meOptions(screen.appId)
+                    }
+                }
                 else -> j2meRuntime.handleKey(key)
             }
             return
@@ -1402,7 +2001,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                     S40Key.CALL -> {
                         _standbyFocusIdx.value = -1
-                        navigateTo(S40Screen.CallLogList("Dialled"))
+                        navigateTo(S40Screen.CallLogList("ALL"))
                     }
                     S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                     S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
@@ -1426,14 +2025,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 S40Key.DPAD_LEFT -> openShortcut(st.leftShortcut)
                 S40Key.DPAD_RIGHT -> openShortcut(st.rightShortcut)
-                S40Key.CALL -> navigateTo(S40Screen.CallLogList("Dialled"))
+                S40Key.CALL -> navigateTo(S40Screen.CallLogList("ALL"))
                 S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                 S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
                 S40Key.STAR, S40Key.HASH -> {
                     _dialBuffer.value = key.label
                     navigateTo(S40Screen.Dialer)
                 }
-                else -> Unit
             }
             return
         }
@@ -1452,7 +2050,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 S40Key.SOFT_LEFT -> openDialerOptions()
                 S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                 S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
-                S40Key.STAR, S40Key.HASH -> _dialBuffer.value += key.label
+                S40Key.STAR, S40Key.HASH -> {
+                    val next = _dialBuffer.value + key.label
+                    _dialBuffer.value = next
+                    if (key == S40Key.HASH && (next == "*#06#" || next == "*#0000#")) {
+                        if (handleGsmMmiCommand(next)) {
+                            _dialBuffer.value = ""
+                        }
+                    }
+                }
                 else -> Unit
             }
             return
@@ -1506,8 +2112,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     return
                 }
                 if (_composeFocusRecipient.value) {
+                    val isEmailCompose = screen.type.equals("EMAIL", ignoreCase = true)
                     when (key) {
                         S40Key.SOFT_RIGHT -> {
+                            lastTapKey = null
                             if (recipientEditor.snapshot().text.isNotEmpty() || recipientEditor.hasSelection()) {
                                 recipientEditor.backspace()
                                 syncEditorStates()
@@ -1518,18 +2126,44 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         }
                         S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                         S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
-                            recipientEditor.insertText(key.label)
+                            if (isEmailCompose) {
+                                val mode = when (_inputMode.value) {
+                                    TextInputMode.NUMERIC -> TextInputMode.NUMERIC
+                                    TextInputMode.ABC_UPPER -> TextInputMode.ABC_UPPER
+                                    else -> TextInputMode.ABC_LOWER
+                                }
+                                val cur = recipientEditor.snapshot().text
+                                val updated = applyMultiTap(cur, key, mode)
+                                recipientEditor.setText(updated, recordUndo = true)
+                            } else {
+                                recipientEditor.insertText(key.label)
+                            }
                             syncEditorStates()
                             return
                         }
                         S40Key.STAR -> {
-                            recipientEditor.insertText("+")
+                            lastTapKey = null
+                            if (isEmailCompose) {
+                                val cur = recipientEditor.snapshot().text
+                                if (cur.endsWith("@")) {
+                                    recipientEditor.setText(cur.dropLast(1) + ".", recordUndo = true)
+                                } else {
+                                    recipientEditor.insertText("@")
+                                }
+                            } else {
+                                recipientEditor.insertText("+")
+                            }
                             syncEditorStates()
                             return
                         }
                         S40Key.HASH -> {
-                            recipientEditor.insertText("#")
-                            syncEditorStates()
+                            lastTapKey = null
+                            if (isEmailCompose) {
+                                _inputMode.value = _inputMode.value.next()
+                            } else {
+                                recipientEditor.insertText("#")
+                                syncEditorStates()
+                            }
                             return
                         }
                         else -> Unit
@@ -1596,6 +2230,69 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             ) {
                 handleTextKey(key)
                 return
+            }
+        }
+
+        // Service commands (USSD) direct keypad entry
+        if (screen is S40Screen.ServiceCommands) {
+            when (key) {
+                S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
+                S40Key.STAR, S40Key.HASH -> {
+                    if (_ussdCode.value.length < 32) {
+                        _ussdCode.value += key.label
+                    }
+                }
+                S40Key.SOFT_RIGHT -> {
+                    if (_ussdCode.value.isNotEmpty()) _ussdCode.value = _ussdCode.value.dropLast(1)
+                    else navigateBack()
+                }
+                S40Key.CALL, S40Key.SELECT -> runUssdCommand()
+                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
+                else -> Unit
+            }
+            return
+        }
+
+        // Instant Messaging keypad entry (T9/Abc + Options/Send)
+        if (screen is S40Screen.InstantMessaging) {
+            when (key) {
+                S40Key.SOFT_RIGHT -> {
+                    if (_t9Digits.value.isNotEmpty()) {
+                        _t9Digits.value = _t9Digits.value.dropLast(1)
+                        _t9Candidates.value = InputEngine.getT9Candidates(_t9Digits.value)
+                    } else if (bodyEditor.snapshot().text.isNotEmpty() || bodyEditor.hasSelection()) {
+                        bodyEditor.backspace()
+                        syncEditorStates()
+                    } else {
+                        navigateBack()
+                    }
+                    return
+                }
+                S40Key.HASH -> {
+                    commitT9Word()
+                    _inputMode.value = _inputMode.value.next()
+                    return
+                }
+                S40Key.STAR -> {
+                    if (_t9Digits.value.isNotEmpty() && _t9Candidates.value.isNotEmpty()) {
+                        _t9CandidateIdx.value = (_t9CandidateIdx.value + 1) % _t9Candidates.value.size
+                    } else {
+                        openSymbolPicker()
+                    }
+                    return
+                }
+                S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
+                    handleTextKey(key)
+                    return
+                }
+                S40Key.CALL -> {
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    activeScreenPrimaryAction?.invoke(false)
+                    return
+                }
+                else -> Unit
             }
         }
 
@@ -1774,7 +2471,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
             }
             S40Key.SOFT_RIGHT -> navigateBack()
-            S40Key.CALL -> navigateTo(S40Screen.CallLogList("Dialled"))
+            S40Key.CALL -> {
+                if (screen is S40Screen.CallLogList || screen is S40Screen.ContactsList || screen is S40Screen.ContactDetail || screen is S40Screen.VoiceMailbox) {
+                    activeScreenPrimaryAction?.invoke(false)
+                } else {
+                    navigateTo(S40Screen.CallLogList("ALL"))
+                }
+            }
             S40Key.SOFT_LEFT, S40Key.SELECT -> activeScreenPrimaryAction?.invoke(key == S40Key.SOFT_LEFT)
             else -> Unit
         }
@@ -1787,6 +2490,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun onKeyRelease(key: S40Key) {
         if (key == S40Key.DPAD_UP) {
             torchHoldLocked = false
+        }
+        if (currentScreen.value is S40Screen.J2meRunner) {
+            j2meRuntime.handleKeyRelease(key)
         }
         if (lastBrowserLongPressKey == key) {
             lastBrowserLongPressKey = null
@@ -1855,7 +2561,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         else showToast("No speed dial on key $num")
                     }
                 }
-                S40Key.CALL -> navigateTo(S40Screen.CallLogList("Dialled"))
+                S40Key.CALL -> navigateTo(S40Screen.CallLogList("ALL"))
                 S40Key.DPAD_UP -> {
                     if (!isRepeat && !torchHoldLocked) {
                         torchHoldLocked = true
@@ -1868,6 +2574,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else if (
             screen is S40Screen.MessageCompose ||
             screen is S40Screen.NoteEdit ||
+            screen is S40Screen.InstantMessaging ||
             screen is S40Screen.ContactsList ||
             screen is S40Screen.ContactEdit
         ) {
@@ -1907,6 +2614,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         _t9Digits.value = ""
                         _t9Candidates.value = emptyList()
                     }
+                }
+                else -> Unit
+            }
+        } else if (screen is S40Screen.J2meRunner) {
+            when (key) {
+                S40Key.SOFT_LEFT -> if (!isRepeat && j2meRuntime.isRealJarVmActive) {
+                    openJ2meOptions(screen.appId)
+                }
+                S40Key.DPAD_UP, S40Key.DPAD_DOWN, S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT,
+                S40Key.NUM_2, S40Key.NUM_4, S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_8 -> {
+                    j2meRuntime.handleKeyRepeat(key)
                 }
                 else -> Unit
             }
@@ -2022,7 +2740,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             "notes" -> navigateTo(S40Screen.NotesList)
             "bluetooth" -> navigateTo(S40Screen.BluetoothManager)
             "profiles" -> navigateTo(S40Screen.ProfilesList)
-            "dual_sim" -> navigateTo(S40Screen.DualSimSettings)
+            "dual_sim", "dialer" -> navigateTo(S40Screen.Dialer)
             "flashlight" -> toggleFlashlight()
             else -> navigateTo(S40Screen.GoToShortcuts)
         }
@@ -2031,7 +2749,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private fun unlockKeypadWithSecurityCheck() {
         val st = settings.value
         if (st.securityKeyguard) {
-            showDialog(S40Dialog("Security keyguard", "Enter security code:", isInput = true, inputLabel = "Code", inputInitial = "", onConfirmText = { entered ->
+            showDialog(S40Dialog("Security keyguard", "Enter security code:", isInput = true, isPassword = true, isNumeric = true, inputLabel = "Code", inputInitial = "", onConfirmText = { entered ->
                 if (entered == settings.value.securityCode) {
                     _keyguardLocked.value = false
                     showToast("Keypad unlocked")
@@ -2046,23 +2764,192 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    // Calls (enforces Flight Mode, Call Barring, Fixed Dialling, Dual SIM & Caller ID)
+    fun handleGsmMmiCommand(raw: String): Boolean {
+        val cmd = SimToolkitEngine.parseGsmMmiCommand(raw) ?: return false
+        val st = settings.value
+        val sim = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        _simInfo.value = sim
+        when (cmd) {
+            is GsmMmiCommand.ShowImei -> {
+                showDialog(
+                    S40Dialog(
+                        title = "Phone info",
+                        message = buildString {
+                            appendLine("Model: ${st.modelProfile.displayName} (${st.modelProfile.rmCode})")
+                            appendLine("Software: ${st.modelProfile.firmware}")
+                            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                            append("SIM: ${sim.operatorLabel.ifBlank { st.sim1Name }}")
+                        }
+                    )
+                )
+            }
+            is GsmMmiCommand.UnblockPinWithPuk -> {
+                when {
+                    cmd.puk != st.simPukCode -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        val nextPuk = (st.simPukRetriesLeft - 1).coerceAtLeast(0)
+                        setSetting("sim_puk_retries", nextPuk.toString())
+                        showDialog(S40Dialog("PUK error", "Wrong PUK code. $nextPuk attempts remaining.", isError = true))
+                    }
+                    cmd.newPin != cmd.confirmPin || cmd.newPin.length !in 4..8 || !cmd.newPin.all { it.isDigit() } -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        showDialog(S40Dialog("PIN error", "New PIN codes must match and be 4-8 digits.", isError = true))
+                    }
+                    else -> {
+                        applyPukUnlockWithNewPin(cmd.newPin)
+                        showDialog(S40Dialog("SIM unblocked", "PIN code changed and SIM card unlocked."))
+                    }
+                }
+            }
+            is GsmMmiCommand.ChangePin -> {
+                when {
+                    localPukBlockedOverride ?: st.simPukBlocked -> {
+                        showDialog(S40Dialog("SIM PUK locked", "Use **05*PUK*NEWPIN*NEWPIN# to unblock SIM.", isError = true))
+                    }
+                    cmd.oldPin != st.simPinCode -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        val next = (st.simPinRetriesLeft - 1).coerceAtLeast(0)
+                        setSetting("sim_pin_retries", next.toString())
+                        if (next <= 0) {
+                            localPukBlockedOverride = true
+                            pinVerifiedForSession = false
+                            setSetting("sim_puk_blocked", "true")
+                            showDialog(S40Dialog("PIN blocked", "SIM PUK locked! Enter PUK code to unblock.", isError = true))
+                        } else {
+                            showDialog(S40Dialog("Wrong PIN", "Incorrect current PIN. $next attempts left.", isError = true))
+                        }
+                    }
+                    cmd.newPin != cmd.confirmPin || cmd.newPin.length !in 4..8 || !cmd.newPin.all { it.isDigit() } -> {
+                        showDialog(S40Dialog("PIN error", "New PIN codes must match and be 4-8 digits.", isError = true))
+                    }
+                    else -> {
+                        setSetting("sim_pin_code", cmd.newPin)
+                        setSetting("sim_pin_retries", "3")
+                        showDialog(S40Dialog("PIN code", "PIN code changed successfully."))
+                    }
+                }
+            }
+            is GsmMmiCommand.ActivateDivertAll -> {
+                setSetting("divert_number", cmd.targetNumber)
+                setSetting("divert_all_calls", "true")
+                setSetting("call_divert", "true")
+                showDialog(S40Dialog("Call divert", "All voice calls diverted to:\n${cmd.targetNumber}"))
+            }
+            is GsmMmiCommand.QueryDivertAll -> {
+                val activeList = buildList {
+                    if (st.divertAllCalls) add("All voice calls")
+                    if (st.divertIfBusy) add("If busy")
+                    if (st.divertIfNotAnswered) add("If not answered")
+                    if (st.divertIfOutOfReach) add("If out of reach")
+                }
+                val msg = if (activeList.isEmpty()) {
+                    "All voice call diverts are inactive."
+                } else {
+                    "Active: ${activeList.joinToString(", ")}\nTo: ${st.divertNumber.ifBlank { "Not set" }}"
+                }
+                showDialog(S40Dialog("Call divert status", msg))
+            }
+            is GsmMmiCommand.CancelDivertAll -> {
+                setSetting("divert_all_calls", "false")
+                setSetting("call_divert", (st.divertIfBusy || st.divertIfNotAnswered || st.divertIfOutOfReach).toString())
+                showDialog(S40Dialog("Call divert", "All voice calls divert cancelled."))
+            }
+            is GsmMmiCommand.CancelAllDiverts -> {
+                cancelAllDiverts(showResultDialog = true)
+            }
+            is GsmMmiCommand.QueryCallBarring -> {
+                val active = buildList {
+                    if (st.callBarring || st.callBarringOutgoing) add("Outgoing calls")
+                    if (st.callBarringInternational) add("International calls")
+                    if (st.callBarringIncoming) add("Incoming calls")
+                }
+                showDialog(
+                    S40Dialog(
+                        "Call barring",
+                        if (active.isEmpty()) "No active call barrings." else "Barred: ${active.joinToString(", ")}"
+                    )
+                )
+            }
+            is GsmMmiCommand.UssdServiceCode -> {
+                if (cmd.code == "*#0000#") {
+                    showDialog(
+                        S40Dialog(
+                            title = "Software version",
+                            message = "${st.modelProfile.displayName}\n${st.modelProfile.firmware}\n${st.modelProfile.rmCode}\n${st.modelProfile.edition}"
+                        )
+                    )
+                    return true
+                }
+                if (st.flightMode || !sim.hasReadySim) {
+                    showDialog(
+                        S40Dialog(
+                            title = "Network error",
+                            message = if (st.flightMode) "Turn off Flight mode for USSD requests." else "No ready SIM card for ${cmd.code}.",
+                            isError = true
+                        )
+                    )
+                    return true
+                }
+                val op = sim.operatorLabel.ifBlank { st.operatorName.ifBlank { "Carrier" } }
+                val body = when (cmd.code) {
+                    "*121#", "*123#", "*198#" -> "$op USSD (${cmd.code})\nSIM: ${st.sim1Name} active\nAPN: ${st.configApn}\nData used: ${st.packetDataKb} KB"
+                    else -> "$op response for ${cmd.code}:\nRequest completed."
+                }
+                showDialog(S40Dialog("Service result", body))
+            }
+        }
+        return true
+    }
+
+    // Calls: authentic Nokia S40 in-OS calling, Call Divert/Barring, & multi-party Conference Calls
     fun placeCall(number: String, knownName: String? = null, explicitSim: String? = null) {
         val st = settings.value
+        val cleanNum = number.trim().replace(" ", "")
+        if (cleanNum.isEmpty()) {
+            showToast("Enter a phone number")
+            return
+        }
+        if ((cleanNum.startsWith("*") || cleanNum.startsWith("#")) && handleGsmMmiCommand(cleanNum)) {
+            _dialBuffer.value = ""
+            return
+        }
         if (st.flightMode) {
             showDialog(S40Dialog("Flight mode", "Turn off Flight mode to place calls?", isConfirm = true, onConfirm = {
                 setSetting("flight_mode", "false")
             }))
             return
         }
-        if (st.callBarring) {
+        val isEmergency = cleanNum in setOf("112", "911", "100", "101", "102", "108", "999")
+        val sim = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        _simInfo.value = sim
+        val pukBlocked = (localPukBlockedOverride ?: st.simPukBlocked) || sim.status == DeviceSimStatus.PUK_LOCKED
+        if (pukBlocked && !isEmergency) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            promptPukUnlock()
+            return
+        }
+        if (!sim.hasReadySim && !isEmergency) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            val (title, msg) = if (sim.status == DeviceSimStatus.PIN_LOCKED) {
+                "SIM locked" to "SIM card is locked. Only emergency calls (112) allowed."
+            } else {
+                "No SIM card" to "Insert a SIM card to place calls. Emergency calls (112) are allowed."
+            }
+            showDialog(S40Dialog(title = title, message = msg, isError = true))
+            return
+        }
+        val isInternational = cleanNum.startsWith("+") || cleanNum.startsWith("00")
+        if (!isEmergency && (st.callBarring || st.callBarringOutgoing)) {
             soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
             showToast("Outgoing calls barred")
             return
         }
-        val cleanNum = number.replace(" ", "")
+        if (!isEmergency && st.callBarringInternational && isInternational) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("International calls barred")
+            return
+        }
         if (st.fixedDialling) {
-            val isEmergency = cleanNum in listOf("112", "911", "100", "121")
             val inContacts = contacts.value.any { it.phone.replace(" ", "") == cleanNum }
             if (!isEmergency && !inContacts) {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
@@ -2070,107 +2957,801 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 return
             }
         }
-        val chosenSim = when {
-            explicitSim != null -> explicitSim
-            st.dualSimMode == "SIM 1 only" -> st.sim1Name
-            st.dualSimMode == "SIM 2 only" -> st.sim2Name
-            st.defaultCallSim == "SIM 1" -> st.sim1Name
-            st.defaultCallSim == "SIM 2" -> st.sim2Name
-            else -> {
-                setContextMenu(
-                    listOf(
-                        ContextOption("sim1", "Call via ${st.sim1Name}") { placeCall(number, knownName, st.sim1Name) },
-                        ContextOption("sim2", "Call via ${st.sim2Name}") { placeCall(number, knownName, st.sim2Name) }
-                    )
-                )
-                return
-            }
+        if (_inCall.value != null) {
+            _dialBuffer.value = ""
+            addCallParticipant(cleanNum, knownName)
+            return
         }
-        val name = knownName ?: contacts.value.find {
+        val name = knownName?.takeIf { it.isNotBlank() } ?: contacts.value.find {
             it.phone.replace(" ", "") == cleanNum
-        }?.name ?: number
-        val notes = listOfNotNull(
-            if (st.voiceClarity) "HD Voice" else null,
-            if (st.callDivert) "Divert" else null,
-            if (st.autoRedial) "Auto redial" else null
-        ).joinToString(" • ")
+        }?.name ?: cleanNum
+        val slotLabel = explicitSim ?: if (!sim.hasReadySim && isEmergency) {
+            "Emergency"
+        } else {
+            sim.operatorLabel.ifBlank { st.sim1Name }
+        }
+        val firstParticipant = CallParticipant(
+            id = 1,
+            number = cleanNum,
+            contactName = name,
+            isHeld = false,
+            isInConference = false,
+            isConnected = false,
+            durationSeconds = 0
+        )
+        nextCallParticipantId = 2
         _dialBuffer.value = ""
+        callSessionJob?.cancel()
         _inCall.value = InCallState(
-            number = number,
+            number = cleanNum,
             contactName = name,
             isConnected = false,
-            simSlot = chosenSim,
+            simSlot = slotLabel,
             callerIdHidden = st.callerId == "No",
-            statusNote = notes
+            statusNote = if (!sim.hasReadySim && isEmergency) "Emergency call" else "Calling...",
+            participants = listOf(firstParticipant),
+            isConference = false,
+            conferenceHeld = false
         )
-        viewModelScope.launch {
+        callSessionJob = viewModelScope.launch {
             delay(1400L)
-            val cur = _inCall.value
-            if (cur != null && cur.number == number) {
-                _inCall.value = cur.copy(isConnected = true)
+            val active = _inCall.value
+            if (active != null && active.participants.any { it.id == 1 && !it.isConnected }) {
+                val updatedList = active.participants.map { p ->
+                    if (p.id == 1) p.copy(isConnected = true) else p
+                }
+                _inCall.value = active.copy(
+                    isConnected = true,
+                    statusNote = if (settings.value.hasAnyCallDivert) "Divert active" else "",
+                    participants = updatedList
+                )
             }
         }
     }
 
-    fun endCall() {
-        val call = _inCall.value ?: return
-        _inCall.value = null
+    fun addCallParticipant(number: String, knownName: String? = null) {
+        val st = settings.value
+        val cur = _inCall.value ?: run {
+            placeCall(number, knownName)
+            return
+        }
+        val cleanNum = number.trim().replace(" ", "")
+        if (cleanNum.isEmpty()) {
+            showToast("Enter a phone number")
+            return
+        }
+        if (cur.participants.size >= 5) {
+            showToast("Max 5 conference participants")
+            return
+        }
+        if (st.callBarring || st.callBarringOutgoing) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Outgoing calls barred")
+            return
+        }
+        val sim = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        _simInfo.value = sim
+        val isEmergency = cleanNum in setOf("112", "911", "100", "101", "102", "108", "999")
+        if ((!sim.hasReadySim || st.flightMode || (localPukBlockedOverride ?: st.simPukBlocked)) && !isEmergency) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("SIM unavailable for second call")
+            return
+        }
+        val name = knownName?.takeIf { it.isNotBlank() } ?: contacts.value.find {
+            it.phone.replace(" ", "") == cleanNum
+        }?.name ?: cleanNum
+        val newId = nextCallParticipantId++
+        val heldExisting = cur.participants.map { p ->
+            if (cur.isConference && p.isInConference) p else p.copy(isHeld = true)
+        }
+        val newLeg = CallParticipant(
+            id = newId,
+            number = cleanNum,
+            contactName = name,
+            isHeld = false,
+            isInConference = false,
+            isConnected = false,
+            durationSeconds = 0
+        )
+        _inCall.value = cur.copy(
+            number = cleanNum,
+            contactName = name,
+            isConnected = false,
+            isHeld = false,
+            conferenceHeld = if (cur.isConference) true else cur.conferenceHeld,
+            statusNote = "Calling $name...",
+            participants = heldExisting + newLeg
+        )
+        callSessionJob?.cancel()
+        callSessionJob = viewModelScope.launch {
+            delay(1400L)
+            val live = _inCall.value ?: return@launch
+            if (live.participants.any { it.id == newId && !it.isConnected }) {
+                val connectedList = live.participants.map { p ->
+                    if (p.id == newId) p.copy(isConnected = true) else p
+                }
+                _inCall.value = live.copy(
+                    isConnected = true,
+                    statusNote = if (settings.value.hasAnyCallDivert) "Divert active" else "",
+                    participants = connectedList
+                )
+            }
+        }
+    }
+
+    fun swapCalls() {
+        val cur = _inCall.value ?: return
+        if (cur.participants.size < 2) {
+            showToast("Only one active call")
+            return
+        }
+        if (cur.isConference) {
+            val privateLegs = cur.participants.filter { !it.isInConference }
+            if (privateLegs.isEmpty()) {
+                val nextConfHeld = !cur.conferenceHeld
+                _inCall.value = cur.copy(conferenceHeld = nextConfHeld, isHeld = nextConfHeld)
+                return
+            }
+            val nextConfHeld = !cur.conferenceHeld
+            val updated = cur.participants.map { p ->
+                if (!p.isInConference) p.copy(isHeld = !nextConfHeld) else p
+            }
+            val activeLeg = if (nextConfHeld) updated.firstOrNull { !it.isInConference && !it.isHeld } else updated.firstOrNull { it.isInConference }
+            _inCall.value = cur.copy(
+                conferenceHeld = nextConfHeld,
+                isHeld = false,
+                number = activeLeg?.number ?: cur.number,
+                contactName = if (nextConfHeld) (activeLeg?.contactName ?: cur.contactName) else "Conference (${updated.count { it.isInConference }})",
+                participants = updated
+            )
+            showToast(if (nextConfHeld) "Swapped to ${activeLeg?.contactName}" else "Swapped to Conference")
+            return
+        }
+        val flipped = cur.participants.map { it.copy(isHeld = !it.isHeld) }
+        val activeLeg = flipped.firstOrNull { !it.isHeld } ?: flipped.first()
+        _inCall.value = cur.copy(
+            number = activeLeg.number,
+            contactName = activeLeg.contactName,
+            isConnected = activeLeg.isConnected,
+            isHeld = activeLeg.isHeld,
+            durationSeconds = activeLeg.durationSeconds,
+            participants = flipped
+        )
+        showToast("Swapped to ${activeLeg.contactName}")
+    }
+
+    fun mergeConferenceCall() {
+        val cur = _inCall.value ?: return
+        if (cur.participants.size < 2) {
+            showToast("Add another call first")
+            return
+        }
+        val updated = cur.participants.map { p ->
+            if (p.isConnected) p.copy(isHeld = false, isInConference = true) else p
+        }
+        val confCount = updated.count { it.isInConference }
+        if (confCount < 2) {
+            showToast("Wait for second call to connect")
+            return
+        }
+        _inCall.value = cur.copy(
+            contactName = "Conference ($confCount)",
+            isConference = true,
+            conferenceHeld = false,
+            isHeld = false,
+            isConnected = true,
+            statusNote = "Conference active",
+            participants = updated
+        )
+        showToast("Conference call ($confCount) active")
+    }
+
+    fun splitConferenceParticipant(participantId: Int) {
+        val cur = _inCall.value ?: return
+        val target = cur.participants.find { it.id == participantId } ?: return
+        val updated = cur.participants.map { p ->
+            if (p.id == participantId) p.copy(isInConference = false, isHeld = false)
+            else p.copy(isInConference = true, isHeld = true)
+        }
+        _inCall.value = cur.copy(
+            number = target.number,
+            contactName = target.contactName,
+            isConference = true,
+            conferenceHeld = true,
+            isHeld = false,
+            isConnected = target.isConnected,
+            statusNote = "Private call",
+            participants = updated
+        )
+        showToast("Private call: ${target.contactName}")
+    }
+
+    fun toggleHoldCall() {
+        val cur = _inCall.value ?: return
+        if (cur.isConference) {
+            val next = !cur.conferenceHeld
+            _inCall.value = cur.copy(conferenceHeld = next, isHeld = next)
+            showToast(if (next) "Conference on hold" else "Conference resumed")
+            return
+        }
+        if (cur.participants.size <= 1) {
+            val next = !cur.isHeld
+            _inCall.value = cur.copy(
+                isHeld = next,
+                participants = cur.participants.map { it.copy(isHeld = next) }
+            )
+            showToast(if (next) "Call on hold" else "Call resumed")
+            return
+        }
+        swapCalls()
+    }
+
+    fun endActiveCallLeg() {
+        val cur = _inCall.value ?: return
+        if (cur.participants.size <= 1) {
+            endCall()
+            return
+        }
+        val toEnd = cur.activeParticipant ?: cur.participants.first()
+        val remaining = cur.participants.filterNot { it.id == toEnd.id }
         viewModelScope.launch {
             repository.addCallLog(
                 CallLogEntity(
-                    name = call.contactName,
-                    number = call.number,
+                    name = toEnd.contactName,
+                    number = toEnd.number,
                     type = "DIALLED",
-                    durationSeconds = call.durationSeconds
+                    durationSeconds = toEnd.durationSeconds
                 )
             )
-            repository.setSetting("last_call_sec", call.durationSeconds.toString())
-            repository.setSetting("total_dialled_sec", (settings.value.totalDialledSec + call.durationSeconds).toString())
         }
-        if (settings.value.summaryAfterCall) {
-            showToast("Call ended • ${formatDuration(call.durationSeconds)}")
+        if (remaining.isEmpty()) {
+            endCall()
+            return
         }
+        val resumed = if (remaining.size == 1) {
+            val solo = remaining.first().copy(isHeld = false, isInConference = false)
+            cur.copy(
+                number = solo.number,
+                contactName = solo.contactName,
+                isConnected = solo.isConnected,
+                isHeld = false,
+                isConference = false,
+                conferenceHeld = false,
+                durationSeconds = solo.durationSeconds,
+                statusNote = "",
+                participants = listOf(solo)
+            )
+        } else {
+            val norm = remaining.mapIndexed { idx, p ->
+                if (idx == 0 && !cur.isConference) p.copy(isHeld = false) else p
+            }
+            val head = norm.firstOrNull { !it.isHeld } ?: norm.first()
+            val stillConf = norm.count { it.isInConference } >= 2
+            cur.copy(
+                number = head.number,
+                contactName = if (stillConf) "Conference (${norm.count { it.isInConference }})" else head.contactName,
+                isConnected = head.isConnected,
+                isHeld = false,
+                isConference = stillConf,
+                conferenceHeld = if (stillConf) false else cur.conferenceHeld,
+                participants = norm
+            )
+        }
+        _inCall.value = resumed
+        showToast("Ended call with ${toEnd.contactName}")
     }
 
-    private fun openDialerOptions() {
-        val num = _dialBuffer.value
-        setContextMenu(
-            listOf(
-                ContextOption("call", "Call $num") { placeCall(num) },
-                ContextOption("sms", "Send message") {
-                    _dialBuffer.value = ""
-                    navigateTo(S40Screen.MessageCompose("SMS", initialRecipient = num))
-                },
-                ContextOption("save", "Save to contacts") {
-                    viewModelScope.launch {
-                        repository.saveContact(ContactEntity(name = "New Contact", phone = num))
-                        showToast("Saved $num")
-                    }
+    fun promptAddCallParticipant() {
+        showDialog(
+            S40Dialog(
+                title = "New call",
+                message = "Enter number to add to call:",
+                isInput = true,
+                isNumeric = true,
+                inputLabel = "Number",
+                inputInitial = "",
+                onConfirmText = { entered ->
+                    val clean = entered.trim()
+                    if (clean.isNotEmpty()) addCallParticipant(clean)
                 }
             )
         )
     }
 
-    // Messaging actions (authentic Nokia S40 two-step flow + Dual SIM & Flight Mode check)
+    fun openInCallOptionsMenu() {
+        val cur = _inCall.value ?: return
+        val hasMulti = cur.participants.size >= 2
+        val confMembers = cur.participants.filter { it.isInConference && cur.isConference }
+        val nonConfLegs = cur.participants.filter { !it.isInConference }
+        setContextMenu(
+            buildList {
+                add(
+                    ContextOption("hold", if (cur.isHeld || (cur.isConference && cur.conferenceHeld)) "Unhold" else "Hold") {
+                        toggleHoldCall()
+                    }
+                )
+                add(ContextOption("mute", if (cur.isMuted) "Unmute" else "Mute") {
+                    _inCall.value?.let { _inCall.value = it.copy(isMuted = !it.isMuted) }
+                })
+                add(ContextOption("spkr", if (cur.isSpeaker) "Handset" else "Loudspeaker") {
+                    _inCall.value?.let { _inCall.value = it.copy(isSpeaker = !it.isSpeaker) }
+                })
+                if (cur.participants.size < 5) {
+                    add(ContextOption("add_call", "New call") { promptAddCallParticipant() })
+                    val savedContacts = contacts.value.take(4)
+                    if (savedContacts.isNotEmpty()) {
+                        add(ContextOption("add_contact", "Add from Contacts") {
+                            setContextMenu(
+                                savedContacts.map { c ->
+                                    ContextOption("call_c_${c.id}", "${c.name} (${c.phone})") {
+                                        addCallParticipant(c.phone, c.name)
+                                    }
+                                }
+                            )
+                        })
+                    }
+                }
+                if (hasMulti && (!cur.isConference || nonConfLegs.isNotEmpty())) {
+                    add(ContextOption("swap", "Swap") { swapCalls() })
+                    add(ContextOption("merge", "Conference") { mergeConferenceCall() })
+                }
+                if (cur.isConference && confMembers.size >= 2) {
+                    confMembers.forEach { member ->
+                        add(ContextOption("split_${member.id}", "Private: ${member.contactName}") {
+                            splitConferenceParticipant(member.id)
+                        })
+                    }
+                }
+                add(ContextOption("dtmf", "Send DTMF") {
+                    showDialog(
+                        S40Dialog(
+                            title = "Send DTMF",
+                            message = "Enter tones (0-9, *, #):",
+                            isInput = true,
+                            isNumeric = true,
+                            inputLabel = "DTMF",
+                            inputInitial = "",
+                            onConfirmText = { tones ->
+                                if (tones.isNotBlank()) showToast("Sent DTMF: $tones")
+                            }
+                        )
+                    )
+                })
+                if (hasMulti) {
+                    add(ContextOption("end_active", "End active call") { endActiveCallLeg() })
+                }
+                add(ContextOption("end_all", if (hasMulti) "End all calls" else "End call") { endCall() })
+            }
+        )
+    }
+
+    fun endCall() {
+        callSessionJob?.cancel()
+        callSessionJob = null
+        val call = _inCall.value ?: return
+        _inCall.value = null
+        val legs = if (call.participants.isNotEmpty()) {
+            call.participants
+        } else {
+            listOf(
+                CallParticipant(
+                    id = 1,
+                    number = call.number,
+                    contactName = call.contactName,
+                    isConnected = call.isConnected,
+                    durationSeconds = call.durationSeconds
+                )
+            )
+        }
+        val loggedDuration = maxOf(call.durationSeconds, legs.maxOfOrNull { it.durationSeconds } ?: 0)
+        viewModelScope.launch {
+            legs.forEach { leg ->
+                repository.addCallLog(
+                    CallLogEntity(
+                        name = leg.contactName,
+                        number = leg.number,
+                        type = "DIALLED",
+                        durationSeconds = leg.durationSeconds
+                    )
+                )
+            }
+            repository.setSetting("last_call_sec", loggedDuration.toString())
+            repository.setSetting("total_dialled_sec", (settings.value.totalDialledSec + loggedDuration).toString())
+        }
+        if (settings.value.summaryAfterCall) {
+            showToast("Call ended • ${formatDuration(loggedDuration)}")
+        }
+    }
+
+    // SIM Toolkit (STK) Services App helpers
+    fun currentStkMenu(): Pair<String, List<SimToolkitItem>> {
+        val root = SimToolkitEngine.buildStkRootMenu(settings.value, _simInfo.value)
+        return SimToolkitEngine.resolveStkPath(root, _stkPath.value)
+    }
+
+    fun activateStkItem(index: Int) {
+        if (!shouldShowSimServices()) {
+            showToast("SIM services unavailable")
+            return
+        }
+        val (_, items) = currentStkMenu()
+        val item = items.getOrNull(index.coerceIn(0, (items.size - 1).coerceAtLeast(0))) ?: return
+        when (item.action) {
+            SimToolkitAction.OPEN_SUBMENU -> {
+                _stkPath.value = _stkPath.value + item.id
+                _selectedIndex.value = 0
+            }
+            SimToolkitAction.SHOW_INFO -> {
+                showDialog(S40Dialog(item.title, item.payload))
+            }
+            SimToolkitAction.DIAL_NUMBER -> {
+                placeCall(item.payload, item.title)
+            }
+            SimToolkitAction.OPEN_CALL_DIVERT -> {
+                navigateTo(S40Screen.CallDivertSettings)
+            }
+            SimToolkitAction.OPEN_ACCESS_CODES -> {
+                navigateTo(S40Screen.AccessCodesSettings)
+            }
+            SimToolkitAction.TOGGLE_CELL_INFO -> {
+                val st = settings.value
+                val sim = _simInfo.value
+                showDialog(
+                    S40Dialog(
+                        title = "Cell info",
+                        message = "Operator: ${sim.operatorLabel.ifBlank { st.operatorName }}\nMode: ${st.dualSimMode}\nSignal: ${st.signalBars}/4 bars\nAPN: ${st.configApn}"
+                    )
+                )
+            }
+        }
+    }
+
+    fun openStkOptionsMenu() {
+        val (_, items) = currentStkMenu()
+        val idx = _selectedIndex.value.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        setContextMenu(
+            buildList {
+                if (items.isNotEmpty()) {
+                    add(ContextOption("stk_open", "Select") { activateStkItem(idx) })
+                }
+                if (_stkPath.value.isNotEmpty()) {
+                    add(ContextOption("stk_up", "Back") { navigateBack() })
+                }
+                add(ContextOption("stk_refresh", "Refresh SIM") {
+                    refreshSimState()
+                    showToast("SIM toolkit refreshed")
+                })
+                add(ContextOption("stk_exit", "Exit") { goHomeStandby() })
+            }
+        )
+    }
+
+    private fun openDialerOptions() {
+        val num = _dialBuffer.value
+        setContextMenu(
+            buildList {
+                if (num.isNotBlank()) {
+                    add(ContextOption("call", "Call $num") { placeCall(num) })
+                    add(ContextOption("sms", "Send message") {
+                        _dialBuffer.value = ""
+                        navigateTo(S40Screen.MessageCompose("SMS", initialRecipient = num))
+                    })
+                    add(ContextOption("save", "Save to contacts") {
+                        showDialog(
+                            S40Dialog(
+                                title = "Save contact",
+                                message = "Enter name for $num:",
+                                isInput = true,
+                                inputLabel = "Name",
+                                inputInitial = "",
+                                onConfirmText = { nameVal ->
+                                    val cleanName = nameVal.trim().ifBlank { num }
+                                    saveQuickContact(cleanName, num)
+                                }
+                            )
+                        )
+                    })
+                }
+                add(ContextOption("recent", "Recent calls") { navigateTo(S40Screen.CallLogList("ALL")) })
+                add(ContextOption("contacts", "Contacts") { navigateTo(S40Screen.ContactsList) })
+            }
+        )
+    }
+
+    // Messaging actions (authentic Nokia S40 SMS/MMS two-step flow + SIM/PUK/Flight/PacketData checks)
+    fun effectiveComposeType(declaredType: String): String {
+        val base = declaredType.uppercase(Locale.US)
+        if (base == "SMS" && (_composeAttachment.value != null || _composeSubject.value.isNotBlank())) {
+            return "MMS"
+        }
+        return base
+    }
+
+    fun setComposeSubject(subject: String) {
+        val trimmed = subject.take(64)
+        val wasSms = currentScreen.value.let { it is S40Screen.MessageCompose && it.type.equals("SMS", true) } &&
+            _composeSubject.value.isBlank() && _composeAttachment.value == null
+        _composeSubject.value = trimmed
+        if (wasSms && trimmed.isNotBlank()) {
+            showToast("Converted to Multimedia msg.", 1100L)
+        }
+    }
+
+    fun attachMediaToCompose(path: String, name: String, mimeType: String, sizeKb: Int): Boolean {
+        val st = settings.value
+        val curBody = com.example.engine.SmsMmsUtils.applyCharacterSupport(_textBuffer.value, st.smsCharacterSupport)
+        val totalKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(_composeSubject.value, curBody, sizeKb)
+        if (totalKb > com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showDialog(
+                S40Dialog(
+                    title = "Message too large",
+                    message = "Attachment ($sizeKb KB) exceeds Nokia S40 MMS limit of ${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB.",
+                    isError = true
+                )
+            )
+            return false
+        }
+        val wasPlainSms = currentScreen.value.let { it is S40Screen.MessageCompose && it.type.equals("SMS", true) } &&
+            _composeAttachment.value == null && _composeSubject.value.isBlank()
+        _composeAttachment.value = ComposeAttachment(
+            path = path,
+            name = name.ifBlank { "attachment" },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            sizeKb = sizeKb.coerceAtLeast(1)
+        )
+        showToast(
+            if (wasPlainSms) "Attached $name • Converted to MMS" else "Attached $name (${FileStorageEngine.formatSize(sizeKb)})",
+            1200L
+        )
+        return true
+    }
+
+    fun attachFileItemToCompose(file: FileItemEntity): Boolean {
+        val resolvedMime = when {
+            file.mimeType.isNotBlank() -> file.mimeType
+            file.folder == "Images" || file.folder == "Graphics" -> "image/jpeg"
+            file.folder == "Music" -> "audio/mpeg"
+            file.folder == "Recordings" -> "audio/amr"
+            file.folder == "Videos" -> "video/3gpp"
+            else -> "application/octet-stream"
+        }
+        return attachMediaToCompose(
+            path = file.resourceKey,
+            name = file.name,
+            mimeType = resolvedMime,
+            sizeKb = file.sizeKb.coerceAtLeast(1)
+        )
+    }
+
+    fun attachContactCardToCompose(contact: ContactEntity) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val vcardBody = com.example.engine.SmsMmsUtils.buildVCardPayload(contact)
+        val safeName = contact.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Contact" }
+        val file = withContext(Dispatchers.IO) {
+            FileStorageEngine.writeTextFile(ctx, "Others", "$safeName.vcf", vcardBody)
+        }
+        val kb = ((file.length() + 1023L) / 1024L).toInt().coerceAtLeast(1)
+        attachMediaToCompose(
+            path = file.absolutePath,
+            name = file.name,
+            mimeType = "text/x-vcard",
+            sizeKb = kb
+        )
+    }
+
+    fun createVoiceClipForCompose() = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
+        val fileName = "AudioMsg_$stamp.amr"
+        val note = "Nokia S40 voice audio clip ($stamp)"
+        val diskFile = withContext(Dispatchers.IO) {
+            FileStorageEngine.writeTextFile(ctx, "Recordings", fileName, note)
+        }
+        val kb = ((diskFile.length() + 1023L) / 1024L).toInt().coerceAtLeast(2)
+        val entity = FileItemEntity(
+            name = diskFile.name,
+            folder = "Recordings",
+            storage = "Phone",
+            mimeType = "audio/amr",
+            sizeKb = kb,
+            resourceKey = diskFile.absolutePath,
+            contentText = note
+        )
+        repository.addFile(entity)
+        attachMediaToCompose(
+            path = diskFile.absolutePath,
+            name = diskFile.name,
+            mimeType = "audio/amr",
+            sizeKb = kb
+        )
+    }
+
+    fun removeComposeAttachment() {
+        if (_composeAttachment.value == null) return
+        _composeAttachment.value = null
+        showToast("Attachment removed", 900L)
+    }
+
+    fun useMessageTemplate(template: String) {
+        val stack = _backstack.value
+        val previous = stack.getOrNull(stack.lastIndex - 1)
+        if (previous is S40Screen.MessageCompose) {
+            val existing = bodyEditor.snapshot().text
+            val combined = if (existing.isBlank()) template else "$existing $template"
+            bodyEditor.setText(combined, recordUndo = true)
+            syncEditorStates()
+            navigateBack()
+            showToast("Template inserted", 800L)
+        } else {
+            navigateTo(S40Screen.MessageCompose("SMS", initialBody = template))
+        }
+    }
+
+    fun openMessageFromFolder(msg: MessageEntity) {
+        if (msg.folder == "DRAFTS") {
+            navigateTo(
+                S40Screen.MessageCompose(
+                    type = msg.type,
+                    initialRecipient = msg.senderOrRecipient,
+                    initialBody = msg.body,
+                    editDraftId = msg.id,
+                    initialSubject = msg.subject,
+                    initialAttachmentPath = msg.attachmentPath,
+                    initialAttachmentName = msg.attachmentName,
+                    initialAttachmentMime = msg.attachmentMime,
+                    initialAttachmentSizeKb = msg.attachmentSizeKb
+                )
+            )
+        } else {
+            markMessageRead(msg.id)
+            navigateTo(S40Screen.MessageRead(msg.id))
+        }
+    }
+
+    fun replyToMessage(msg: MessageEntity, asMms: Boolean = false) {
+        val targetType = if (asMms) "MMS" else "SMS"
+        val replySubject = if (asMms && msg.subject.isNotBlank()) {
+            if (msg.subject.startsWith("Re:", ignoreCase = true)) msg.subject else "Re: ${msg.subject}"
+        } else ""
+        navigateTo(
+            S40Screen.MessageCompose(
+                type = targetType,
+                initialRecipient = msg.senderOrRecipient,
+                initialSubject = replySubject
+            )
+        )
+    }
+
+    fun forwardMessage(msg: MessageEntity) {
+        val fwdSubj = if (msg.subject.isNotBlank()) {
+            if (msg.subject.startsWith("Fwd:", ignoreCase = true)) msg.subject else "Fwd: ${msg.subject}"
+        } else ""
+        navigateTo(
+            S40Screen.MessageCompose(
+                type = msg.type,
+                initialRecipient = "",
+                initialBody = msg.body,
+                initialSubject = fwdSubj,
+                initialAttachmentPath = msg.attachmentPath,
+                initialAttachmentName = msg.attachmentName,
+                initialAttachmentMime = msg.attachmentMime,
+                initialAttachmentSizeKb = msg.attachmentSizeKb
+            )
+        )
+    }
+
+    fun moveMessageToSaved(msg: MessageEntity) = viewModelScope.launch {
+        repository.updateMessage(
+            msg.copy(
+                folder = "SAVED",
+                deliveryStatus = "Saved",
+                isRead = true
+            )
+        )
+        showToast("Moved to Saved items")
+    }
+
+    fun saveMessageAttachmentToGallery(msg: MessageEntity) = viewModelScope.launch {
+        if (msg.attachmentName.isBlank() && msg.attachmentPath.isBlank()) {
+            showToast("No attachment to save")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        val targetFolder = FileStorageEngine.inferFolder(msg.attachmentName, msg.attachmentMime)
+        val savedPath = if (FileStorageEngine.isRealFilePath(msg.attachmentPath)) {
+            withContext(Dispatchers.IO) {
+                FileStorageEngine.copyFileOnDisk(ctx, msg.attachmentPath, targetFolder, msg.attachmentName)?.absolutePath
+            }
+        } else null
+        val finalName = if (savedPath != null) File(savedPath).name else msg.attachmentName
+        repository.addFile(
+            FileItemEntity(
+                name = finalName,
+                folder = targetFolder,
+                storage = "Phone",
+                mimeType = msg.attachmentMime.ifBlank { "application/octet-stream" },
+                sizeKb = msg.attachmentSizeKb.coerceAtLeast(1),
+                resourceKey = savedPath ?: msg.attachmentPath,
+                contentText = "Saved from ${msg.type} (${msg.senderOrRecipient})"
+            )
+        )
+        showToast("Saved $finalName to $targetFolder")
+    }
+
+    fun playMessageAudioAttachment(msg: MessageEntity) {
+        val st = settings.value
+        soundEngine.playLocalAudioFile(msg.attachmentPath, silent = st.isSilent)
+        showToast("Playing ${msg.attachmentName.ifBlank { "Audio message" }}", 1200L)
+    }
+
     fun sendComposedMessage(screen: S40Screen.MessageCompose) {
-        val body = _textBuffer.value.trim()
-        if (body.isEmpty()) {
+        val effectiveType = effectiveComposeType(screen.type)
+        val rawBody = _textBuffer.value.trim()
+        val att = _composeAttachment.value
+        val subj = _composeSubject.value.trim()
+        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO")
+        if (rawBody.isEmpty() && (!allowsAttachmentOnly || (att == null && subj.isEmpty()))) {
             showToast("Empty message")
             return
         }
         val to = _composeRecipient.value.trim()
         if (to.isEmpty()) {
             // Classic Nokia behaviour: ask "Send to" (Enter number / Contacts) before sending
-            navigateTo(S40Screen.MessageSendTo(screen.type))
+            navigateTo(S40Screen.MessageSendTo(effectiveType))
             return
         }
-        sendMessageToRecipient(screen.type, to, popTwice = false)
+        sendMessageToRecipient(effectiveType, to, popTwice = false)
+    }
+
+    private fun checkCellularSimReady(st: S40Settings, actionLabel: String): com.example.engine.DeviceSimInfo? {
+        val pukBlocked = localPukBlockedOverride ?: st.simPukBlocked
+        if (pukBlocked) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            promptPukUnlock()
+            return null
+        }
+        val sim = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        _simInfo.value = sim
+        if (!sim.hasReadySim) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            val (title, msg) = when (sim.status) {
+                com.example.engine.DeviceSimStatus.PIN_LOCKED ->
+                    "SIM locked" to "SIM card is locked. Insert an unlocked SIM to $actionLabel."
+                com.example.engine.DeviceSimStatus.PUK_LOCKED ->
+                    "PUK required" to "SIM card is PUK locked. Unlock SIM to $actionLabel."
+                else ->
+                    "No SIM card" to "Insert a SIM card to $actionLabel."
+            }
+            showDialog(S40Dialog(title = title, message = msg, isError = true))
+            return null
+        }
+        return sim
+    }
+
+    private fun resolveActiveSimSlot(st: S40Settings, sim: com.example.engine.DeviceSimInfo?, explicitSim: String?): String {
+        if (!explicitSim.isNullOrBlank()) return explicitSim
+        return when (st.defaultSmsSim) {
+            "SIM 1" -> st.sim1Name
+            "SIM 2" -> st.sim2Name
+            else -> sim?.operatorLabel?.ifBlank { st.sim1Name } ?: st.sim1Name
+        }
     }
 
     fun sendMessageToRecipient(type: String, recipient: String, popTwice: Boolean = true, explicitSim: String? = null) {
-        val body = _textBuffer.value.trim()
+        val st = settings.value
+        val effectiveType = effectiveComposeType(type)
+        val rawBody = _textBuffer.value.trim()
+        val body = if (effectiveType in setOf("SMS", "FLASH")) {
+            com.example.engine.SmsMmsUtils.applyCharacterSupport(rawBody, st.smsCharacterSupport)
+        } else {
+            rawBody
+        }
+        val att = _composeAttachment.value
+        val subj = _composeSubject.value.trim()
         val to = recipient.trim()
-        if (body.isEmpty()) {
+        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO")
+        if (body.isEmpty() && (!allowsAttachmentOnly || (att == null && subj.isEmpty()))) {
             showToast("Empty message")
             return
         }
@@ -2178,58 +3759,104 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("Enter number or contact")
             return
         }
-        val st = settings.value
-        if (st.flightMode && type == "SMS") {
+
+        val isCellularMessage = effectiveType in setOf("SMS", "MMS", "FLASH", "AUDIO")
+        val isMultimedia = effectiveType in setOf("MMS", "AUDIO")
+        val totalMmsKb = if (isMultimedia) {
+            com.example.engine.SmsMmsUtils.estimateMmsSizeKb(subj, body, att?.sizeKb ?: 0)
+        } else 0
+        if (isMultimedia && totalMmsKb > com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB) {
             soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            showToast("Turn off Flight mode to send SMS")
+            showDialog(
+                S40Dialog(
+                    title = "Message too large",
+                    message = "Message size ($totalMmsKb KB) exceeds maximum MMS limit (${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB).",
+                    isError = true
+                )
+            )
             return
         }
-        val chosenSim = when {
-            type != "SMS" -> st.sim1Name
-            explicitSim != null -> explicitSim
-            st.dualSimMode == "SIM 1 only" -> st.sim1Name
-            st.dualSimMode == "SIM 2 only" -> st.sim2Name
-            st.defaultSmsSim == "SIM 1" -> st.sim1Name
-            st.defaultSmsSim == "SIM 2" -> st.sim2Name
-            else -> {
-                setContextMenu(
-                    listOf(
-                        ContextOption("sms_sim1", "Send via ${st.sim1Name}") {
-                            sendMessageToRecipient(type, recipient, popTwice, st.sim1Name)
-                        },
-                        ContextOption("sms_sim2", "Send via ${st.sim2Name}") {
-                            sendMessageToRecipient(type, recipient, popTwice, st.sim2Name)
-                        }
-                    )
-                )
+
+        var sim: com.example.engine.DeviceSimInfo? = null
+        var queuedOutboxStatus: String? = null
+        if (isCellularMessage) {
+            sim = checkCellularSimReady(st, "send $effectiveType") ?: return
+            if (effectiveType in setOf("SMS", "FLASH") && st.smsCenter.isBlank()) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("Set Message centre number in Msg. settings")
                 return
             }
+            if (st.flightMode) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                if (isMultimedia) {
+                    queuedOutboxStatus = "Failed: Flight mode on"
+                } else {
+                    showToast("Turn off Flight mode to send $effectiveType")
+                    return
+                }
+            } else if (isMultimedia && !st.mobileDataEnabled) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                queuedOutboxStatus = "Failed: Packet data off"
+            }
         }
+
+        val draftIdToRemove = _composeEditDraftId.value
+        val simSlotLabel = resolveActiveSimSlot(st, sim, explicitSim)
+
         viewModelScope.launch {
-            val folder = when (type) {
-                "EMAIL" -> "EMAIL"
-                "IM" -> "IM"
+            val folder = when {
+                queuedOutboxStatus != null -> "OUTBOX"
+                effectiveType == "EMAIL" -> "EMAIL"
+                effectiveType == "IM" -> "IM"
                 else -> "SENT"
+            }
+            val finalStatus = queuedOutboxStatus ?: when {
+                effectiveType in setOf("SMS", "FLASH") -> if (st.smsDeliveryReports) "Delivered" else "Sent"
+                isMultimedia -> if (st.mmsDeliveryReports) "Delivered" else "Sent"
+                else -> "Sent"
             }
             repository.sendMessage(
                 MessageEntity(
                     folder = folder,
                     senderOrRecipient = to,
-                    subject = if (type == "EMAIL") "Re: S40 Mail" else chosenSim,
+                    subject = when {
+                        subj.isNotBlank() -> subj
+                        effectiveType == "EMAIL" -> "Mail"
+                        else -> ""
+                    },
                     body = body,
                     isRead = true,
-                    type = type
+                    type = effectiveType,
+                    attachmentPath = att?.path.orEmpty(),
+                    attachmentName = att?.name.orEmpty(),
+                    attachmentMime = att?.mimeType.orEmpty(),
+                    attachmentSizeKb = att?.sizeKb ?: 0,
+                    deliveryStatus = finalStatus,
+                    simSlot = simSlotLabel
                 )
             )
-            if (st.smsDeliveryReports && type == "SMS") {
-                soundEngine.playSmsAlert(st.isSilent, st.effectiveVibrate && !st.batterySaver, st.effectiveMessageTone)
-                showToast("Sent ($chosenSim) • Report OK")
-            } else {
-                showToast("Message sent ($chosenSim)")
+            if (draftIdToRemove != null) {
+                messages.value.find { it.id == draftIdToRemove && it.folder == "DRAFTS" }?.let { oldDraft ->
+                    repository.deleteMessage(oldDraft)
+                }
             }
-            _textBuffer.value = ""
-            _composeRecipient.value = ""
-            _composeFocusRecipient.value = false
+            if (queuedOutboxStatus == null && isMultimedia) {
+                val nextKb = st.packetDataKb + totalMmsKb.coerceAtLeast(2)
+                repository.setSetting("packet_data_kb", nextKb.toString())
+            }
+            when {
+                queuedOutboxStatus != null ->
+                    showToast("Queued in Outbox ($queuedOutboxStatus)")
+                effectiveType == "FLASH" ->
+                    showToast(if (st.smsDeliveryReports) "Flash message sent • Delivered" else "Flash message sent")
+                effectiveType == "MMS" || effectiveType == "AUDIO" ->
+                    showToast(if (st.mmsDeliveryReports) "Multimedia msg. sent • Delivered" else "Multimedia msg. sent")
+                effectiveType == "SMS" ->
+                    showToast(if (st.smsDeliveryReports) "Message sent • Delivered" else "Message sent")
+                else ->
+                    showToast("Message saved ($folder)")
+            }
+            clearComposeState()
             if (popTwice && _backstack.value.size >= 3) {
                 // Pop both SendTo and MessageCompose screens back to Messaging / Inbox
                 _contextMenu.value = emptyList()
@@ -2244,32 +3871,93 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
+    fun resendOutboxMessage(msg: MessageEntity) {
+        val st = settings.value
+        val isMultimedia = msg.type.uppercase(Locale.US) in setOf("MMS", "AUDIO")
+        val sim = checkCellularSimReady(st, "resend ${msg.type}") ?: return
+        if (st.flightMode) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Turn off Flight mode to send")
+            return
+        }
+        if (isMultimedia && !st.mobileDataEnabled) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Enable Packet data in Connectivity to send MMS")
+            return
+        }
+        val mmsKb = if (isMultimedia) {
+            com.example.engine.SmsMmsUtils.estimateMmsSizeKb(msg.subject, msg.body, msg.attachmentSizeKb)
+        } else 0
+        val reportOn = if (isMultimedia) st.mmsDeliveryReports else st.smsDeliveryReports
+        viewModelScope.launch {
+            repository.updateMessage(
+                msg.copy(
+                    folder = "SENT",
+                    timestamp = System.currentTimeMillis(),
+                    isRead = true,
+                    deliveryStatus = if (reportOn) "Delivered" else "Sent",
+                    simSlot = msg.simSlot.ifBlank { resolveActiveSimSlot(st, sim, null) }
+                )
+            )
+            if (isMultimedia) {
+                repository.setSetting("packet_data_kb", (st.packetDataKb + mmsKb.coerceAtLeast(2)).toString())
+            }
+            showToast(if (reportOn) "${msg.type} sent • Delivered" else "${msg.type} sent")
+        }
+    }
+
+    private fun clearComposeState() {
+        _textBuffer.value = ""
+        _composeRecipient.value = ""
+        _composeSubject.value = ""
+        _composeAttachment.value = null
+        _composeEditDraftId.value = null
+        _composeFocusRecipient.value = false
+    }
+
     fun saveMessageAsDraft(type: String = "SMS") {
+        val effectiveType = effectiveComposeType(type)
         val body = _textBuffer.value.trim()
-        if (body.isEmpty()) {
+        val att = _composeAttachment.value
+        val subj = _composeSubject.value.trim()
+        if (body.isEmpty() && att == null && subj.isEmpty()) {
             showToast("Message is empty")
             return
         }
+        val draftId = _composeEditDraftId.value
         viewModelScope.launch {
-            repository.sendMessage(
-                MessageEntity(
-                    folder = "DRAFTS",
-                    senderOrRecipient = _composeRecipient.value.trim(),
-                    body = body,
-                    isRead = true,
-                    type = type
-                )
+            val entity = MessageEntity(
+                id = draftId ?: 0L,
+                folder = "DRAFTS",
+                senderOrRecipient = _composeRecipient.value.trim(),
+                subject = subj,
+                body = body,
+                timestamp = System.currentTimeMillis(),
+                isRead = true,
+                type = effectiveType,
+                attachmentPath = att?.path.orEmpty(),
+                attachmentName = att?.name.orEmpty(),
+                attachmentMime = att?.mimeType.orEmpty(),
+                attachmentSizeKb = att?.sizeKb ?: 0,
+                deliveryStatus = "Draft"
             )
-            _textBuffer.value = ""
-            _composeRecipient.value = ""
+            if (draftId != null) {
+                repository.updateMessage(entity)
+            } else {
+                repository.sendMessage(entity)
+            }
+            clearComposeState()
             showToast("Saved to Drafts")
             navigateBack()
         }
     }
 
     fun saveMessageToSaved(type: String = "SMS") {
+        val effectiveType = effectiveComposeType(type)
         val body = _textBuffer.value.trim()
-        if (body.isEmpty()) {
+        val att = _composeAttachment.value
+        val subj = _composeSubject.value.trim()
+        if (body.isEmpty() && att == null && subj.isEmpty()) {
             showToast("Message is empty")
             return
         }
@@ -2278,13 +3966,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 MessageEntity(
                     folder = "SAVED",
                     senderOrRecipient = _composeRecipient.value.trim(),
+                    subject = subj,
                     body = body,
                     isRead = true,
-                    type = type
+                    type = effectiveType,
+                    attachmentPath = att?.path.orEmpty(),
+                    attachmentName = att?.name.orEmpty(),
+                    attachmentMime = att?.mimeType.orEmpty(),
+                    attachmentSizeKb = att?.sizeKb ?: 0,
+                    deliveryStatus = "Saved"
                 )
             )
-            _textBuffer.value = ""
-            _composeRecipient.value = ""
+            clearComposeState()
             showToast("Message saved")
             navigateBack()
         }
@@ -2297,6 +3990,40 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun clearMessageFolder(folder: String) = viewModelScope.launch {
         repository.clearMessageFolder(folder)
         showToast("$folder cleared")
+    }
+    fun clearMessageLog() = viewModelScope.launch {
+        repository.clearMessageFolder("SENT")
+        repository.clearMessageFolder("OUTBOX")
+        repository.clearMessageFolder("DRAFTS")
+        showToast("Message log cleared")
+    }
+    fun sendInstantMessage(text: String, peer: String = "Elena Lindqvist") {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            showToast("Enter message")
+            return
+        }
+        viewModelScope.launch {
+            repository.sendMessage(
+                MessageEntity(
+                    folder = "IM",
+                    senderOrRecipient = peer,
+                    body = clean,
+                    isRead = true,
+                    type = "IM",
+                    deliveryStatus = "Sent"
+                )
+            )
+            bodyEditor.setText("", recordUndo = false)
+            syncEditorStates()
+            _t9Digits.value = ""
+            _t9Candidates.value = emptyList()
+            showToast("IM sent")
+        }
+    }
+    fun clearInstantMessages() = viewModelScope.launch {
+        repository.clearMessageFolder("IM")
+        showToast("IM history cleared")
     }
     fun markMessageRead(id: Long) = viewModelScope.launch { repository.markMessageRead(id) }
 
@@ -2332,7 +4059,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT -> {
                 if (field == 3) _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
-                else if (field == 4) _contactEditDraft.value = d.copy(storage = if (d.storage == "Phone") "SIM" else "Phone")
+                else if (field == 4) _contactEditDraft.value = d.copy(storage = "Phone")
             }
             S40Key.HASH -> {
                 lastTapKey = null
@@ -2379,7 +4106,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.SELECT -> {
                 when (field) {
                     3 -> _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
-                    4 -> _contactEditDraft.value = d.copy(storage = if (d.storage == "Phone") "SIM" else "Phone")
+                    4 -> _contactEditDraft.value = d.copy(storage = "Phone")
                     5 -> commitContactEdit()
                     else -> _contactEditDraft.value = d.copy(focusedField = (field + 1) % 6)
                 }
@@ -2410,11 +4137,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Contact saved")
         navigateBack()
     }
-    fun copyContactToOtherStorage(contact: ContactEntity) = viewModelScope.launch {
-        val target = if (contact.storage == "Phone") "SIM" else "Phone"
-        repository.saveContact(contact.copy(id = 0, storage = target))
-        showToast("Copied to $target")
-    }
     fun deleteContact(contact: ContactEntity) = viewModelScope.launch {
         repository.deleteContact(contact)
         showToast("Contact deleted")
@@ -2427,8 +4149,23 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.saveContact(contact.copy(speedDialKey = key))
         showToast("Key $key → ${contact.name}")
     }
+    fun clearSpeedDial(key: Int) = viewModelScope.launch {
+        contacts.value.filter { it.speedDialKey == key }.forEach {
+            repository.saveContact(it.copy(speedDialKey = null))
+        }
+        showToast("Key $key cleared")
+    }
+
+    fun saveQuickContact(name: String, phone: String) = viewModelScope.launch {
+        repository.saveContact(ContactEntity(name = name.trim().ifBlank { phone }, phone = phone.trim(), storage = "Phone"))
+        showToast("Saved to contacts")
+    }
 
     // Call Register
+    fun deleteCallLog(entry: CallLogEntity) = viewModelScope.launch {
+        repository.deleteCallLog(entry)
+        showToast("Entry deleted")
+    }
     fun clearCallLogs(type: String? = null) = viewModelScope.launch {
         repository.clearCallLogs(type)
         showToast("Call list cleared")
@@ -2539,20 +4276,47 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
 
+    fun toggleBluetooth() {
+        val next = !settings.value.bluetoothOn
+        setSetting("bluetooth_on", next.toString())
+        showToast(if (next) "Bluetooth switched on" else "Bluetooth switched off")
+    }
+
+    fun toggleBluetoothVisibility() {
+        val next = !settings.value.bluetoothVisible
+        setSetting("bluetooth_visible", next.toString())
+        showToast(if (next) "Phone visible to all" else "Phone visibility hidden")
+    }
+
     fun toggleWifiHotspot() {
         val next = !settings.value.wifiHotspotOn
-        if (next && settings.value.flightMode) {
+        setSetting("wifi_hotspot_on", next.toString())
+        showToast(if (next) "Wi-Fi hotspot active" else "Wi-Fi hotspot off")
+    }
+
+    fun toggleMobileData() {
+        val st = settings.value
+        if (st.flightMode) {
             showToast("Turn off Flight mode first")
             return
         }
-        setSetting("wifi_hotspot_on", next.toString())
-        if (next) {
-            setSetting("wifi_hotspot_clients", "1")
-            showToast("Hotspot active (virtual)")
+        val next = !st.mobileDataEnabled
+        setSetting("mobile_data_enabled", next.toString())
+        showToast(if (next) "Mobile data enabled" else "Mobile data disabled")
+    }
+
+    fun showDeviceStorageInfo() {
+        val stats = com.example.engine.S40SystemActions.readDeviceStorageStats()
+        val appUsed = com.example.engine.FileStorageEngine.totalUsedBytes(getApplication())
+        val appStr = com.example.engine.S40SystemActions.formatBytes(appUsed)
+        val body = if (stats.totalBytes > 0L) {
+            val freeStr = com.example.engine.S40SystemActions.formatBytes(stats.freeBytes)
+            val totalStr = com.example.engine.S40SystemActions.formatBytes(stats.totalBytes)
+            "Nokia data: $appStr\nDevice free: $freeStr\nTotal: $totalStr"
         } else {
-            setSetting("wifi_hotspot_clients", "0")
-            showToast("Hotspot stopped")
+            "Nokia data: $appStr"
         }
+        showDialog(S40Dialog(title = "Memory status", message = body))
     }
 
     fun cycleHotspotSecurity() {
@@ -2580,7 +4344,38 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
     fun triggerBrowserClick() { _browserClickEvent.value += 1 }
 
+    fun updateBrowserScrollY(scrollY: Int) {
+        browserScrollY = scrollY.coerceAtLeast(0)
+    }
+
+    fun requestBrowserFocusInput() {
+        NokiaBrowserFacade.setUrlBarFocused(false)
+        _browserFocusInputEvent.value += 1
+    }
+
     fun handleBrowserPageKey(key: S40Key, isLongPress: Boolean, repeatTicks: Int) {
+        // When D-pad UP has focused the top URL bar, OK opens full-screen Chrome search, DOWN returns to page
+        if (NokiaBrowserFacade.urlBarFocused.value) {
+            when (key) {
+                S40Key.SELECT, S40Key.NUM_5 -> {
+                    NokiaBrowserFacade.setUrlBarFocused(false)
+                    openBrowserAddressBar(_browserUrl.value)
+                }
+                S40Key.DPAD_DOWN, S40Key.NUM_8 -> {
+                    NokiaBrowserFacade.setUrlBarFocused(false)
+                }
+                S40Key.DPAD_UP, S40Key.NUM_2 -> Unit
+                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
+                S40Key.SOFT_RIGHT -> NokiaBrowserFacade.setUrlBarFocused(false)
+                S40Key.NUM_0 -> {
+                    NokiaBrowserFacade.setUrlBarFocused(false)
+                    openBrowserAddressBar("")
+                }
+                else -> Unit
+            }
+            return
+        }
+
         val ptr = NokiaBrowserFacade.pointerState.value
         if (ptr.isVisible) {
             when (key) {
@@ -2603,19 +4398,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                             activeScreenPrimaryAction?.invoke(true)
                         }
                     } else if (ptr.hoveredIsEditable) {
-                        showDialog(
-                            S40Dialog(
-                                title = ptr.hoveredLabel.ifBlank { "Web field" },
-                                message = "Enter text for selected input:",
-                                isInput = true,
-                                inputLabel = "Text",
-                                inputInitial = "",
-                                onConfirmText = { textVal ->
-                                    _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to textVal
-                                    showToast("Entered: ${textVal.take(18)}", 900L)
-                                }
-                            )
-                        )
+                        requestBrowserFocusInput()
                     } else {
                         _browserClickEvent.value += 1
                     }
@@ -2624,6 +4407,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 else -> Unit
             }
         }
+
+        val hadCandidateAbove = if (key == S40Key.DPAD_UP || key == S40Key.NUM_2) {
+            NokiaBrowserFacade.hasFocusCandidateAboveCurrent()
+        } else true
 
         val cmd = NokiaBrowserFacade.dispatchPageKey(key, isLongPress, repeatTicks)
         when (cmd.type) {
@@ -2646,19 +4433,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 if (isLongPress && focused.href.isNotBlank()) {
                     openBrowserLinkContextMenu(focused.href, focused.label)
                 } else if (focused.isVisible && focused.isEditable) {
-                    showDialog(
-                        S40Dialog(
-                            title = focused.label.ifBlank { "Web field" },
-                            message = "Enter text for selected input:",
-                            isInput = true,
-                            inputLabel = "Text",
-                            inputInitial = "",
-                            onConfirmText = { textVal ->
-                                _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to textVal
-                                showToast("Entered: ${textVal.take(18)}", 900L)
-                            }
-                        )
-                    )
+                    requestBrowserFocusInput()
                 } else {
                     _browserClickEvent.value += 1
                 }
@@ -2674,7 +4449,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
             }
             BrowserCommandType.SCROLL_BY -> {
-                _browserScrollDelta.value = Triple(_browserScrollDelta.value.first + 1, cmd.scrollDx, cmd.scrollDy)
+                if ((key == S40Key.DPAD_UP || key == S40Key.NUM_2) &&
+                    !isLongPress &&
+                    NokiaBrowserFacade.shouldFocusUrlBarOnUp(
+                        scrollY = browserScrollY,
+                        commandType = cmd.type,
+                        scrollDy = cmd.scrollDy,
+                        hasCandidateAbove = hadCandidateAbove
+                    )
+                ) {
+                    NokiaBrowserFacade.setUrlBarFocused(true)
+                } else {
+                    _browserScrollDelta.value = Triple(_browserScrollDelta.value.first + 1, cmd.scrollDx, cmd.scrollDy)
+                }
             }
             BrowserCommandType.SCROLL_TOP -> triggerBrowserScrollEdge(false)
             BrowserCommandType.SCROLL_BOTTOM -> triggerBrowserScrollEdge(true)
@@ -2761,12 +4548,38 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun openBrowserAddressBar(initialText: String = _browserUrl.value) {
-        navigateTo(S40Screen.BrowserAddressBar(initialText))
+        val clean = initialText.trim()
+        browserInputAdapter.resetTap()
+        _browserAddressEditor.value = BrowserAddressEditorState(text = clean)
+        addressEditor.setText(clean, recordUndo = false)
+        syncEditorStates()
+        navigateTo(S40Screen.BrowserAddressBar(clean))
+    }
+
+    fun injectBrowserText(text: String) {
+        _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to text
+    }
+
+    fun openBrowserEditableInputDialog(fieldLabel: String = "") {
+        showDialog(
+            S40Dialog(
+                title = fieldLabel.ifBlank { "Enter text" },
+                message = "Type using Nokia keypad:",
+                isInput = true,
+                inputLabel = "Text",
+                inputInitial = "",
+                onConfirmText = { typed ->
+                    injectBrowserText(typed)
+                }
+            )
+        )
     }
 
     fun clearBrowserAddressEditor() {
         browserInputAdapter.resetTap()
         _browserAddressEditor.value = BrowserAddressEditorState()
+        addressEditor.setText("", recordUndo = false)
+        syncEditorStates()
     }
 
     fun setBrowserAddressInputMode(mode: TextInputMode) {
@@ -2970,6 +4783,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         BootCrashManager.setCrashRecoveryPreferred(ctx, true)
         BootCrashManager.clearCrashState(ctx)
         repository.resetFactorySettings()
+        localPukBlockedOverride = false
+        _stkPath.value = emptyList()
         _writingLanguage.value = null
         _standbyFocusIdx.value = -1
         _backstack.value = listOf(S40Screen.Standby)
@@ -2986,6 +4801,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             runCatching { FileStorageEngine.rootDir(ctx).deleteRecursively() }
         }
         repository.resetFactoryAll()
+        localPukBlockedOverride = false
+        _stkPath.value = emptyList()
         _writingLanguage.value = null
         _standbyFocusIdx.value = -1
         _contactSearch.value = ""
@@ -2996,10 +4813,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         startBootSequence(ignoreCrashOnce = true, forceFastBoot = false)
     }
 
-    fun toggleBluetoothDevicePair(name: String) {
-        _btDevices.value = _btDevices.value.map {
-            if (it.name == name) it.copy(paired = !it.paired) else it
+    fun cycleFileSortMode() {
+        val next = when (_fileSortMode.value) {
+            FileSortMode.DATE -> FileSortMode.NAME
+            FileSortMode.NAME -> FileSortMode.SIZE
+            FileSortMode.SIZE -> FileSortMode.DATE
         }
+        _fileSortMode.value = next
+        showToast("Sort: ${next.label}")
+    }
+
+    fun setFileSearchQuery(query: String) {
+        _fileSearchQuery.value = query.trim()
+    }
+
+    fun clearFileSearch() {
+        _fileSearchQuery.value = ""
     }
 
     // Real On-Device File Manager & Gallery operations
@@ -3075,9 +4904,40 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Renamed")
     }
 
-    fun moveFile(file: FileItemEntity, targetStorage: String) = viewModelScope.launch {
-        repository.updateFile(file.copy(storage = targetStorage))
-        showToast("Moved to $targetStorage")
+    fun moveFileToFolder(file: FileItemEntity, targetFolder: String) = viewModelScope.launch {
+        if (targetFolder !in FileStorageEngine.FOLDERS) return@launch
+        if (file.folder == targetFolder) {
+            showToast("Already in ${FileStorageEngine.folderDisplayName(targetFolder)}")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        val movedPath = if (FileStorageEngine.isRealFilePath(file.resourceKey)) {
+            withContext(Dispatchers.IO) {
+                FileStorageEngine.moveFileOnDisk(ctx, file.resourceKey, targetFolder, file.name)?.absolutePath
+            }
+        } else null
+        repository.updateFile(
+            file.copy(
+                folder = targetFolder,
+                name = if (movedPath != null) File(movedPath).name else file.name,
+                resourceKey = movedPath ?: file.resourceKey
+            )
+        )
+        showToast("Moved to ${FileStorageEngine.folderDisplayName(targetFolder)}")
+    }
+
+    fun shareFile(file: FileItemEntity) {
+        if (!FileStorageEngine.isRealFilePath(file.resourceKey)) {
+            val res = NokiaShare.shareText(
+                file.contentText.ifBlank { file.name },
+                title = file.name
+            )
+            if (!res.isSuccess) showToast(res.message)
+            return
+        }
+        val diskFile = File(file.resourceKey.removePrefix("file://"))
+        val ok = com.example.engine.S40SystemActions.shareLocalFile(getApplication(), diskFile, file.mimeType)
+        if (!ok) showToast("Unable to share file")
     }
 
     fun copyFile(file: FileItemEntity) = viewModelScope.launch {
@@ -3098,7 +4958,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Copied")
     }
 
+    fun applyPresetWallpaper(wallpaper: S40Wallpaper) {
+        setSetting("wallpaper", wallpaper.id)
+        setSetting("custom_wallpaper_path", "")
+        showToast("${wallpaper.displayName} applied")
+    }
+
+    fun applyCustomWallpaper(path: String, displayName: String? = null) {
+        if (path.isBlank()) {
+            showToast("Invalid wallpaper path")
+            return
+        }
+        setSetting("custom_wallpaper_path", path)
+        val label = displayName?.takeIf { it.isNotBlank() } ?: "Custom wallpaper"
+        showToast("$label applied")
+    }
+
     fun deleteFile(file: FileItemEntity) = viewModelScope.launch {
+        if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == file.resourceKey) {
+            setSetting("custom_wallpaper_path", "")
+        }
         withContext(Dispatchers.IO) {
             FileStorageEngine.deleteFileOnDisk(file.resourceKey)
         }
@@ -3241,6 +5120,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _mediaState.value = _mediaState.value.copy(cameraSounds = !_mediaState.value.cameraSounds)
     }
 
+    fun toggleCameraGrid() {
+        val next = !settings.value.cameraGridEnabled
+        setSetting("camera_grid_enabled", next.toString())
+        showToast(if (next) "Camera grid: On" else "Camera grid: Off")
+    }
+
     fun triggerCameraCapture() {
         val sec = _mediaState.value.cameraTimerSec
         if (sec <= 0) {
@@ -3337,6 +5222,177 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _mediaState.value = _mediaState.value.copy(viewerRotation = next)
     }
 
+    // Gallery Slideshow
+    fun openSlideshow(startFileId: Long? = null, imageFiles: List<FileItemEntity>): Boolean {
+        if (imageFiles.isEmpty()) {
+            showToast("No photos for slideshow", 1000L)
+            return false
+        }
+        val initialIdx = if (startFileId != null) {
+            imageFiles.indexOfFirst { it.id == startFileId }.coerceAtLeast(0)
+        } else 0
+        _slideshowState.value = _slideshowState.value.copy(
+            isPlaying = true,
+            currentIndex = initialIdx
+        )
+        navigateTo(S40Screen.Slideshow(startFileId))
+        return true
+    }
+
+    fun toggleSlideshowPlay() {
+        val next = !_slideshowState.value.isPlaying
+        _slideshowState.value = _slideshowState.value.copy(isPlaying = next)
+        showToast(if (next) "Playing" else "Paused", 700L)
+    }
+
+    fun stepSlideshow(delta: Int, totalCount: Int) {
+        if (totalCount <= 0) return
+        val cur = _slideshowState.value.currentIndex.coerceIn(0, totalCount - 1)
+        val next = ((cur + delta) % totalCount + totalCount) % totalCount
+        _slideshowState.value = _slideshowState.value.copy(currentIndex = next)
+    }
+
+    fun jumpSlideshowTo(index: Int, totalCount: Int) {
+        if (totalCount <= 0) return
+        _slideshowState.value = _slideshowState.value.copy(currentIndex = index.coerceIn(0, totalCount - 1))
+    }
+
+    fun cycleSlideshowSpeed() {
+        val speeds = listOf(2, 3, 5)
+        val cur = _slideshowState.value.intervalSec
+        val next = speeds[(speeds.indexOf(cur).coerceAtLeast(0) + 1) % speeds.size]
+        _slideshowState.value = _slideshowState.value.copy(intervalSec = next)
+        showToast("Speed: ${next}s", 700L)
+    }
+
+    fun toggleSlideshowShuffle() {
+        val next = !_slideshowState.value.shuffle
+        _slideshowState.value = _slideshowState.value.copy(shuffle = next)
+        showToast(if (next) "Shuffle On" else "Shuffle Off", 700L)
+    }
+
+    // Nokia Series 40 Image Editor
+    fun openImageEditor(file: FileItemEntity) {
+        _imageEditState.value = ImageEditState(fileId = file.id)
+        navigateTo(S40Screen.ImageEditor(file.id))
+    }
+
+    fun selectEditTool(index: Int) {
+        val safe = index.coerceIn(0, EditorTool.entries.lastIndex)
+        _imageEditState.value = _imageEditState.value.copy(activeToolIndex = safe)
+    }
+
+    fun moveEditTool(delta: Int) {
+        val size = EditorTool.entries.size
+        val cur = _imageEditState.value.activeToolIndex
+        val next = ((cur + delta) % size + size) % size
+        _imageEditState.value = _imageEditState.value.copy(activeToolIndex = next)
+    }
+
+    fun rotateEditImage() {
+        _imageEditState.value = NokiaImageEditor.rotateRight(_imageEditState.value)
+        showToast("Rotated ${_imageEditState.value.rotationDeg}°", 700L)
+    }
+
+    fun rotateEditImageLeft() {
+        _imageEditState.value = NokiaImageEditor.rotateLeft(_imageEditState.value)
+        showToast("Rotated ${_imageEditState.value.rotationDeg}°", 700L)
+    }
+
+    fun rotateEditImage180() {
+        _imageEditState.value = NokiaImageEditor.rotate180(_imageEditState.value)
+        showToast("Rotated ${_imageEditState.value.rotationDeg}°", 700L)
+    }
+
+    fun rotateEditImageBy(deltaDeg: Int) {
+        _imageEditState.value = NokiaImageEditor.rotateBy(_imageEditState.value, deltaDeg)
+        showToast("Angle ${_imageEditState.value.rotationDeg}°", 700L)
+    }
+
+    fun resetEditRotation() {
+        _imageEditState.value = NokiaImageEditor.resetRotation(_imageEditState.value)
+        showToast("Rotation reset", 700L)
+    }
+
+    fun flipEditImageH() {
+        _imageEditState.value = NokiaImageEditor.toggleFlipH(_imageEditState.value)
+        showToast(if (_imageEditState.value.flipH) "Flipped horizontal" else "Flip H cleared", 700L)
+    }
+
+    fun flipEditImageV() {
+        _imageEditState.value = NokiaImageEditor.toggleFlipV(_imageEditState.value)
+        showToast(if (_imageEditState.value.flipV) "Flipped vertical" else "Flip V cleared", 700L)
+    }
+
+    fun setEditOverlayText(text: String) {
+        _imageEditState.value = NokiaImageEditor.setOverlayText(_imageEditState.value, text)
+    }
+
+    fun cycleEditTextColor() {
+        _imageEditState.value = NokiaImageEditor.cycleTextColor(_imageEditState.value)
+        showToast("Text: ${_imageEditState.value.textColor.label}", 700L)
+    }
+
+    fun cycleEditTextPosition() {
+        _imageEditState.value = NokiaImageEditor.cycleTextPosition(_imageEditState.value)
+        showToast("Pos: ${_imageEditState.value.textPosition.label}", 700L)
+    }
+
+    fun clearEditOverlayText() {
+        _imageEditState.value = NokiaImageEditor.clearText(_imageEditState.value)
+        showToast("Text cleared", 700L)
+    }
+
+    fun undoEditImage() {
+        val cur = _imageEditState.value
+        if (cur.undoStack.isEmpty()) {
+            showToast("Nothing to undo", 700L)
+            return
+        }
+        _imageEditState.value = NokiaImageEditor.undo(cur)
+        showToast("Undone", 700L)
+    }
+
+    fun resetEditImage() {
+        _imageEditState.value = NokiaImageEditor.resetAll(_imageEditState.value)
+        showToast("Edits reset", 700L)
+    }
+
+    fun saveEditedImageCopy(sourceFile: FileItemEntity, setAsWallpaper: Boolean = false) {
+        val snapshot = _imageEditState.value
+        if (snapshot.isSaving) return
+        _imageEditState.value = snapshot.copy(isSaving = true)
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val savedFile = withContext(Dispatchers.IO) {
+                NokiaImageEditor.saveEditedImage(ctx, sourceFile, snapshot)
+            }
+            if (savedFile == null) {
+                _imageEditState.value = _imageEditState.value.copy(isSaving = false)
+                showToast("Could not save edited photo")
+                return@launch
+            }
+            val kb = ((savedFile.length() + 1023L) / 1024L).toInt().coerceAtLeast(1)
+            val newEntity = FileItemEntity(
+                name = savedFile.name,
+                folder = "Images",
+                storage = "Phone",
+                mimeType = "image/jpeg",
+                sizeKb = kb,
+                resourceKey = savedFile.absolutePath,
+                contentText = "Edited copy of ${sourceFile.name}"
+            )
+            repository.addFile(newEntity)
+            if (setAsWallpaper) {
+                applyCustomWallpaper(savedFile.absolutePath, savedFile.name)
+            } else {
+                showToast("Saved ${savedFile.name}")
+            }
+            _imageEditState.value = _imageEditState.value.copy(isSaving = false)
+            navigateBack()
+        }
+    }
+
     fun toggleVideoRecord() {
         val m = _mediaState.value
         if (m.videoRecording) {
@@ -3382,7 +5438,27 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.deleteNote(note)
         showToast("Note deleted")
     }
-    fun selectCalDay(day: Int) { _organizerState.value = _organizerState.value.copy(selectedCalDay = day) }
+    fun selectCalDay(day: Int) {
+        _organizerState.value = _organizerState.value.copy(selectedCalDay = day.coerceIn(1, 31))
+    }
+    fun formatCalendarDateIso(day: Int = _organizerState.value.selectedCalDay): String {
+        val ym = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        return "$ym-${day.coerceIn(1, 31).toString().padStart(2, '0')}"
+    }
+    fun setUssdCode(code: String) {
+        _ussdCode.value = code.take(32)
+    }
+    fun runUssdCommand(code: String = _ussdCode.value) {
+        val trimmed = code.trim()
+        if (trimmed.isEmpty()) {
+            showToast("Enter service command")
+            return
+        }
+        _ussdCode.value = trimmed
+        if (!handleGsmMmiCommand(trimmed)) {
+            showDialog(S40Dialog("Service result", "Service request '$trimmed' completed."))
+        }
+    }
 
     // Calculator
     fun handleCalculatorKey(key: S40Key) {
@@ -3493,7 +5569,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         j2meJob?.cancel()
         j2meJob = viewModelScope.launch {
             while (true) {
-                delay(240L)
+                delay(if (j2meRuntime.isRealJarVmActive) 33L else 240L)
                 j2meRuntime.tick()
             }
         }
@@ -3507,11 +5583,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 add(ContextOption("scale", "Scale: ${curMode.label}") {
                     val next = NokiaScaleMode.next(curMode)
                     setSetting("game_scale_mode", next.id)
+                    val targetW = if (curProfile.baseW > 0) curProfile.baseW else 128
+                    val targetH = if (curProfile.baseH > 0) curProfile.baseH else 160
+                    val vp = NokiaNativeBridge.resolveViewport(targetW, targetH, next)
+                    j2meRuntime.onViewportChanged(vp)
                     showToast("Scale: ${next.label}")
                 })
                 add(ContextOption("res", "Res: ${curProfile.label}") {
                     val next = NokiaDisplayProfile.next(curProfile)
                     setSetting("display_res_profile", next.id)
+                    val targetW = if (next.baseW > 0) next.baseW else 128
+                    val targetH = if (next.baseH > 0) next.baseH else 160
+                    val vp = NokiaNativeBridge.resolveViewport(targetW, targetH, curMode)
+                    j2meRuntime.onViewportChanged(vp)
                     showToast("Resolution: ${next.label}")
                 })
                 add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
@@ -3524,88 +5608,192 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
+    fun dismissInstallOverlay() {
+        _installOverlay.value = null
+    }
+
+    fun openInstalledAppFromOverlay() {
+        val app = _installOverlay.value?.installedApp
+        _installOverlay.value = null
+        if (app != null) {
+            navigateTo(S40Screen.J2meRunner(app.id))
+        }
+    }
+
     fun installCustomJad(name: String, vendor: String, version: String, jadText: String) = viewModelScope.launch {
         val parsed = J2meRuntime.parseJadMetadata(jadText)
-        val finalName = parsed["MIDlet-Name"] ?: name.ifBlank { "New App" }
-        val finalVer = parsed["MIDlet-Version"] ?: version.ifBlank { "1.0.0" }
-        val finalVendor = parsed["MIDlet-Vendor"] ?: vendor.ifBlank { "Nokia" }
-        val category = "Apps"
+        val finalName = parsed["MIDlet-Name"]?.takeIf { it.isNotBlank() } ?: name.ifBlank { "New App" }
+        val finalVer = parsed["MIDlet-Version"]?.takeIf { it.isNotBlank() } ?: version.ifBlank { "1.0.0" }
+        val finalVendor = parsed["MIDlet-Vendor"]?.takeIf { it.isNotBlank() } ?: vendor.ifBlank { "Nokia" }
+        val profile = parsed["MicroEdition-Profile"] ?: "MIDP-2.0"
+        val rawManifest = jadText.ifBlank {
+            "MIDlet-Name: $finalName\nMIDlet-Vendor: $finalVendor\nMIDlet-Version: $finalVer\nMicroEdition-Profile: $profile"
+        }
+        val declaredPerms = PermissionManager.declaredPermissionsFromManifest(rawManifest)
+        val sizeKb = ((rawManifest.toByteArray().size + 1023) / 1024).coerceAtLeast(1)
+        val lower = finalName.lowercase(Locale.US)
+        val isGame = listOf("game", "bounce", "snake", "race", "bloxx", "impact", "chess", "run", "arcade", "rally", "puzzle")
+            .any { lower.contains(it) }
+        val category = if (isGame) "Games" else "Collection"
 
-        _progressOverlay.value = ProgressOverlayState("Installing", "Checking $finalName...", 0.18f)
-        delay(520L)
-        _progressOverlay.value = ProgressOverlayState("Installing", "Verifying package...", 0.52f)
-        delay(580L)
-        _progressOverlay.value = ProgressOverlayState("Installing", "Saving to Applications...", 0.84f)
-        delay(520L)
-
-        val id = "app_${System.currentTimeMillis()}"
-        repository.installJ2meApp(
-            J2meAppEntity(
-                id = id,
-                name = finalName,
-                vendor = finalVendor,
-                version = finalVer,
-                jarName = "${finalName.replace(" ", "")}.jar",
-                jadMeta = jadText.ifBlank { "MIDlet-Name: $finalName\nMIDlet-Version: $finalVer\nMicroEdition-Profile: MIDP-2.0" },
-                sizeKb = (28..160).random(),
-                description = "Installed Java application.",
-                midletClass = "CustomMidlet",
-                category = category,
-                isBuiltIn = false
-            )
+        _installOverlay.value = InstallOverlayState(
+            stage = InstallStage.INSTALLING,
+            name = finalName,
+            vendor = finalVendor,
+            version = finalVer,
+            category = category,
+            profile = profile,
+            sizeKb = sizeKb,
+            declaredPermissions = declaredPerms,
+            progress = 0.25f,
+            statusText = "Installing..."
         )
-        _progressOverlay.value = ProgressOverlayState("Installed", "$finalName ready", 1f)
-        delay(420L)
-        _progressOverlay.value = null
+        delay(360L)
+        _installOverlay.value = _installOverlay.value?.copy(
+            progress = 0.68f,
+            statusText = "Saving to ${if (isGame) "Games" else "Apps"}..."
+        )
+        delay(380L)
+        val id = "app_${System.currentTimeMillis()}"
+        val entity = J2meAppEntity(
+            id = id,
+            name = finalName,
+            vendor = finalVendor,
+            version = finalVer,
+            jarName = "${finalName.replace(" ", "")}.jad",
+            jadMeta = rawManifest,
+            sizeKb = sizeKb,
+            description = "Installed Java package.",
+            midletClass = "CustomMidlet",
+            category = category,
+            isBuiltIn = false
+        )
+        repository.installJ2meApp(entity)
+        _installOverlay.value = _installOverlay.value?.copy(
+            stage = InstallStage.DONE,
+            progress = 1f,
+            statusText = "Ready in ${if (isGame) "Games" else "Apps"}",
+            installedApp = entity
+        )
         soundEngine.playSmsAlert(settings.value.isSilent, false)
-        showToast("$finalName installed")
-        navigateBack()
     }
 
     /**
-     * Install a real `.jar` archive selected inside Files -> Apps & .jar.
-     * Parses actual `META-INF/MANIFEST.MF` and installs into Games or Apps (Collection).
+     * Install a real `.jar` archive directly from File Manager, matching classic Nokia S40:
+     * pressing Install starts progress immediately and finishes with Open / Close.
      */
     fun installJarFile(file: FileItemEntity) = viewModelScope.launch {
         val ctx = getApplication<Application>()
         val realPath = file.resourceKey.removePrefix("file://")
         val jarFile = File(realPath)
         if (!jarFile.exists()) {
-            showToast("JAR file not found")
+            _installOverlay.value = InstallOverlayState(
+                stage = InstallStage.ERROR,
+                name = file.name,
+                vendor = "Unknown",
+                version = "-",
+                category = "Collection",
+                profile = "",
+                sizeKb = file.sizeKb,
+                statusText = "JAR file not found on storage."
+            )
             return@launch
         }
-        _progressOverlay.value = ProgressOverlayState("Installing", "Reading ${file.name}...", 0.2f)
+        _installOverlay.value = InstallOverlayState(
+            stage = InstallStage.INSTALLING,
+            name = file.name.substringBeforeLast('.'),
+            vendor = "",
+            version = "",
+            category = "Collection",
+            profile = "",
+            sizeKb = file.sizeKb,
+            jarPath = jarFile.absolutePath,
+            progress = 0.18f,
+            statusText = "Installing..."
+        )
         val info = withContext(Dispatchers.IO) { FileStorageEngine.parseJarFile(jarFile) }
-        delay(350L)
-        _progressOverlay.value = ProgressOverlayState("Installing", "Installing ${info.name}...", 0.65f)
+        val declaredPerms = PermissionManager.declaredPermissionsFromManifest(info.rawManifest)
+
+        _installOverlay.value = InstallOverlayState(
+            stage = InstallStage.INSTALLING,
+            name = info.name,
+            vendor = info.vendor,
+            version = info.version,
+            category = info.category,
+            profile = info.profile,
+            sizeKb = info.sizeKb,
+            entryCount = info.entryCount,
+            jarPath = jarFile.absolutePath,
+            declaredPermissions = declaredPerms,
+            progress = 0.42f,
+            statusText = "Verifying archive..."
+        )
+        delay(320L)
+        _installOverlay.value = _installOverlay.value?.copy(
+            progress = 0.72f,
+            statusText = "Saving to ${if (info.category == "Games") "Games" else "Apps"}..."
+        )
         val storedJar = withContext(Dispatchers.IO) {
             if (jarFile.parentFile?.name != "Apps") {
                 FileStorageEngine.copyFileOnDisk(ctx, jarFile.absolutePath, "Apps", jarFile.name) ?: jarFile
             } else jarFile
         }
-        delay(350L)
-
-        val id = "jar_${System.currentTimeMillis()}"
-        repository.installJ2meApp(
-            J2meAppEntity(
-                id = id,
-                name = info.name,
-                vendor = info.vendor,
-                version = info.version,
-                jarName = storedJar.name,
-                jadMeta = info.rawManifest,
-                sizeKb = info.sizeKb,
-                description = "${info.profile} / ${info.config} • ${info.entryCount} entries",
-                midletClass = storedJar.absolutePath,
-                category = info.category,
-                isBuiltIn = false
-            )
+        delay(300L)
+        _installOverlay.value = _installOverlay.value?.copy(
+            progress = 0.90f,
+            statusText = "Registering application..."
         )
-        _progressOverlay.value = ProgressOverlayState("Installed", info.name, 1f)
-        delay(380L)
-        _progressOverlay.value = null
+        val id = "jar_${System.currentTimeMillis()}"
+        val entity = J2meAppEntity(
+            id = id,
+            name = info.name,
+            vendor = info.vendor,
+            version = info.version,
+            jarName = storedJar.name,
+            jadMeta = info.rawManifest,
+            sizeKb = info.sizeKb,
+            description = "${info.profile} / ${info.config} • ${info.entryCount} entries",
+            midletClass = storedJar.absolutePath,
+            category = info.category,
+            isBuiltIn = false
+        )
+        repository.installJ2meApp(entity)
+        delay(200L)
+        _installOverlay.value = _installOverlay.value?.copy(
+            stage = InstallStage.DONE,
+            jarPath = storedJar.absolutePath,
+            progress = 1f,
+            statusText = "Ready in ${if (info.category == "Games") "Games" else "Apps"}",
+            installedApp = entity
+        )
         soundEngine.playSmsAlert(settings.value.isSilent, false)
-        showToast("${info.name} installed")
+    }
+
+    /**
+     * Install a `.jad` descriptor directly from File Manager just like `.jar`.
+     */
+    fun installJadFile(file: FileItemEntity) = viewModelScope.launch {
+        val realPath = file.resourceKey.removePrefix("file://")
+        val jadFile = File(realPath)
+        val jadText = when {
+            jadFile.exists() -> withContext(Dispatchers.IO) { runCatching { jadFile.readText() }.getOrDefault("") }
+            file.contentText.isNotBlank() -> file.contentText
+            else -> ""
+        }
+        if (jadText.isBlank()) {
+            _installOverlay.value = InstallOverlayState(
+                stage = InstallStage.ERROR,
+                name = file.name,
+                vendor = "Unknown",
+                version = "-",
+                category = "Collection",
+                profile = "",
+                sizeKb = file.sizeKb,
+                statusText = "JAD descriptor is empty or missing."
+            )
+            return@launch
+        }
+        installCustomJad(file.name.substringBeforeLast('.'), "Unknown", "1.0", jadText)
     }
 
     fun uninstallApp(app: J2meAppEntity) = viewModelScope.launch {

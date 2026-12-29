@@ -1,16 +1,23 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,20 +43,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -104,6 +116,7 @@ fun S40StatusBar(
     keyguardLocked: Boolean,
     torchOn: Boolean = false,
     transparentOnStandby: Boolean,
+    simStatus: com.example.engine.DeviceSimStatus = com.example.engine.DeviceSimStatus.READY,
     modifier: Modifier = Modifier
 ) {
     val theme = settings.theme
@@ -131,6 +144,19 @@ fun S40StatusBar(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (settings.flightMode) {
                     Icon(Icons.Filled.Flight, contentDescription = "Flight mode", tint = Color.White, modifier = Modifier.size(15.dp))
+                } else if (settings.simPukBlocked || simStatus != com.example.engine.DeviceSimStatus.READY) {
+                    SignalBars(bars = 0)
+                    Text(
+                        text = when {
+                            settings.simPukBlocked || simStatus == com.example.engine.DeviceSimStatus.PUK_LOCKED -> "PUK"
+                            simStatus == com.example.engine.DeviceSimStatus.PIN_LOCKED -> "PIN"
+                            else -> "No SIM"
+                        },
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFFD54F),
+                        fontFamily = S40Mono
+                    )
                 } else {
                     SignalBars(bars = settings.signalBars)
                     Text(
@@ -139,32 +165,15 @@ fun S40StatusBar(
                             settings.modelProfile.hasGpsPositioningLog -> "3G"
                             else -> "E"
                         },
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White.copy(alpha = 0.94f),
                         fontFamily = S40Mono
                     )
-                    if (settings.dualSimMode == "Dual SIM") {
-                        Text(
-                            text = "1|2",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB3E5FC),
-                            fontFamily = S40Mono
-                        )
-                    } else if (settings.dualSimMode == "SIM 2 only") {
-                        Text(
-                            text = "S2",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFB3E5FC),
-                            fontFamily = S40Mono
-                        )
-                    }
-                    if (settings.callDivert) {
+                    if (settings.hasAnyCallDivert) {
                         Text(
                             text = "↪",
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             color = Color(0xFFFFD54F)
                         )
                     }
@@ -292,7 +301,7 @@ fun S40HeaderBar(
                 ) {
                     Text(
                         text = rightBadge,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = S40Mono,
                         color = theme.accent
@@ -321,7 +330,7 @@ fun S40SoftkeyBar(
     onRightClick: () -> Unit
 ) {
     val bgBrush = if (transparentOnStandby) {
-        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Black.copy(alpha = 0.62f)))
+        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.68f)))
     } else {
         Brush.verticalGradient(listOf(theme.softkeyBgTop, theme.softkeyBgBottom))
     }
@@ -331,43 +340,76 @@ fun S40SoftkeyBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.18f))
+                    .background(Color.White.copy(alpha = 0.22f))
             )
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(48.dp)
                 .background(bgBrush)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = leftLabel,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = theme.softkeyText.copy(alpha = 0.94f),
-                maxLines = 1,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = centerLabel,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = theme.softkeyText,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.weight(1.2f)
-            )
-            Text(
-                text = rightLabel,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = theme.softkeyText.copy(alpha = 0.94f),
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.weight(1f)
-            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = leftLabel.isNotBlank()) { onLeftClick() }
+                    .padding(horizontal = 8.dp)
+                    .testTag("softkey_left"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = leftLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.softkeyText.copy(alpha = 0.96f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1.1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = centerLabel.isNotBlank()) { onCenterClick() }
+                    .padding(horizontal = 6.dp)
+                    .testTag("softkey_center"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = centerLabel,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.softkeyText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = rightLabel.isNotBlank()) { onRightClick() }
+                    .padding(horizontal = 8.dp)
+                    .testTag("softkey_right"),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Text(
+                    text = rightLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.softkeyText.copy(alpha = 0.96f),
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -400,7 +442,8 @@ fun S40ListRow(
                     color = if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent,
                     shape = RoundedCornerShape(10.dp)
                 )
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .clickable { onClick() }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (leading != null) {
@@ -440,7 +483,7 @@ fun S40ListRow(
                 ) {
                     Text(
                         text = trailing,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = S40Mono,
                         color = if (selected) theme.highlightText else theme.accent,
@@ -845,7 +888,7 @@ fun S40RecoveryScreen(
                     Text(
                         text = crashSummary,
                         fontFamily = S40Mono,
-                        fontSize = 9.5.sp,
+                        fontSize = 11.sp,
                         color = Color(0xFFFFCDD2),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -869,15 +912,15 @@ fun S40RecoveryScreen(
                     text = "OS & HAL Telemetry",
                     fontFamily = S40Mono,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     color = Color(0xFF81D4FA)
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = diagnosticText,
                     fontFamily = S40Mono,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
                     color = Color(0xFFE3F2FD)
                 )
             }
@@ -1097,53 +1140,88 @@ fun S40ContextMenuOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.48f)),
+            .background(Color.Black.copy(alpha = 0.50f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() },
         contentAlignment = Alignment.BottomStart
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.78f)
-                .padding(start = 10.dp, bottom = 44.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .fillMaxWidth(0.84f)
+                .padding(start = 6.dp, end = 6.dp)
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 .background(theme.screenBg)
-                .border(1.5.dp, theme.headerBgBottom, RoundedCornerShape(12.dp))
+                .border(
+                    width = 1.dp,
+                    color = theme.dividerColor.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
         ) {
-            LazyColumn(
-                state = listState,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 264.dp)
-                    .padding(vertical = 4.dp)
+                    .background(theme.dividerColor.copy(alpha = 0.22f))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                itemsIndexed(options) { idx, opt ->
-                    S40ListRow(
-                        title = opt.label,
-                        selected = idx == safeIdx,
-                        theme = theme,
-                        onClick = { onSelect(opt) }
-                    )
-                }
+                Text(
+                    text = "Options",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.textPrimary
+                )
+                Text(
+                    text = "${safeIdx + 1}/${options.size}",
+                    fontFamily = S40Mono,
+                    fontSize = 10.sp,
+                    color = theme.textSecondary
+                )
             }
-            if (options.size > 6) {
-                val frac = safeIdx.toFloat() / (options.size - 1).coerceAtLeast(1)
-                Box(
+            Box(modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 3.dp, top = 8.dp, bottom = 8.dp)
-                        .width(3.dp)
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(theme.dividerColor.copy(alpha = 0.45f))
+                        .fillMaxWidth()
+                        .heightIn(max = 264.dp)
+                        .padding(vertical = 4.dp)
                 ) {
+                    itemsIndexed(options) { idx, opt ->
+                        S40ListRow(
+                            title = opt.label,
+                            selected = idx == safeIdx,
+                            theme = theme,
+                            onClick = { onSelect(opt) }
+                        )
+                    }
+                }
+                if (options.size > 6) {
+                    val frac = safeIdx.toFloat() / (options.size - 1).coerceAtLeast(1)
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = (frac * 144f).dp)
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 3.dp, top = 8.dp, bottom = 8.dp)
                             .width(3.dp)
-                            .height(36.dp)
+                            .height(180.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(theme.accent)
-                    )
+                            .background(theme.dividerColor.copy(alpha = 0.45f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = (frac * 144f).dp)
+                                .width(3.dp)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(theme.accent)
+                        )
+                    }
                 }
             }
         }
@@ -1152,73 +1230,199 @@ fun S40ContextMenuOverlay(
 
 @Composable
 fun S40DialogOverlay(
-    dialog: S40Dialog,
+    dialog: S40Dialog?,
     inputText: String,
     onInputChange: (String) -> Unit,
     theme: S40ThemePreset,
+    inputModeBadge: String = "Abc",
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f)),
-        contentAlignment = Alignment.Center
+    var lastDialog by remember { mutableStateOf(dialog) }
+    if (dialog != null) {
+        lastDialog = dialog
+    }
+    val visible = dialog != null
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 180)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 150))
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(theme.screenBg)
-                .border(1.5.dp, theme.headerBgBottom, RoundedCornerShape(12.dp))
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+        )
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(animationSpec = tween(durationMillis = 140))
         ) {
-            S40HeaderBar(title = dialog.title, theme = theme)
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = dialog.message,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    color = if (dialog.isError) Color(0xFFD32F2F) else theme.textPrimary
+            val d = dialog ?: lastDialog ?: return@AnimatedVisibility
+
+            val lowerTitle = d.title.lowercase(Locale.US)
+            val isSecurityOrPassword = d.isPassword ||
+                lowerTitle.contains("security") ||
+                lowerTitle.contains("pin") ||
+                lowerTitle.contains("password")
+            val isResetOrDanger = d.isError ||
+                lowerTitle.contains("reset") ||
+                lowerTitle.contains("restore") ||
+                lowerTitle.contains("erase") ||
+                lowerTitle.contains("delete") ||
+                lowerTitle.contains("uninstall")
+
+            val badgeIcon = when {
+                isSecurityOrPassword -> Icons.Filled.Lock
+                d.isError -> Icons.Filled.ErrorOutline
+                isResetOrDanger -> Icons.Filled.RestartAlt
+                d.isInput -> Icons.Filled.Edit
+                else -> Icons.Filled.Info
+            }
+            val badgeTint = when {
+                d.isError || lowerTitle.contains("delete") || lowerTitle.contains("uninstall") -> Color(0xFFD32F2F)
+                isResetOrDanger -> Color(0xFFD97706)
+                else -> theme.accent
+            }
+
+            val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(sheetShape)
+                    .background(theme.screenBg)
+                    .border(1.dp, theme.dividerColor.copy(alpha = 0.85f), sheetShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("s40_bottom_sheet_dialog")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(theme.dividerColor.copy(alpha = 0.85f))
                 )
-                if (dialog.isInput) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = onInputChange,
-                        singleLine = true,
-                        label = { Text(dialog.inputLabel, fontSize = 11.sp) },
-                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = theme.textPrimary),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = theme.accent,
-                            unfocusedBorderColor = theme.dividerColor
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(theme.accent)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(badgeTint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("OK", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = badgeIcon,
+                            contentDescription = null,
+                            tint = badgeTint,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
-                    if (dialog.isConfirm || dialog.isInput) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, theme.textSecondary, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text("Cancel", color = theme.textPrimary, fontSize = 12.sp)
-                        }
-                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = d.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+
+                if (d.message.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = d.message,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = if (d.isError) Color(0xFFD32F2F) else theme.textSecondary
+                    )
+                }
+
+                if (d.isInput) {
+                    Spacer(Modifier.height(10.dp))
+                    val lblLower = d.inputLabel.lowercase(Locale.US)
+                    val isNumericMode = d.isNumeric ||
+                        lblLower.contains("number") || lblLower.contains("phone") ||
+                        lblLower.contains("pin") || lblLower.contains("code") || lblLower.contains("hh:mm")
+                    val modeTag = if (isNumericMode) "123" else inputModeBadge
+                    val displayValue = if (d.isPassword) "*".repeat(inputText.length) else inputText
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.dividerColor.copy(alpha = 0.22f))
+                            .border(1.5.dp, theme.accent, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("dialog_input_field")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = d.inputLabel.ifBlank { if (d.isPassword) "Security code" else "Text" },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.accent
+                            )
+                            Text(
+                                text = modeTag,
+                                fontFamily = S40Mono,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.textSecondary
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (displayValue.isEmpty()) "|" else "$displayValue|",
+                            fontFamily = if (isNumericMode) S40Mono else S40Sans,
+                            fontSize = if (d.isPassword) 18.sp else 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = if (d.isPassword) 3.sp else 0.sp,
+                            color = theme.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (isNumericMode) "Enter digits using Nokia keypad" else "Type using keypad (# switches Abc/123)",
+                        fontSize = 10.5.sp,
+                        color = theme.textSecondary
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
             }
         }
     }
@@ -1234,21 +1438,30 @@ fun S40PermissionPromptOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.64f)),
-        contentAlignment = Alignment.Center
+            .background(Color.Black.copy(alpha = 0.60f)),
+        contentAlignment = Alignment.BottomCenter
     ) {
+        val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .clip(RoundedCornerShape(22.dp))
+                .fillMaxWidth()
+                .clip(sheetShape)
                 .background(theme.screenBg)
-                .border(1.dp, theme.dividerColor, RoundedCornerShape(22.dp))
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .border(1.dp, theme.dividerColor.copy(alpha = 0.85f), sheetShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(theme.dividerColor.copy(alpha = 0.85f))
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(theme.accent.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -1257,13 +1470,13 @@ fun S40PermissionPromptOverlay(
                     Icons.Filled.Security,
                     contentDescription = null,
                     tint = theme.accent,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = "Allow ${request.appName} to access ${request.permission.label.lowercase(Locale.US)}?",
-                fontSize = 14.5.sp,
+                fontSize = 14.sp,
                 lineHeight = 19.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = theme.textPrimary,
@@ -1278,7 +1491,7 @@ fun S40PermissionPromptOverlay(
                     textAlign = TextAlign.Center
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             val choices = listOf(
                 PermissionDecision.WHILE_USING to "While using the app",
                 PermissionDecision.ONLY_THIS_TIME to "Only this time",
@@ -1290,8 +1503,8 @@ fun S40PermissionPromptOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 3.5.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .padding(vertical = 3.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (isSelected) baseColor
                             else theme.dividerColor.copy(alpha = 0.35f)
@@ -1299,9 +1512,10 @@ fun S40PermissionPromptOverlay(
                         .border(
                             width = if (isSelected) 1.5.dp else 0.dp,
                             color = if (isSelected) Color.White.copy(alpha = 0.45f) else Color.Transparent,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         )
-                        .padding(vertical = 10.dp, horizontal = 14.dp),
+                        .clickable { onDecision(dec) }
+                        .padding(vertical = 12.dp, horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -1319,89 +1533,259 @@ fun S40PermissionPromptOverlay(
 @Composable
 fun S40ActiveCallOverlay(
     call: InCallState,
-    theme: S40ThemePreset,
-    onMute: () -> Unit,
-    onSpeaker: () -> Unit,
-    onEnd: () -> Unit
+    theme: S40ThemePreset
 ) {
+    val participants = call.participants
+    val headerStatus = when {
+        call.isConference && call.conferenceHeld -> "Conference on hold"
+        call.isConference -> "Conference call (${participants.size})"
+        participants.size > 1 -> "2 calls (${if (call.isHeld) "On hold" else "Active / Held"})"
+        call.isHeld -> "Call on hold"
+        call.isConnected -> "Active call"
+        else -> call.statusNote.ifBlank { "Calling..." }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF0A2A52), Color(0xFF051326)))
-            )
-            .padding(20.dp)
+            .background(theme.screenBg)
+            .testTag("nokia_active_call_screen")
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = if (call.isConnected) "Active call • ${call.simSlot}" else "Calling via ${call.simSlot}...",
-                    fontSize = 13.sp,
-                    color = Color(0xFF81D4FA)
-                )
-                if (call.statusNote.isNotEmpty() || call.callerIdHidden) {
-                    Spacer(Modifier.height(3.dp))
+            // Classic Nokia S40 top call banner
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(theme.headerBgTop.copy(alpha = 0.14f))
+                    .border(1.dp, theme.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            call.isConference -> Icons.Filled.Groups
+                            call.isHeld -> Icons.Filled.Pause
+                            else -> Icons.Filled.Call
+                        },
+                        contentDescription = headerStatus,
+                        tint = if (call.isHeld) Color(0xFFD97706) else KeyCallGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = listOfNotNull(
-                            if (call.callerIdHidden) "ID hidden" else null,
-                            call.statusNote.takeIf { it.isNotEmpty() }
-                        ).joinToString(" • "),
-                        fontSize = 10.5.sp,
-                        color = Color(0xFFB0BEC5)
+                        text = headerStatus,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textPrimary
                     )
                 }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(KeyCallGreen.copy(alpha = 0.25f))
-                        .border(2.5.dp, KeyCallGreen, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Call, contentDescription = null, tint = KeyCallGreen, modifier = Modifier.size(34.dp))
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(call.contactName, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center)
-                Text(call.number, fontSize = 14.sp, fontFamily = S40Mono, color = Color.White.copy(alpha = 0.78f))
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (call.isConnected) S40ViewModel.formatDuration(call.durationSeconds) else "Dialling...",
-                    fontSize = 16.sp,
-                    fontFamily = S40Mono,
-                    color = Color(0xFF76FF03)
+                    text = buildList {
+                        add(call.simSlot)
+                        if (call.callerIdHidden) add("ID hidden")
+                        if (call.statusNote.isNotBlank() && call.isConnected) add(call.statusNote)
+                    }.joinToString(" • "),
+                    fontSize = 10.5.sp,
+                    color = theme.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
+
+            // Classic Nokia S40 Caller / Conference list body (no red hang-up circle on screen)
+            if (participants.size <= 1) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(
+                                (if (call.isHeld) Color(0xFFD97706) else theme.accent).copy(alpha = 0.14f)
+                            )
+                            .border(
+                                1.8.dp,
+                                if (call.isHeld) Color(0xFFD97706) else theme.accent,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (call.isHeld) Icons.Filled.Pause else Icons.Filled.Call,
+                            contentDescription = null,
+                            tint = if (call.isHeld) Color(0xFFD97706) else theme.accent,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = call.contactName,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (call.contactName != call.number) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = call.number,
+                            fontSize = 12.5.sp,
+                            fontFamily = S40Mono,
+                            color = theme.textSecondary
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = when {
+                            call.isHeld -> "On hold • ${S40ViewModel.formatDuration(call.durationSeconds)}"
+                            call.isConnected -> S40ViewModel.formatDuration(call.durationSeconds)
+                            else -> "Calling..."
+                        },
+                        fontSize = 15.sp,
+                        fontFamily = S40Mono,
+                        fontWeight = FontWeight.Bold,
+                        color = if (call.isHeld) Color(0xFFD97706) else theme.accent
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    itemsIndexed(participants) { _, member ->
+                        val legStatus = when {
+                            !member.isConnected -> "Calling..."
+                            call.isConference && member.isInConference ->
+                                if (call.conferenceHeld) "Conf. hold" else "Conference"
+                            member.isHeld -> "On hold"
+                            else -> "Active"
+                        }
+                        val isLegActive = member.isConnected && !member.isHeld && !(call.isConference && call.conferenceHeld)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (isLegActive) theme.accent.copy(alpha = 0.12f)
+                                    else theme.dividerColor.copy(alpha = 0.25f)
+                                )
+                                .border(
+                                    width = if (isLegActive) 1.dp else 0.7.dp,
+                                    color = if (isLegActive) theme.accent else theme.dividerColor,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    call.isConference && member.isInConference -> Icons.Filled.Groups
+                                    member.isHeld -> Icons.Filled.Pause
+                                    else -> Icons.Filled.Call
+                                },
+                                contentDescription = legStatus,
+                                tint = if (isLegActive) KeyCallGreen else Color(0xFFD97706),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = member.contactName,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = member.number,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = S40Mono,
+                                    color = theme.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = legStatus,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isLegActive) theme.accent else Color(0xFFD97706)
+                                )
+                                Text(
+                                    text = S40ViewModel.formatDuration(member.durationSeconds),
+                                    fontSize = 11.sp,
+                                    fontFamily = S40Mono,
+                                    color = theme.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom audio/mode indicators + hardware red-key hint (NO on-screen red hangup circle)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(
-                    text = if (call.isMuted) "Unmute" else "Mute",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (call.isMuted) Color(0xFFFFD54F) else Color.White
-                )
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(KeyEndRed),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.CallEnd, contentDescription = "End call", tint = Color.White, modifier = Modifier.size(24.dp))
+                if (call.isMuted || call.isSpeaker) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (call.isMuted) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFFD97706).copy(alpha = 0.16f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.MicOff, contentDescription = "Muted", tint = Color(0xFFD97706), modifier = Modifier.size(13.dp))
+                                Text("Muted", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
+                            }
+                        }
+                        if (call.isSpeaker) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(theme.accent.copy(alpha = 0.16f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.VolumeUp, contentDescription = "Loudspeaker", tint = theme.accent, modifier = Modifier.size(13.dp))
+                                Text("Loudspeaker", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.accent)
+                            }
+                        }
+                    }
                 }
                 Text(
-                    text = if (call.isSpeaker) "Earpiece" else "Loudsp.",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (call.isSpeaker) Color(0xFF7EC8FF) else Color.White
+                    text = "End call: Press red key",
+                    fontSize = 11.sp,
+                    color = theme.textSecondary.copy(alpha = 0.85f)
                 )
             }
         }
@@ -1445,18 +1829,26 @@ fun S40ProgressOverlay(
     progress: Float,
     theme: S40ThemePreset
 ) {
+    val smoothProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = 320,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing
+        ),
+        label = "genericProgress"
+    )
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f)),
+            .background(Color.Black.copy(alpha = 0.64f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.86f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(theme.screenBg)
-                .border(1.5.dp, theme.headerBgBottom, RoundedCornerShape(12.dp))
+                .border(1.5.dp, theme.headerBgBottom.copy(alpha = 0.9f), RoundedCornerShape(14.dp))
         ) {
             S40HeaderBar(title = title, theme = theme)
             Column(
@@ -1465,28 +1857,37 @@ fun S40ProgressOverlay(
             ) {
                 Text(
                     text = subtitle,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = theme.textPrimary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(12.dp))
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    color = theme.accent,
-                    trackColor = theme.dividerColor,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                )
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(theme.dividerColor.copy(alpha = 0.85f))
+                        .border(0.6.dp, theme.headerBgBottom.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(smoothProgress.coerceAtLeast(0.04f))
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(
+                                Brush.horizontalGradient(listOf(theme.highlightTop, theme.accent))
+                            )
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${(progress * 100).toInt()}%",
+                    text = "${(smoothProgress * 100).toInt()}%",
                     fontSize = 11.sp,
                     fontFamily = S40Mono,
-                    fontWeight = FontWeight.SemiBold,
-                    color = theme.textSecondary
+                    fontWeight = FontWeight.Bold,
+                    color = theme.accent
                 )
             }
         }

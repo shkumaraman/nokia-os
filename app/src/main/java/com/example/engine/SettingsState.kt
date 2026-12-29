@@ -74,6 +74,7 @@ data class S40Settings(
     val modelProfile: S40ModelProfile = S40ModelProfile.NOKIA_112FE,
     val theme: S40ThemePreset = S40ThemePreset.NOKIA_BLUE,
     val wallpaper: S40Wallpaper = S40Wallpaper.NOKIA_BLUE,
+    val customWallpaperPath: String = "",
     val menuLayout: String = "grid", // grid or list
     val activeStandby: Boolean = false,
     val standbyFontColor: String = "white", // white, black, cyan
@@ -140,8 +141,22 @@ data class S40Settings(
     val callerId: String = "Network default",
     val pinRequest: Boolean = false,
     val simPinCode: String = "1234",
+    val simPinRetriesLeft: Int = 3,
+    val simPukCode: String = "12345678",
+    val simPukBlocked: Boolean = false,
+    val simPukRetriesLeft: Int = 10,
+    val simPin2Code: String = "1234",
+    val simPuk2Code: String = "87654321",
     val securityCode: String = "12345",
+    val divertAllCalls: Boolean = false,
+    val divertIfBusy: Boolean = false,
+    val divertIfNotAnswered: Boolean = false,
+    val divertIfOutOfReach: Boolean = false,
+    val divertNumber: String = "",
     val callBarring: Boolean = false,
+    val callBarringOutgoing: Boolean = false,
+    val callBarringInternational: Boolean = false,
+    val callBarringIncoming: Boolean = false,
     val fixedDialling: Boolean = false,
     val closedUserGroup: Boolean = false,
     val headsetAutoAnswer: Boolean = false,
@@ -158,6 +173,10 @@ data class S40Settings(
     val crashRecoveryEnabled: Boolean = true,
     val smsDeliveryReports: Boolean = true,
     val smsCenter: String = "+358405202000",
+    val smsCharacterSupport: String = "Full",
+    val mmsRetrievalMode: String = "Always automatic",
+    val mmsDeliveryReports: Boolean = true,
+    val mmsAllowAnonymous: Boolean = false,
     val browserHome: String = "https://www.google.com",
     val browserImages: Boolean = true,
     val browserJs: Boolean = true,
@@ -181,7 +200,8 @@ data class S40Settings(
     val a11yLongPressMs: Long = 420L,
     val a11yKeyRepeatMs: Long = 140L,
     val a11yAnnouncements: Boolean = true,
-    val a11yTtsEnabled: Boolean = false
+    val a11yTtsEnabled: Boolean = false,
+    val cameraGridEnabled: Boolean = false
 ) {
     fun profileConfig(profile: S40ProfileId): ProfileConfig =
         profileConfigs[profile] ?: ProfileConfig.defaultFor(profile)
@@ -196,11 +216,21 @@ data class S40Settings(
     val effectiveRingingType: String get() = activeProfileConfig.ringingType
     val effectiveWarningTones: Boolean get() = activeProfileConfig.warningTones
     val effectiveNowMillis: Long get() = System.currentTimeMillis() + if (autoTimeUpdate) 0L else clockOffsetMinutes * 60_000L
+    val hasAnyCallDivert: Boolean
+        get() = divertAllCalls || divertIfBusy || divertIfNotAnswered || divertIfOutOfReach
+    val hasAnyCallBarring: Boolean
+        get() = callBarring || callBarringOutgoing || callBarringInternational || callBarringIncoming
     val fontScale: Float get() = when (fontSize) {
         "Small" -> 0.90f
         "Large" -> 1.14f
         else -> 1.0f
     }
+    val wallpaperDisplayLabel: String
+        get() = if (customWallpaperPath.isNotBlank()) {
+            java.io.File(customWallpaperPath).name.take(18).ifBlank { "Custom photo" }
+        } else {
+            wallpaper.displayName
+        }
 
     companion object {
         fun fromMap(map: Map<String, String>): S40Settings {
@@ -244,6 +274,7 @@ data class S40Settings(
                 modelProfile = model,
                 theme = S40ThemePreset.fromId(map["theme"] ?: model.defaultThemeId),
                 wallpaper = S40Wallpaper.fromId(map["wallpaper"] ?: model.defaultWallpaperId),
+                customWallpaperPath = map["custom_wallpaper_path"] ?: "",
                 menuLayout = map["menu_layout"] ?: "grid",
                 activeStandby = (map["active_standby"] ?: model.hasActiveStandbyDefault.toString()).toBoolean(),
                 standbyFontColor = map["standby_font_color"] ?: "white",
@@ -310,8 +341,22 @@ data class S40Settings(
                 callerId = map["caller_id"] ?: "Network default",
                 pinRequest = (map["pin_request"] ?: "false").toBoolean(),
                 simPinCode = map["sim_pin_code"] ?: "1234",
+                simPinRetriesLeft = (map["sim_pin_retries"]?.toIntOrNull() ?: 3).coerceIn(0, 3),
+                simPukCode = map["sim_puk_code"] ?: "12345678",
+                simPukBlocked = (map["sim_puk_blocked"] ?: "false").toBoolean(),
+                simPukRetriesLeft = (map["sim_puk_retries"]?.toIntOrNull() ?: 10).coerceIn(0, 10),
+                simPin2Code = map["sim_pin2_code"] ?: "1234",
+                simPuk2Code = map["sim_puk2_code"] ?: "87654321",
                 securityCode = map["security_code"] ?: "12345",
+                divertAllCalls = (map["divert_all_calls"] ?: "false").toBoolean(),
+                divertIfBusy = (map["divert_if_busy"] ?: "false").toBoolean(),
+                divertIfNotAnswered = (map["divert_if_not_answered"] ?: "false").toBoolean(),
+                divertIfOutOfReach = (map["divert_if_out_of_reach"] ?: "false").toBoolean(),
+                divertNumber = map["divert_number"] ?: "",
                 callBarring = (map["call_barring"] ?: "false").toBoolean(),
+                callBarringOutgoing = (map["barring_outgoing"] ?: "false").toBoolean(),
+                callBarringInternational = (map["barring_international"] ?: "false").toBoolean(),
+                callBarringIncoming = (map["barring_incoming"] ?: "false").toBoolean(),
                 fixedDialling = (map["fixed_dialling"] ?: "false").toBoolean(),
                 closedUserGroup = (map["closed_user_group"] ?: "false").toBoolean(),
                 headsetAutoAnswer = (map["headset_auto_answer"] ?: "false").toBoolean(),
@@ -328,6 +373,10 @@ data class S40Settings(
                 crashRecoveryEnabled = (map["crash_recovery"] ?: "true").toBoolean(),
                 smsDeliveryReports = (map["sms_delivery_reports"] ?: "true").toBoolean(),
                 smsCenter = map["sms_center"] ?: "+358405202000",
+                smsCharacterSupport = map["sms_character_support"] ?: "Full",
+                mmsRetrievalMode = map["mms_retrieval_mode"] ?: "Always automatic",
+                mmsDeliveryReports = (map["mms_delivery_reports"] ?: "true").toBoolean(),
+                mmsAllowAnonymous = (map["mms_allow_anonymous"] ?: "false").toBoolean(),
                 browserHome = map["browser_home"] ?: "https://www.google.com",
                 browserImages = (map["browser_images"] ?: "true").toBoolean(),
                 browserJs = (map["browser_js"] ?: "true").toBoolean(),
@@ -351,7 +400,8 @@ data class S40Settings(
                 a11yLongPressMs = (map["a11y_long_press_ms"]?.toLongOrNull() ?: 420L).coerceIn(250L, 1000L),
                 a11yKeyRepeatMs = (map["a11y_key_repeat_ms"]?.toLongOrNull() ?: 140L).coerceIn(60L, 300L),
                 a11yAnnouncements = (map["a11y_announcements"] ?: "true").toBoolean(),
-                a11yTtsEnabled = (map["a11y_tts_enabled"] ?: "false").toBoolean()
+                a11yTtsEnabled = (map["a11y_tts_enabled"] ?: "false").toBoolean(),
+                cameraGridEnabled = (map["camera_grid_enabled"] ?: "false").toBoolean()
             )
         }
     }

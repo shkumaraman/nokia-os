@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
         PermissionLogEntity::class,
         SettingsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class S40Database : RoomDatabase() {
@@ -35,13 +35,25 @@ abstract class S40Database : RoomDatabase() {
         @Volatile
         private var INSTANCE: S40Database? = null
 
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentPath TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentMime TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentSizeKb INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN deliveryStatus TEXT NOT NULL DEFAULT 'Delivered'")
+                db.execSQL("ALTER TABLE messages ADD COLUMN simSlot TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): S40Database {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     S40Database::class.java,
-                    "s40_revival.db"
+                    "nokia_os.db"
                 )
+                    .addMigrations(MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

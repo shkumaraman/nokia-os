@@ -1,6 +1,6 @@
-# S40 Revival (Nokia 112FE)
+# Nokia OS (Nokia 112FE)
 
-An Android (Kotlin + Jetpack Compose + Room) Nokia Series 40 phone simulator modelled on the Nokia 112, featuring a 128 × 160 (4:5) keypad-driven LCD, HTTPS/TLS Chromium WebView browser, authentic MP4 handshake boot, classic polyphonic ringtones, real on-device file storage, and a strict manifest-declared Java ME (`.jar` / `.jad`) permission sandbox.
+An Android (Kotlin + Jetpack Compose + Room) Nokia Series 40 operating system modelled on the Nokia 112FE, featuring a 128 × 160 (4:5) keypad-driven LCD, HTTPS/TLS Chromium WebView browser, authentic MP4 handshake boot, classic polyphonic ringtones, real on-device file storage, and a strict manifest-declared Java ME (`.jar` / `.jad`) permission sandbox.
 
 ---
 

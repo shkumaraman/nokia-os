@@ -120,7 +120,7 @@ fun S40TextEditorField(
             }
             Text(
                 text = label + modeTag,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
                 color = if (focused) theme.accent else theme.textSecondary,
                 maxLines = 1,

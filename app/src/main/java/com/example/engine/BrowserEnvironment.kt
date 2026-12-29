@@ -1,8 +1,6 @@
 package com.example.engine
 
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.webkit.CookieManager
@@ -12,8 +10,7 @@ import android.webkit.WebView
 import java.util.Locale
 
 /**
- * Provides real Android device identity, system Chromium/WebView package inspection,
- * strict HTTPS URL normalization, and handoff to the device's main system browser.
+ * Provides strict HTTPS URL normalization, device User-Agent metadata, and Chromium WebView storage helpers.
  */
 object BrowserEnvironment {
 
@@ -41,24 +38,21 @@ object BrowserEnvironment {
     }
 
     /**
-     * Returns the real Android device's Chromium User-Agent string (matching actual Build.MODEL,
-     * Android version, and installed Chromium version) so sites like Instagram Web detect
-     * the genuine device instead of a fake feature-phone string.
+     * Returns a compatible mobile User-Agent string without leaking Android UI shells.
      */
     fun realDeviceUserAgent(context: Context): String {
         return try {
             val raw = WebSettings.getDefaultUserAgent(context)
-            // Remove only the embedded WebView "; wv" token so modern logins behave like Chrome Mobile
             raw.replace("; wv)", ")").replace("; wv;", ";").trim()
         } catch (_: Exception) {
-            val model = Build.MODEL.ifBlank { "Android" }
+            val model = Build.MODEL.ifBlank { "Nokia" }
             val release = Build.VERSION.RELEASE.ifBlank { "14" }
             "Mozilla/5.0 (Linux; Android $release; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         }
     }
 
     /**
-     * Human-readable real device identity reported to websites (e.g., "Google Pixel 8 • Android 15").
+     * Human-readable device label.
      */
     fun deviceIdentityLabel(): String {
         val mfr = Build.MANUFACTURER.replaceFirstChar { it.uppercase(Locale.US) }
@@ -68,61 +62,23 @@ object BrowserEnvironment {
     }
 
     /**
-     * Inspects the device's actual Chromium / Android System WebView provider package and version.
+     * Inspects the embedded WebView rendering engine version.
      */
     fun engineSummary(context: Context): String {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val pkg = WebView.getCurrentWebViewPackage()
                 if (pkg != null) {
-                    val label = if (pkg.packageName.contains("chrome", ignoreCase = true)) "Chrome" else "Chromium"
+                    val label = if (pkg.packageName.contains("chrome", ignoreCase = true)) "Nokia Web" else "Nokia Web"
                     "$label ${pkg.versionName ?: ""}".trim()
                 } else {
-                    "System Chromium"
+                    "Nokia Web Engine"
                 }
             } else {
-                "System Chromium"
+                "Nokia Web Engine"
             }
         } catch (_: Exception) {
-            "System Chromium"
-        }
-    }
-
-    /**
-     * Resolves the label of the device's default external browser (Chrome, Firefox, Edge, etc.).
-     */
-    fun defaultBrowserLabel(context: Context): String {
-        return try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            }
-            val pm = context.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-            info?.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: "System browser"
-        } catch (_: Exception) {
-            "System browser"
-        }
-    }
-
-    /**
-     * Opens an HTTPS/HTTP URL directly in the user's real installed main browser (Chrome / default).
-     */
-    fun openInSystemBrowser(context: Context, rawUrl: String): Boolean {
-        val safeUrl = normalizeHttpsUrl(rawUrl)
-        return try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+            "Nokia Web Engine"
         }
     }
 

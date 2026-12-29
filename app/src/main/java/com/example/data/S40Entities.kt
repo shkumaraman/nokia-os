@@ -24,7 +24,13 @@ data class MessageEntity(
     val body: String,
     val timestamp: Long = System.currentTimeMillis(),
     val isRead: Boolean = false,
-    val type: String = "SMS" // SMS, MMS, EMAIL, AUDIO, FLASH, IM
+    val type: String = "SMS", // SMS, MMS, EMAIL, AUDIO, FLASH, IM
+    val attachmentPath: String = "",
+    val attachmentName: String = "",
+    val attachmentMime: String = "",
+    val attachmentSizeKb: Int = 0,
+    val deliveryStatus: String = "Delivered", // Sent, Delivered, Pending, Failed: ..., Draft, Saved, Received
+    val simSlot: String = ""
 )
 
 @Entity(tableName = "call_logs")
