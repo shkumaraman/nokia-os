@@ -57,7 +57,7 @@ On real phones, low-level boot services are split into two layers — Nokia OS f
 
 Nokia OS (S40) supports installing and running real J2ME **`.jar`** and **`.jad`** MIDlets directly from **File Manager**, the **system File Picker**, the **J2ME Installer**, and **Web Browser Downloads** (automatically resolving local sibling `.jar` files or downloading HTTPS `MIDlet-Jar-URL` packages for `.jad` descriptors).
 
-Inside Nokia OS, installed Java ME apps run under a **strict default-deny sandbox** (`PermissionManager.kt`):
+Inside Nokia OS, installed Java ME apps run under a **strict default-deny sandbox** (C++20 `NokiaPermissionService` + `PermissionManager.kt`):
 
 - Apps that do **not** declare any permissions display **"No permissions requested"** and never trigger permission popups.
 - Apps that try to use an **undeclared** capability are **blocked silently without prompting**.
@@ -112,7 +112,7 @@ Both header keys are matched case-insensitively (`MIDlet-Permissions`, `MIDlet-P
 
 ### 3. Calling Permissions from Apps & Games (Strict — No Fallbacks)
 
-This app includes a **pure-Kotlin CLDC-1.1 / MIDP-2.0 bytecode VM** (`com.example.j2me`) executing `.jar` MIDlet `.class` bytecode (including `Canvas`/`FullCanvas`/`GameCanvas`, `Graphics`/`DirectGraphics`, `Form`/`List`/`Alert`/`TextBox`, persistent `RecordStore` RMS, `Image.createImage`, `Timer`/`Thread`, and permission-gated `Connector`/`HttpConnection`) with **zero fake fallbacks**: if a capability is not declared and granted, the call fails/returns denied rather than silently succeeding.
+This app includes a **portable pure C++20 CLDC-1.1 / MIDP-2.0 JVM Core & bytecode interpreter** (`NokiaJvmCore` + `NokiaJvmInterpreter` inside `libnokia_os.so`, handling `.class` parsing, anti-OOM bounds checks, descriptor math, `MidpKeyMap`, class hierarchy, and standalone bytecode execution) paired with an Android host runtime bridge (`com.example.j2me`) for live multi-threaded `Canvas`/`FullCanvas`/`GameCanvas`, `Graphics`/`DirectGraphics`, `Form`/`List`/`Alert`/`TextBox`, persistent `RecordStore` RMS, `Image.createImage`, `Timer`/`Thread`, and permission-gated `Connector`/`HttpConnection` with **zero fake fallbacks**: if a capability is not declared and granted, the call fails/returns denied rather than silently succeeding.
 
 ```java
 // 1. Check status before calling a protected API:
@@ -130,7 +130,7 @@ if (status == 1) {
 boolean launched = platformRequest("https://example.com"); // returns false if denied
 
 // 3. Media & capture (createPlayer checks camera / microphone / internet / file_access / media):
-Player p = Manager.createPlayer("capture://video"); // returns null if denied
+Player p = Manager.createPlayer("capture://video"); // throws SecurityException if denied
 
 // 4. Audio tone & vibration (gated on media / vibration permission):
 Manager.playTone(69, 250, 80); // silent if media denied
@@ -146,7 +146,7 @@ Display.getDisplay(this).vibrate(150); // ignored if vibration denied
 - **Real SIM / Signal / Battery**: Zero fabricated signal bars, `"3G"` badges, battery levels, or carrier names — displays only live hardware/radio state (including Flight mode, No SIM, and real STK presence).
 - **12h / 24h Clock & Alarms**: **Settings → Date and time → Time format** switches between `24-hour` and `12-hour`. Alarms use a clean numeric `HH:MM` / `hh:mm` picker with `AM`/`PM` toggle. Alarm clock lives in the Main Menu (not duplicated in Organiser).
 - **Calendar**: Month grid with red Sundays, month navigation arrows, and **Options → Jump to date** (`DD/MM/YYYY`).
-- **File Manager**: Displays **Apps & games** (no raw `.jar` jargon), real custom folder CRUD (create, rename, delete, copy, move, details, find, sort), and live removable SD card detection.
+- **File Manager**: Powered by C++20 `NokiaFileManagerService` with selectable **Phone memory** / **SD card** root storage index, **Apps & games** view (no raw `.jar` jargon), real custom folder CRUD (create, rename, delete, copy, cut, paste, duplicate, move-to-folder, details, find, sort), live removable SD card detection, and OS-level 32 MB `.jar` validation.
 - **Keypad & Device Details**: Full physical keypad mapping including `SOFT_LEFT`, `SOFT_RIGHT`, `OK`, `CALL`, `*`, `#`, and `0–9` across both the host bridge and Linux `evdev` HAL. **Settings → Device details** scrolls smoothly with D-pad Up/Down keys.
 - **My Shortcuts**: Opens a full selectable list picker with `✓` next to the active shortcut.
 
@@ -206,7 +206,7 @@ See [docs/ARCHITECTURE_INTERACTION.md](docs/ARCHITECTURE_INTERACTION.md) for arc
 
 ## Media, Torch, Gallery & Camera HAL
 
-- **APK Host Environment vs Pure OS Core**: All portable OS logic and hardware contracts live in pure **C17 / C++20** under `app/src/main/cpp/` (`hal/nokia_hal.h`, `core/NokiaOsCore.*`, `core/NokiaCameraService.*`, `core/NokiaMailService.*`, `platform/linux/`). Android host playback & capture (`MediaPlayer`, `TextureView`, `CameraX`, `MediaMetadataRetriever`, `CameraManager` torch) live separately in the Kotlin APK layer.
+- **APK Host Environment vs Pure OS Core**: All portable OS logic and hardware contracts live in pure **C17 / C++20** under `app/src/main/cpp/` (`hal/nokia_hal.h`, `core/NokiaOsCore.*`, `core/NokiaCameraService.*`, `core/NokiaFileManagerService.*`, `core/NokiaMailService.*`, `core/NokiaTelephonyService.*`, `core/NokiaPermissionService.*`, `core/NokiaJvmCore.*`, `core/NokiaJvmInterpreter.*`, `platform/linux/`). Android host playback & capture (`MediaPlayer`, `TextureView`, `CameraX`, `MediaMetadataRetriever`, `CameraManager` torch) live separately in the Kotlin APK layer.
 - **C17 HAL Interfaces**:
   - `NokiaHalTorchOps` (`set_torch`, `is_torch_on`): Standby long-press **Up** (`DPAD_UP`) toggles flashlight cleanly through C++20 `NokiaOsCore::handleStandbyKey`.
   - `NokiaHalMediaOps` (Audio/Video Player: `open`, `play`, `pause`, `stop`, `seek_ms`, `set_volume`, `set_muted`, `get_state`, `get_position_ms`, `get_duration_ms`, `extract_thumbnail`).

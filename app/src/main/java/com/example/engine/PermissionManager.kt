@@ -3,7 +3,7 @@ package com.example.engine
 import com.example.data.PermissionLogEntity
 import com.example.data.PermissionRecordEntity
 import com.example.data.S40Repository
-import java.util.Locale
+import com.example.nativeos.NokiaNativeBridge
 
 enum class SandboxPermission(val id: String, val label: String, val description: String) {
     INTERNET("internet", "Network", "Connect to the internet"),
@@ -41,11 +41,9 @@ enum class PermissionDecision(val id: String, val label: String) {
     WHILE_USING("WHILE_USING", "Allow"),
     DONT_ALLOW("DONT_ALLOW", "Don't allow");
 
-    fun nextCycle(): PermissionDecision = when (this) {
-        ASK_EVERY_TIME -> WHILE_USING
-        WHILE_USING -> DONT_ALLOW
-        DONT_ALLOW -> ASK_EVERY_TIME
-        ONLY_THIS_TIME -> ASK_EVERY_TIME
+    fun nextCycle(): PermissionDecision {
+        val nextId = NokiaNativeBridge.permNextDecision(ordinal)
+        return entries.getOrElse(nextId) { ASK_EVERY_TIME }
     }
 
     companion object {
@@ -67,14 +65,13 @@ data class PendingPermissionRequest(
 )
 
 class PermissionManager(private val repository: S40Repository) {
-    private val sessionAllowed = mutableSetOf<Pair<String, String>>()
 
     fun clearSessionForApp(appId: String) {
-        sessionAllowed.removeAll { it.first == appId }
+        NokiaNativeBridge.permClearSessionForApp(appId)
     }
 
     fun clearAllSessions() {
-        sessionAllowed.clear()
+        NokiaNativeBridge.permClearAllSessions()
     }
 
     fun checkCurrentDecision(
@@ -82,8 +79,9 @@ class PermissionManager(private val repository: S40Repository) {
         permission: SandboxPermission,
         records: List<PermissionRecordEntity>
     ): PermissionDecision {
-        val key = appId to permission.id
-        if (key in sessionAllowed) return PermissionDecision.ONLY_THIS_TIME
+        if (NokiaNativeBridge.permHasSessionGrant(appId, permission.ordinal)) {
+            return PermissionDecision.ONLY_THIS_TIME
+        }
         val rec = records.find { it.appId == appId && it.permission == permission.id }
         return PermissionDecision.fromId(rec?.decision ?: PermissionDecision.ASK_EVERY_TIME.id)
     }
@@ -94,29 +92,28 @@ class PermissionManager(private val repository: S40Repository) {
         permission: SandboxPermission,
         decision: PermissionDecision
     ) {
-        val key = appId to permission.id
         when (decision) {
             PermissionDecision.ONLY_THIS_TIME -> {
-                // Session-only grant: stays in memory until app closes; DB stays ASK_EVERY_TIME
-                sessionAllowed.add(key)
+                // Session-only grant: stays in Nokia OS core memory until app closes; DB stays ASK_EVERY_TIME
+                NokiaNativeBridge.permSetSessionGrant(appId, permission.ordinal, true)
                 repository.setPermissionDecision(
                     PermissionRecordEntity(appId, permission.id, PermissionDecision.ASK_EVERY_TIME.id)
                 )
             }
             PermissionDecision.WHILE_USING -> {
-                sessionAllowed.remove(key)
+                NokiaNativeBridge.permSetSessionGrant(appId, permission.ordinal, false)
                 repository.setPermissionDecision(
                     PermissionRecordEntity(appId, permission.id, PermissionDecision.WHILE_USING.id)
                 )
             }
             PermissionDecision.DONT_ALLOW -> {
-                sessionAllowed.remove(key)
+                NokiaNativeBridge.permSetSessionGrant(appId, permission.ordinal, false)
                 repository.setPermissionDecision(
                     PermissionRecordEntity(appId, permission.id, PermissionDecision.DONT_ALLOW.id)
                 )
             }
             PermissionDecision.ASK_EVERY_TIME -> {
-                sessionAllowed.remove(key)
+                NokiaNativeBridge.permSetSessionGrant(appId, permission.ordinal, false)
                 repository.setPermissionDecision(
                     PermissionRecordEntity(appId, permission.id, PermissionDecision.ASK_EVERY_TIME.id)
                 )
@@ -137,9 +134,7 @@ class PermissionManager(private val repository: S40Repository) {
          * Returns true for sensitive hardware permissions that offer a one-time grant ("Only this time").
          */
         fun supportsOneTime(permission: SandboxPermission): Boolean =
-            permission == SandboxPermission.CAMERA ||
-                permission == SandboxPermission.MICROPHONE ||
-                permission == SandboxPermission.LOCATION
+            NokiaNativeBridge.permSupportsOneTime(permission.ordinal)
 
         /**
          * Nokia OS (S40) permission prompt options:
@@ -166,51 +161,8 @@ class PermissionManager(private val repository: S40Repository) {
          * to a [SandboxPermission], or null if unrecognized.
          */
         fun mapMidpPermissionToken(rawToken: String): SandboxPermission? {
-            val t = rawToken.trim().lowercase(Locale.US)
-            if (t.isEmpty()) return null
-            return when {
-                t.contains("http") || t.contains("https") || t.contains("socket") ||
-                    t.contains("ssl") || t.contains("datagram") ||
-                    t.contains("internet") || t.contains("network") ->
-                    SandboxPermission.INTERNET
-                t.contains("connector.file") || t.contains("file.read") ||
-                    t.contains("file.write") || t.contains("file_access") ||
-                    t.contains("fileconnection") || t.contains("filesystemregistry") ->
-                    SandboxPermission.FILE_ACCESS
-                t.contains("videocontrol") || t.contains("getsnapshot") ||
-                    t.contains("capture://video") || t.contains("capture://image") || t.contains("camera") ->
-                    SandboxPermission.CAMERA
-                t.contains("recordcontrol") || t.contains("capture://audio") ||
-                    t.contains("microphone") || t.contains("audio_record") ->
-                    SandboxPermission.MICROPHONE
-                t.contains("location") || t.contains("lbs") ->
-                    SandboxPermission.LOCATION
-                t.contains("calllog") || t.contains("call_log") ||
-                    t.contains("call.history") || t.contains("callhistory") ->
-                    SandboxPermission.CALL_LOGS
-                t.contains("pim.event") || t.contains("pim.todo") || t.contains("calendar") ->
-                    SandboxPermission.CALENDAR
-                t.contains("pim.contact") || t.contains("contacts") ->
-                    SandboxPermission.CONTACTS
-                t.contains("sms") || t.contains("mms") || t.contains("messaging") ->
-                    SandboxPermission.SMS
-                t.contains("telephony") || t.contains("phone") || t.contains("dial") ||
-                    t == "call" || t.endsWith(".call") ->
-                    SandboxPermission.PHONE
-                t.contains("bluetooth") || t.contains("btspp") || t.contains("btl2cap") ->
-                    SandboxPermission.BLUETOOTH
-                t.contains("sensor") || t.contains("accelerometer") || t.contains("gyro") ->
-                    SandboxPermission.SENSORS
-                t.contains("vibrat") ->
-                    SandboxPermission.VIBRATION
-                t.contains("pushregistry") || t.contains("notification") ->
-                    SandboxPermission.NOTIFICATIONS
-                t.contains("media") || t.contains("player") ->
-                    SandboxPermission.MEDIA
-                t.contains("rms") || t.contains("app_storage") || t.contains("recordstore") ->
-                    SandboxPermission.APP_STORAGE
-                else -> null
-            }
+            val id = NokiaNativeBridge.permMapToken(rawToken)
+            return if (id in SandboxPermission.entries.indices) SandboxPermission.entries[id] else null
         }
 
         /**
@@ -219,35 +171,13 @@ class PermissionManager(private val repository: S40Repository) {
          * Apps that declare none return an empty list — undeclared capabilities are strictly blocked.
          */
         fun declaredPermissionsFromManifest(rawManifest: String): List<SandboxPermission> {
-            if (rawManifest.isBlank()) return emptyList()
-            val unfolded = rawManifest
-                .replace("\r\n ", "")
-                .replace("\n ", "")
-            val tokens = mutableListOf<String>()
-            unfolded.lines().forEach { line ->
-                val idx = line.indexOf(':')
-                if (idx <= 0) return@forEach
-                val key = line.substring(0, idx).trim()
-                if (
-                    key.equals("MIDlet-Permissions", ignoreCase = true) ||
-                    key.equals("MIDlet-Permissions-Opt", ignoreCase = true)
-                ) {
-                    val value = line.substring(idx + 1).trim()
-                    if (value.isNotEmpty()) {
-                        value.split(',').forEach { part ->
-                            val clean = part.trim().lowercase(Locale.US)
-                            if (clean.isNotEmpty()) tokens.add(clean)
-                        }
-                    }
+            val ids = NokiaNativeBridge.permDeclaredFromManifest(rawManifest)
+            if (ids.isEmpty()) return emptyList()
+            return buildList(ids.size) {
+                for (id in ids) {
+                    if (id in SandboxPermission.entries.indices) add(SandboxPermission.entries[id])
                 }
             }
-            if (tokens.isEmpty()) return emptyList()
-
-            val mapped = linkedSetOf<SandboxPermission>()
-            tokens.forEach { t ->
-                mapMidpPermissionToken(t)?.let { mapped.add(it) }
-            }
-            return mapped.toList()
         }
     }
 }

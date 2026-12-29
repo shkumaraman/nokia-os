@@ -121,6 +121,45 @@ object NokiaNativeBridge {
     private external fun nativeFsClearClipboard()
     private external fun nativeFsGetClipboard(): Array<String>
     private external fun nativeFsPasteClipboard(dstStorageId: Int, dstParentRelPath: String): String
+    private external fun nativeFsValidateJarSize(sizeBytes: Long): Int
+    private external fun nativeFsValidateJarFile(absPath: String): Int
+
+    private external fun nativeTelNormalizeNumber(rawNumber: String): String
+    private external fun nativeTelIsEmergency(rawNumber: String): Boolean
+    private external fun nativeTelIsInternational(rawNumber: String): Boolean
+    private external fun nativeTelEvaluateCall(
+        rawNumber: String,
+        flightMode: Boolean,
+        simStateId: Int,
+        pukBlocked: Boolean,
+        barOutgoing: Boolean,
+        barInternational: Boolean,
+        fixedDialling: Boolean,
+        inContacts: Boolean
+    ): Int
+    private external fun nativeTelParseMmi(rawCode: String): Array<String>
+    private external fun nativeTelIsGsm7(text: String): Boolean
+    private external fun nativeTelSmsSegments(text: String): IntArray
+    private external fun nativeTelEstimateMmsKb(subject: String, body: String, attachmentKb: Int): Int
+    private external fun nativeTelBuildVCard(name: String, phone: String, phone2: String, email: String): String
+
+    private external fun nativePermSupportsOneTime(permId: Int): Boolean
+    private external fun nativePermNextDecision(decisionId: Int): Int
+    private external fun nativePermMapToken(rawToken: String): Int
+    private external fun nativePermDeclaredFromManifest(rawManifest: String): IntArray
+    private external fun nativePermSetSessionGrant(appId: String, permId: Int, granted: Boolean)
+    private external fun nativePermHasSessionGrant(appId: String, permId: Int): Boolean
+    private external fun nativePermClearSessionForApp(appId: String)
+    private external fun nativePermClearAllSessions()
+
+    private external fun nativeJvmParseClass(classBytes: ByteArray): ByteArray?
+    private external fun nativeJvmCountArgs(descriptor: String): Int
+    private external fun nativeJvmArgTypes(descriptor: String): Array<String>
+    private external fun nativeJvmReturnType(descriptor: String): String
+    private external fun nativeJvmKeyToGameAction(keyCode: Int): Int
+    private external fun nativeJvmGameActionToKey(action: Int): Int
+    private external fun nativeJvmKeyName(keyCode: Int): String
+    private external fun nativeJvmHostSuperClass(internalName: String): String
 
     private var jvmPhysW: Int = 512
     private var jvmPhysH: Int = 640
@@ -131,6 +170,7 @@ object NokiaNativeBridge {
     private var jvmPhoneRootPath: String = ""
     private var jvmSdRootPath: String = ""
     private var jvmFileClipboard: FileClipboardState = FileClipboardState()
+    private val jvmPermSessionAllowed = mutableSetOf<Pair<String, Int>>()
 
     fun beginBoot(requestedMode: Int): Int {
         return if (nativeLoaded) nativeBeginBoot(requestedMode) else requestedMode
@@ -908,6 +948,394 @@ object NokiaNativeBridge {
         }
     }
 
+    const val MAX_JAR_FILE_BYTES = 32L * 1024L * 1024L
+
+    enum class JarValidationStatus(val id: Int) {
+        OK(0),
+        MISSING_OR_EMPTY(1),
+        TOO_LARGE(2),
+        NOT_A_JAR(3);
+
+        companion object {
+            fun fromId(id: Int): JarValidationStatus = entries.firstOrNull { it.id == id } ?: MISSING_OR_EMPTY
+        }
+    }
+
+    fun fsValidateJarSize(sizeBytes: Long): JarValidationStatus {
+        if (nativeLoaded) return JarValidationStatus.fromId(nativeFsValidateJarSize(sizeBytes))
+        return when {
+            sizeBytes <= 0L -> JarValidationStatus.MISSING_OR_EMPTY
+            sizeBytes > MAX_JAR_FILE_BYTES -> JarValidationStatus.TOO_LARGE
+            else -> JarValidationStatus.OK
+        }
+    }
+
+    fun fsValidateJarFile(absPath: String): JarValidationStatus {
+        val clean = absPath.removePrefix("file://")
+        if (nativeLoaded) return JarValidationStatus.fromId(nativeFsValidateJarFile(clean))
+        if (clean.isBlank()) return JarValidationStatus.MISSING_OR_EMPTY
+        val f = File(clean)
+        if (!f.exists() || !f.isFile) return JarValidationStatus.MISSING_OR_EMPTY
+        if (!f.name.endsWith(".jar", ignoreCase = true)) return JarValidationStatus.NOT_A_JAR
+        return fsValidateJarSize(f.length())
+    }
+
+    // ==================== Nokia S40 OS Telephony, SIM, MMI/USSD & SMS/MMS ====================
+
+    const val MMS_MAX_SIZE_KB = 300
+
+    enum class SimStateId(val id: Int) {
+        READY(0),
+        ABSENT(1),
+        PIN_LOCKED(2),
+        PUK_LOCKED(3),
+        UNKNOWN(4)
+    }
+
+    enum class CallAuthResult(val id: Int) {
+        ALLOW(0),
+        ALLOW_EMERGENCY(1),
+        ERR_EMPTY(2),
+        ERR_MMI_COMMAND(3),
+        ERR_FLIGHT_MODE(4),
+        ERR_PUK_LOCKED(5),
+        ERR_PIN_LOCKED(6),
+        ERR_NO_SIM(7),
+        ERR_BARRED_OUTGOING(8),
+        ERR_BARRED_INTERNATIONAL(9),
+        ERR_FIXED_DIALLING(10);
+
+        companion object {
+            fun fromId(id: Int): CallAuthResult = entries.firstOrNull { it.id == id } ?: ERR_EMPTY
+        }
+    }
+
+    enum class MmiCommandType(val id: Int) {
+        NONE(0),
+        SHOW_IMEI(1),
+        QUERY_DIVERT_ALL(2),
+        CANCEL_DIVERT_ALL(3),
+        CANCEL_ALL_DIVERTS(4),
+        QUERY_CALL_BARRING(5),
+        UNBLOCK_PIN_PUK(6),
+        CHANGE_PIN(7),
+        ACTIVATE_DIVERT_ALL(8),
+        USSD_CODE(9);
+
+        companion object {
+            fun fromId(id: Int): MmiCommandType = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    data class ParsedMmi(
+        val type: MmiCommandType = MmiCommandType.NONE,
+        val arg1: String = "",
+        val arg2: String = "",
+        val arg3: String = ""
+    )
+
+    data class SmsMetrics(
+        val parts: Int,
+        val remainingInPart: Int,
+        val totalChars: Int,
+        val unitCount: Int,
+        val singlePartLimit: Int,
+        val multiPartLimit: Int,
+        val isUnicode: Boolean
+    )
+
+    private val GSM_BASIC_CHARS: Set<Char> = buildSet {
+        for (c in ' '..'~') {
+            if (c !in setOf('^', '{', '}', '\\', '[', '~', ']', '|', '`')) add(c)
+        }
+        add('\n')
+        add('\r')
+        addAll(
+            listOf(
+                '@', '£', '$', '¥', 'è', 'é', 'ù', 'ì', 'ò', 'Ç', 'Ø', 'ø',
+                'Å', 'å', 'Δ', '_', 'Φ', 'Γ', 'Λ', 'Ω', 'Π', 'Ψ', 'Σ', 'Θ',
+                'Ξ', 'Æ', 'æ', 'ß', 'É', 'Ä', 'Ö', 'Ñ', 'Ü', '§', '¿', 'ä',
+                'ö', 'ñ', 'ü', 'à', '¡'
+            )
+        )
+    }
+
+    private val GSM_EXT_CHARS = setOf('^', '{', '}', '\\', '[', '~', ']', '|', '€')
+    private val EMERGENCY_NUMBERS = setOf("112", "911", "100", "101", "102", "108", "999")
+
+    fun telNormalizeNumber(raw: String): String {
+        if (nativeLoaded) return nativeTelNormalizeNumber(raw)
+        return raw.filterNot { it.isWhitespace() }
+    }
+
+    fun telIsEmergency(raw: String): Boolean {
+        if (nativeLoaded) return nativeTelIsEmergency(raw)
+        return telNormalizeNumber(raw) in EMERGENCY_NUMBERS
+    }
+
+    fun telIsInternational(raw: String): Boolean {
+        if (nativeLoaded) return nativeTelIsInternational(raw)
+        val n = telNormalizeNumber(raw)
+        return n.startsWith("+") || n.startsWith("00")
+    }
+
+    fun telEvaluateCall(
+        rawNumber: String,
+        flightMode: Boolean,
+        simState: SimStateId,
+        pukBlocked: Boolean,
+        barOutgoing: Boolean,
+        barInternational: Boolean,
+        fixedDialling: Boolean,
+        inContacts: Boolean
+    ): CallAuthResult {
+        if (nativeLoaded) {
+            return CallAuthResult.fromId(
+                nativeTelEvaluateCall(
+                    rawNumber,
+                    flightMode,
+                    simState.id,
+                    pukBlocked,
+                    barOutgoing,
+                    barInternational,
+                    fixedDialling,
+                    inContacts
+                )
+            )
+        }
+        val clean = telNormalizeNumber(rawNumber)
+        if (clean.isEmpty()) return CallAuthResult.ERR_EMPTY
+        if ((clean.startsWith("*") || clean.startsWith("#")) && telParseMmi(clean).type != MmiCommandType.NONE) {
+            return CallAuthResult.ERR_MMI_COMMAND
+        }
+        if (flightMode) return CallAuthResult.ERR_FLIGHT_MODE
+        val emergency = clean in EMERGENCY_NUMBERS
+        if (pukBlocked || simState == SimStateId.PUK_LOCKED) {
+            return if (emergency) CallAuthResult.ALLOW_EMERGENCY else CallAuthResult.ERR_PUK_LOCKED
+        }
+        if (simState != SimStateId.READY) {
+            if (emergency) return CallAuthResult.ALLOW_EMERGENCY
+            return if (simState == SimStateId.PIN_LOCKED) CallAuthResult.ERR_PIN_LOCKED else CallAuthResult.ERR_NO_SIM
+        }
+        if (!emergency && barOutgoing) return CallAuthResult.ERR_BARRED_OUTGOING
+        if (!emergency && barInternational && (clean.startsWith("+") || clean.startsWith("00"))) {
+            return CallAuthResult.ERR_BARRED_INTERNATIONAL
+        }
+        if (!emergency && fixedDialling && !inContacts) return CallAuthResult.ERR_FIXED_DIALLING
+        return if (emergency) CallAuthResult.ALLOW_EMERGENCY else CallAuthResult.ALLOW
+    }
+
+    fun telParseMmi(raw: String): ParsedMmi {
+        if (nativeLoaded) {
+            val arr = nativeTelParseMmi(raw)
+            if (arr.size >= 4) {
+                return ParsedMmi(
+                    type = MmiCommandType.fromId(arr[0].toIntOrNull() ?: 0),
+                    arg1 = arr[1],
+                    arg2 = arr[2],
+                    arg3 = arr[3]
+                )
+            }
+            return ParsedMmi()
+        }
+        val code = raw.filterNot { it.isWhitespace() }
+        return when {
+            code == "*#06#" -> ParsedMmi(MmiCommandType.SHOW_IMEI)
+            code == "*#21#" -> ParsedMmi(MmiCommandType.QUERY_DIVERT_ALL)
+            code == "##21#" -> ParsedMmi(MmiCommandType.CANCEL_DIVERT_ALL)
+            code == "##002#" -> ParsedMmi(MmiCommandType.CANCEL_ALL_DIVERTS)
+            code == "*#33#" -> ParsedMmi(MmiCommandType.QUERY_CALL_BARRING)
+            code.startsWith("**05*") && code.endsWith("#") -> {
+                val parts = code.removePrefix("**05*").removeSuffix("#").split("*")
+                if (parts.size == 3) ParsedMmi(MmiCommandType.UNBLOCK_PIN_PUK, parts[0], parts[1], parts[2])
+                else ParsedMmi()
+            }
+            code.startsWith("**04*") && code.endsWith("#") -> {
+                val parts = code.removePrefix("**04*").removeSuffix("#").split("*")
+                if (parts.size == 3) ParsedMmi(MmiCommandType.CHANGE_PIN, parts[0], parts[1], parts[2])
+                else ParsedMmi()
+            }
+            code.startsWith("**21*") && code.endsWith("#") -> {
+                val target = code.removePrefix("**21*").removeSuffix("#").filterNot { it.isWhitespace() }
+                if (target.isNotEmpty()) ParsedMmi(MmiCommandType.ACTIVATE_DIVERT_ALL, target) else ParsedMmi()
+            }
+            (code.startsWith("*") || code.startsWith("#")) && code.endsWith("#") && code.length in 3..24 ->
+                ParsedMmi(MmiCommandType.USSD_CODE, code)
+            else -> ParsedMmi()
+        }
+    }
+
+    fun telIsGsm7(text: String): Boolean {
+        if (nativeLoaded) return nativeTelIsGsm7(text)
+        return text.all { it in GSM_BASIC_CHARS || it in GSM_EXT_CHARS }
+    }
+
+    fun telSmsSegments(text: String): SmsMetrics {
+        if (nativeLoaded) {
+            val arr = nativeTelSmsSegments(text)
+            if (arr.size >= 7) {
+                return SmsMetrics(
+                    parts = arr[0],
+                    remainingInPart = arr[1],
+                    totalChars = arr[2],
+                    unitCount = arr[3],
+                    singlePartLimit = arr[4],
+                    multiPartLimit = arr[5],
+                    isUnicode = arr[6] != 0
+                )
+            }
+        }
+        val isGsm = text.all { it in GSM_BASIC_CHARS || it in GSM_EXT_CHARS }
+        val singleLimit = if (isGsm) 160 else 70
+        val multiLimit = if (isGsm) 153 else 67
+        val unitCount = if (isGsm) {
+            var count = 0
+            for (c in text) count += if (c in GSM_EXT_CHARS) 2 else 1
+            count
+        } else {
+            text.length
+        }
+        return when {
+            unitCount == 0 -> SmsMetrics(1, singleLimit, 0, 0, singleLimit, multiLimit, !isGsm)
+            unitCount <= singleLimit -> SmsMetrics(1, singleLimit - unitCount, text.length, unitCount, singleLimit, multiLimit, !isGsm)
+            else -> {
+                val parts = ((unitCount - 1) / multiLimit) + 1
+                SmsMetrics(parts, (parts * multiLimit) - unitCount, text.length, unitCount, singleLimit, multiLimit, !isGsm)
+            }
+        }
+    }
+
+    fun telEstimateMmsKb(subject: String, body: String, attachmentKb: Int): Int {
+        if (nativeLoaded) return nativeTelEstimateMmsKb(subject, body, attachmentKb)
+        val textBytes = subject.toByteArray(Charsets.UTF_8).size + body.toByteArray(Charsets.UTF_8).size
+        val textKb = if (textBytes == 0) 0 else ((textBytes + 512 + 1023) / 1024).coerceAtLeast(1)
+        return textKb + attachmentKb.coerceAtLeast(0)
+    }
+
+    fun telBuildVCard(name: String, phone: String, phone2: String, email: String): String {
+        if (nativeLoaded) return nativeTelBuildVCard(name, phone, phone2, email)
+        return buildString {
+            appendLine("BEGIN:VCARD")
+            appendLine("VERSION:2.1")
+            appendLine("FN:$name")
+            appendLine("TEL;CELL:$phone")
+            if (phone2.isNotEmpty()) appendLine("TEL;WORK:$phone2")
+            if (email.isNotEmpty()) appendLine("EMAIL:$email")
+            append("END:VCARD")
+        }
+    }
+
+    // ==================== Nokia S40 OS Sandbox Permission Engine ====================
+
+    fun permSupportsOneTime(permId: Int): Boolean {
+        if (nativeLoaded) return nativePermSupportsOneTime(permId)
+        return permId == 2 || permId == 3 || permId == 4 // CAMERA, MICROPHONE, LOCATION
+    }
+
+    fun permNextDecision(decisionId: Int): Int {
+        if (nativeLoaded) return nativePermNextDecision(decisionId)
+        return when (decisionId) {
+            0 -> 2 // ASK_EVERY_TIME -> WHILE_USING
+            2 -> 3 // WHILE_USING -> DONT_ALLOW
+            else -> 0 // DONT_ALLOW / ONLY_THIS_TIME -> ASK_EVERY_TIME
+        }
+    }
+
+    fun permMapToken(rawToken: String): Int {
+        if (nativeLoaded) return nativePermMapToken(rawToken)
+        val t = rawToken.trim().lowercase(java.util.Locale.US)
+        if (t.isEmpty()) return -1
+        return when {
+            t.contains("http") || t.contains("https") || t.contains("socket") ||
+                t.contains("ssl") || t.contains("datagram") ||
+                t.contains("internet") || t.contains("network") -> 0
+            t.contains("connector.file") || t.contains("file.read") ||
+                t.contains("file.write") || t.contains("file_access") ||
+                t.contains("fileconnection") || t.contains("filesystemregistry") -> 1
+            t.contains("videocontrol") || t.contains("getsnapshot") ||
+                t.contains("capture://video") || t.contains("capture://image") || t.contains("camera") -> 2
+            t.contains("recordcontrol") || t.contains("capture://audio") ||
+                t.contains("microphone") || t.contains("audio_record") -> 3
+            t.contains("location") || t.contains("lbs") -> 4
+            t.contains("calllog") || t.contains("call_log") ||
+                t.contains("call.history") || t.contains("callhistory") -> 6
+            t.contains("pim.event") || t.contains("pim.todo") || t.contains("calendar") -> 9
+            t.contains("pim.contact") || t.contains("contacts") -> 5
+            t.contains("sms") || t.contains("mms") || t.contains("messaging") -> 8
+            t.contains("telephony") || t.contains("phone") || t.contains("dial") ||
+                t == "call" || t.endsWith(".call") -> 7
+            t.contains("bluetooth") || t.contains("btspp") || t.contains("btl2cap") -> 10
+            t.contains("sensor") || t.contains("accelerometer") || t.contains("gyro") -> 11
+            t.contains("vibrat") -> 12
+            t.contains("pushregistry") || t.contains("notification") -> 13
+            t.contains("media") || t.contains("player") -> 14
+            t.contains("rms") || t.contains("app_storage") || t.contains("recordstore") -> 15
+            else -> -1
+        }
+    }
+
+    fun permDeclaredFromManifest(rawManifest: String): IntArray {
+        if (nativeLoaded) return nativePermDeclaredFromManifest(rawManifest)
+        if (rawManifest.isBlank()) return IntArray(0)
+        val unfolded = rawManifest.replace("\r\n ", "").replace("\n ", "")
+        val mapped = linkedSetOf<Int>()
+        unfolded.lines().forEach { line ->
+            val idx = line.indexOf(':')
+            if (idx <= 0) return@forEach
+            val key = line.substring(0, idx).trim()
+            if (
+                key.equals("MIDlet-Permissions", ignoreCase = true) ||
+                key.equals("MIDlet-Permissions-Opt", ignoreCase = true)
+            ) {
+                val value = line.substring(idx + 1).trim()
+                if (value.isNotEmpty()) {
+                    value.split(',').forEach { part ->
+                        val id = permMapToken(part)
+                        if (id >= 0) mapped.add(id)
+                    }
+                }
+            }
+        }
+        return mapped.toIntArray()
+    }
+
+    fun permSetSessionGrant(appId: String, permId: Int, granted: Boolean) {
+        if (appId.isBlank() || permId < 0) return
+        if (nativeLoaded) {
+            nativePermSetSessionGrant(appId, permId, granted)
+        } else {
+            val key = appId to permId
+            synchronized(jvmPermSessionAllowed) {
+                if (granted) jvmPermSessionAllowed.add(key) else jvmPermSessionAllowed.remove(key)
+            }
+        }
+    }
+
+    fun permHasSessionGrant(appId: String, permId: Int): Boolean {
+        if (appId.isBlank() || permId < 0) return false
+        return if (nativeLoaded) {
+            nativePermHasSessionGrant(appId, permId)
+        } else {
+            synchronized(jvmPermSessionAllowed) { (appId to permId) in jvmPermSessionAllowed }
+        }
+    }
+
+    fun permClearSessionForApp(appId: String) {
+        if (nativeLoaded) {
+            nativePermClearSessionForApp(appId)
+        } else {
+            synchronized(jvmPermSessionAllowed) { jvmPermSessionAllowed.removeAll { it.first == appId } }
+        }
+    }
+
+    fun permClearAllSessions() {
+        if (nativeLoaded) {
+            nativePermClearAllSessions()
+        } else {
+            synchronized(jvmPermSessionAllowed) { jvmPermSessionAllowed.clear() }
+        }
+    }
+
     private fun jvmRootFor(storage: String): File? {
         val path = if (storage == "MemoryCard") jvmSdRootPath else jvmPhoneRootPath
         if (path.isBlank()) return null
@@ -933,6 +1361,140 @@ object NokiaNativeBridge {
         var i = 1
         while (File(dir, "${stem}_$i$ext").exists()) i++
         return "${stem}_$i$ext"
+    }
+
+    // ==================== CLDC 1.1 / MIDP 2.0 JVM Core ====================
+
+    private val JVM_HOST_SUPER_MAP = mapOf(
+        "com/nokia/mid/ui/FullCanvas" to "javax/microedition/lcdui/Canvas",
+        "javax/microedition/lcdui/game/GameCanvas" to "javax/microedition/lcdui/Canvas",
+        "javax/microedition/lcdui/Canvas" to "javax/microedition/lcdui/Displayable",
+        "javax/microedition/lcdui/Screen" to "javax/microedition/lcdui/Displayable",
+        "javax/microedition/lcdui/Form" to "javax/microedition/lcdui/Screen",
+        "javax/microedition/lcdui/List" to "javax/microedition/lcdui/Screen",
+        "javax/microedition/lcdui/TextBox" to "javax/microedition/lcdui/Screen",
+        "javax/microedition/lcdui/Alert" to "javax/microedition/lcdui/Screen",
+        "javax/microedition/lcdui/StringItem" to "javax/microedition/lcdui/Item",
+        "javax/microedition/lcdui/ImageItem" to "javax/microedition/lcdui/Item",
+        "javax/microedition/lcdui/TextField" to "javax/microedition/lcdui/Item",
+        "javax/microedition/lcdui/Gauge" to "javax/microedition/lcdui/Item",
+        "java/lang/Exception" to "java/lang/Throwable",
+        "java/lang/RuntimeException" to "java/lang/Exception",
+        "java/lang/SecurityException" to "java/lang/RuntimeException",
+        "java/lang/NullPointerException" to "java/lang/RuntimeException",
+        "java/lang/ArrayIndexOutOfBoundsException" to "java/lang/RuntimeException",
+        "java/lang/IllegalArgumentException" to "java/lang/RuntimeException",
+        "java/lang/NumberFormatException" to "java/lang/IllegalArgumentException",
+        "java/io/IOException" to "java/lang/Exception",
+        "java/io/ByteArrayInputStream" to "java/io/InputStream",
+        "java/io/DataInputStream" to "java/io/InputStream",
+        "java/io/ByteArrayOutputStream" to "java/io/OutputStream",
+        "java/io/DataOutputStream" to "java/io/OutputStream"
+    )
+
+    /**
+     * Parses a `.class` file using pure C++20 NokiaJvmCore when libnokia_os.so is loaded.
+     * Returns null when native library is unavailable (Robolectric host JVM fallback).
+     * When native is active, byte[0] == 0 means success + 'NJCF' payload; byte[0] == 1 means UTF-8 error.
+     */
+    fun jvmParseClassNative(classBytes: ByteArray): ByteArray? {
+        if (!nativeLoaded) return null
+        return nativeJvmParseClass(classBytes)
+    }
+
+    fun jvmCountArgs(descriptor: String): Int {
+        if (nativeLoaded) return nativeJvmCountArgs(descriptor)
+        return jvmArgTypes(descriptor).size
+    }
+
+    fun jvmArgTypes(descriptor: String): List<String> {
+        if (nativeLoaded) return nativeJvmArgTypes(descriptor).toList()
+        if (descriptor.isEmpty() || descriptor[0] != '(') return emptyList()
+        val result = mutableListOf<String>()
+        var i = 1
+        while (i < descriptor.length && descriptor[i] != ')') {
+            val start = i
+            when (descriptor[i]) {
+                'L' -> {
+                    val end = descriptor.indexOf(';', i)
+                    if (end < 0) break
+                    i = end + 1
+                }
+                '[' -> {
+                    while (i < descriptor.length && descriptor[i] == '[') i++
+                    if (i < descriptor.length && descriptor[i] == 'L') {
+                        val end = descriptor.indexOf(';', i)
+                        if (end < 0) break
+                        i = end + 1
+                    } else if (i < descriptor.length) {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+            result.add(descriptor.substring(start, i))
+        }
+        return result
+    }
+
+    fun jvmReturnType(descriptor: String): String {
+        if (nativeLoaded) return nativeJvmReturnType(descriptor)
+        val idx = descriptor.indexOf(')')
+        return if (idx >= 0 && idx + 1 < descriptor.length) descriptor.substring(idx + 1) else "V"
+    }
+
+    fun jvmKeyToGameAction(keyCode: Int): Int {
+        if (nativeLoaded) return nativeJvmKeyToGameAction(keyCode)
+        return when (keyCode) {
+            -1, 50 -> 1
+            -3, 52 -> 2
+            -4, 54 -> 5
+            -2, 56 -> 6
+            -5, 53 -> 8
+            49 -> 9
+            51 -> 10
+            55 -> 11
+            57 -> 12
+            else -> 0
+        }
+    }
+
+    fun jvmGameActionToKey(action: Int): Int {
+        if (nativeLoaded) return nativeJvmGameActionToKey(action)
+        return when (action) {
+            1 -> -1
+            2 -> -3
+            5 -> -4
+            6 -> -2
+            8 -> -5
+            9 -> 49
+            10 -> 51
+            11 -> 55
+            12 -> 57
+            else -> 0
+        }
+    }
+
+    fun jvmKeyName(keyCode: Int): String {
+        if (nativeLoaded) return nativeJvmKeyName(keyCode)
+        return when (keyCode) {
+            -1 -> "UP"
+            -2 -> "DOWN"
+            -3 -> "LEFT"
+            -4 -> "RIGHT"
+            -5 -> "SELECT"
+            -6 -> "SOFT1"
+            -7 -> "SOFT2"
+            42 -> "*"
+            35 -> "#"
+            in 48..57 -> (keyCode - 48).toString()
+            else -> "KEY_$keyCode"
+        }
+    }
+
+    fun jvmHostSuperClass(internalName: String): String {
+        if (nativeLoaded) return nativeJvmHostSuperClass(internalName)
+        return JVM_HOST_SUPER_MAP[internalName] ?: ""
     }
 
     fun initialize(physW: Int = 512, physH: Int = 640, dpi: Int = 240): AdaptiveViewport {

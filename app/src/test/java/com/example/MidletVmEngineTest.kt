@@ -600,4 +600,26 @@ class MidletVmEngineTest {
         }
         return tempJar
     }
+
+    @org.junit.Test
+    fun jvmCoreBridgeAndDescriptorsParity() {
+        assertEquals(3, com.example.j2me.JvmDescriptors.countArgs("(ILjava/lang/String;[J)V"))
+        assertEquals(
+            listOf("I", "Ljava/lang/String;", "[[D"),
+            com.example.j2me.JvmDescriptors.argTypes("(ILjava/lang/String;[[D)Z")
+        )
+        assertEquals("J", com.example.j2me.JvmDescriptors.returnType("(II)J"))
+        assertEquals(1, MidpKeyMap.keyCodeToGameAction(-1))
+        assertEquals(8, MidpKeyMap.keyCodeToGameAction(53))
+        assertEquals(-5, MidpKeyMap.gameActionToKeyCode(8))
+        assertEquals("SOFT1", MidpKeyMap.keyName(-6))
+        assertEquals(
+            "javax/microedition/lcdui/Canvas",
+            com.example.nativeos.NokiaNativeBridge.jvmHostSuperClass("com/nokia/mid/ui/FullCanvas")
+        )
+        assertEquals(
+            "",
+            com.example.nativeos.NokiaNativeBridge.jvmHostSuperClass("unknown/Class")
+        )
+    }
 }

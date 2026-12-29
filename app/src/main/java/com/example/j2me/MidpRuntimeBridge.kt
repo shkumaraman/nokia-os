@@ -620,7 +620,7 @@ class MidpRuntimeBridge(
                 if (status == -1) {
                     onRequestPermission(reqToken) { /* user decides for next call */ }
                 }
-                HostCallResult.Handled(null)
+                throw securityException("Media permission denied: $reqToken")
             }
         }
         else -> HostCallResult.NotHandled
@@ -752,43 +752,12 @@ class MidpRuntimeBridge(
 }
 
 object MidpKeyMap {
-    fun keyCodeToGameAction(keyCode: Int): Int = when (keyCode) {
-        -1, 50 -> 1 // UP / '2'
-        -3, 52 -> 2 // LEFT / '4'
-        -4, 54 -> 5 // RIGHT / '6'
-        -2, 56 -> 6 // DOWN / '8'
-        -5, 53 -> 8 // FIRE / '5'
-        49 -> 9     // GAME_A / '1'
-        51 -> 10    // GAME_B / '3'
-        55 -> 11    // GAME_C / '7'
-        57 -> 12    // GAME_D / '9'
-        else -> 0
-    }
+    fun keyCodeToGameAction(keyCode: Int): Int =
+        com.example.nativeos.NokiaNativeBridge.jvmKeyToGameAction(keyCode)
 
-    fun gameActionToKeyCode(action: Int): Int = when (action) {
-        1 -> -1
-        2 -> -3
-        5 -> -4
-        6 -> -2
-        8 -> -5
-        9 -> 49
-        10 -> 51
-        11 -> 55
-        12 -> 57
-        else -> 0
-    }
+    fun gameActionToKeyCode(action: Int): Int =
+        com.example.nativeos.NokiaNativeBridge.jvmGameActionToKey(action)
 
-    fun keyName(keyCode: Int): String = when (keyCode) {
-        -1 -> "UP"
-        -2 -> "DOWN"
-        -3 -> "LEFT"
-        -4 -> "RIGHT"
-        -5 -> "SELECT"
-        -6 -> "SOFT1"
-        -7 -> "SOFT2"
-        42 -> "*"
-        35 -> "#"
-        in 48..57 -> (keyCode - 48).toString()
-        else -> "KEY_$keyCode"
-    }
+    fun keyName(keyCode: Int): String =
+        com.example.nativeos.NokiaNativeBridge.jvmKeyName(keyCode)
 }

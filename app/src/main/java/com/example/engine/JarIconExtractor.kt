@@ -45,9 +45,9 @@ object JarIconExtractor {
         cache.get(cleanPath)?.let { if (!it.isRecycled) return it }
 
         val file = File(cleanPath)
-        if (!file.exists() || !file.isFile) return null
-        if (!file.name.endsWith(".jar", ignoreCase = true)) return null
-        if (file.length() <= 0L || file.length() > com.example.j2me.JarClassLoader.MAX_JAR_FILE_BYTES) return null
+        if (com.example.nativeos.NokiaNativeBridge.fsValidateJarFile(file.absolutePath) !=
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.OK
+        ) return null
 
         val bmp = try {
             ZipFile(file).use { zip ->

@@ -26,12 +26,18 @@ class JarClassLoader(val jarFile: File) {
         var err: String? = null
         var totalCachedBytes = 0L
 
-        if (!jarFile.exists() || !jarFile.isFile || jarFile.length() <= 0L) {
-            err = "JAR file is missing or empty"
-        } else if (jarFile.length() > MAX_JAR_FILE_BYTES) {
-            err = "JAR file too large (max ${MAX_JAR_FILE_BYTES / (1024 * 1024)} MB)"
-        } else {
-            try {
+        when (com.example.nativeos.NokiaNativeBridge.fsValidateJarFile(jarFile.absolutePath)) {
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.MISSING_OR_EMPTY -> {
+                err = "JAR file is missing or empty"
+            }
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.TOO_LARGE -> {
+                err = "JAR file too large (max ${MAX_JAR_FILE_BYTES / (1024 * 1024)} MB)"
+            }
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.NOT_A_JAR -> {
+                err = "Not a valid .jar archive"
+            }
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.OK -> {
+                try {
                 ZipFile(jarFile).use { zip ->
                     val entries = zip.entries()
                     while (entries.hasMoreElements()) {
@@ -65,8 +71,9 @@ class JarClassLoader(val jarFile: File) {
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                err = "Corrupted or invalid JAR archive"
+                } catch (_: Throwable) {
+                    err = "Corrupted or invalid JAR archive"
+                }
             }
         }
 
@@ -116,7 +123,7 @@ class JarClassLoader(val jarFile: File) {
                 if (cf.interfaces.any { isSubclassOf(it, superName) }) return true
                 cur = cf.superName
             } else {
-                cur = HOST_SUPER_MAP[cur]
+                cur = com.example.nativeos.NokiaNativeBridge.jvmHostSuperClass(cur).ifEmpty { null }
             }
         }
         return false
@@ -133,7 +140,7 @@ class JarClassLoader(val jarFile: File) {
     }
 
     companion object {
-        const val MAX_JAR_FILE_BYTES = 32L * 1024L * 1024L
+        const val MAX_JAR_FILE_BYTES = com.example.nativeos.NokiaNativeBridge.MAX_JAR_FILE_BYTES
         const val MAX_MANIFEST_BYTES = 256 * 1024
         const val MAX_CLASS_BYTES = 2 * 1024 * 1024
         const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
@@ -153,32 +160,5 @@ class JarClassLoader(val jarFile: File) {
             }
             return out.toByteArray()
         }
-
-        private val HOST_SUPER_MAP = mapOf(
-            "com/nokia/mid/ui/FullCanvas" to "javax/microedition/lcdui/Canvas",
-            "javax/microedition/lcdui/game/GameCanvas" to "javax/microedition/lcdui/Canvas",
-            "javax/microedition/lcdui/Canvas" to "javax/microedition/lcdui/Displayable",
-            "javax/microedition/lcdui/Screen" to "javax/microedition/lcdui/Displayable",
-            "javax/microedition/lcdui/Form" to "javax/microedition/lcdui/Screen",
-            "javax/microedition/lcdui/List" to "javax/microedition/lcdui/Screen",
-            "javax/microedition/lcdui/TextBox" to "javax/microedition/lcdui/Screen",
-            "javax/microedition/lcdui/Alert" to "javax/microedition/lcdui/Screen",
-            "javax/microedition/lcdui/StringItem" to "javax/microedition/lcdui/Item",
-            "javax/microedition/lcdui/ImageItem" to "javax/microedition/lcdui/Item",
-            "javax/microedition/lcdui/TextField" to "javax/microedition/lcdui/Item",
-            "javax/microedition/lcdui/Gauge" to "javax/microedition/lcdui/Item",
-            "java/lang/Exception" to "java/lang/Throwable",
-            "java/lang/RuntimeException" to "java/lang/Exception",
-            "java/lang/SecurityException" to "java/lang/RuntimeException",
-            "java/lang/NullPointerException" to "java/lang/RuntimeException",
-            "java/lang/ArrayIndexOutOfBoundsException" to "java/lang/RuntimeException",
-            "java/lang/IllegalArgumentException" to "java/lang/RuntimeException",
-            "java/lang/NumberFormatException" to "java/lang/IllegalArgumentException",
-            "java/io/IOException" to "java/lang/Exception",
-            "java/io/ByteArrayInputStream" to "java/io/InputStream",
-            "java/io/DataInputStream" to "java/io/InputStream",
-            "java/io/ByteArrayOutputStream" to "java/io/OutputStream",
-            "java/io/DataOutputStream" to "java/io/OutputStream"
-        )
     }
 }

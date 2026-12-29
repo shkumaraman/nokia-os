@@ -73,6 +73,32 @@ const std::vector<std::string>& NokiaFileManagerService::builtInFolders() {
     return kFolders;
 }
 
+JarValidationStatus NokiaFileManagerService::validateJarSize(uint64_t sizeBytes) noexcept {
+    if (sizeBytes == 0ULL) return JarValidationStatus::MISSING_OR_EMPTY;
+    if (sizeBytes > kMaxJarFileBytes) return JarValidationStatus::TOO_LARGE;
+    return JarValidationStatus::OK;
+}
+
+JarValidationStatus NokiaFileManagerService::validateJarFile(const std::string& absPath, uint64_t* outSizeBytes) {
+    if (outSizeBytes) *outSizeBytes = 0ULL;
+    if (absPath.empty()) return JarValidationStatus::MISSING_OR_EMPTY;
+    const fs::path p(absPath);
+    std::error_code ec;
+    if (!fs::exists(p, ec) || ec || !fs::is_regular_file(p, ec) || ec) {
+        return JarValidationStatus::MISSING_OR_EMPTY;
+    }
+    const std::string ext = toLowerAscii(p.extension().string());
+    if (ext != ".jar") {
+        return JarValidationStatus::NOT_A_JAR;
+    }
+    const uintmax_t sz = fs::file_size(p, ec);
+    if (ec) {
+        return JarValidationStatus::MISSING_OR_EMPTY;
+    }
+    if (outSizeBytes) *outSizeBytes = static_cast<uint64_t>(sz);
+    return validateJarSize(static_cast<uint64_t>(sz));
+}
+
 const NokiaFileManagerService::VolumeMount& NokiaFileManagerService::mountFor(NokiaStorageVolume volume) const noexcept {
     return (volume == NokiaStorageVolume::MEMORY_CARD) ? sdMount_ : phoneMount_;
 }

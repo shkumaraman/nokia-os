@@ -154,73 +154,16 @@ const val ACC_NATIVE = 0x0100
 const val ACC_ABSTRACT = 0x0400
 
 object JvmDescriptors {
-    fun countArgs(descriptor: String): Int {
-        var count = 0
-        var i = 1 // skip '('
-        while (i < descriptor.length && descriptor[i] != ')') {
-            when (descriptor[i]) {
-                'L' -> {
-                    i = descriptor.indexOf(';', i)
-                    if (i < 0) return count
-                    count++
-                    i++
-                }
-                '[' -> {
-                    while (i < descriptor.length && descriptor[i] == '[') i++
-                    if (i < descriptor.length && descriptor[i] == 'L') {
-                        i = descriptor.indexOf(';', i)
-                        if (i < 0) return count
-                    }
-                    count++
-                    i++
-                }
-                'J', 'D' -> {
-                    count++
-                    i++
-                }
-                else -> {
-                    count++
-                    i++
-                }
-            }
-        }
-        return count
-    }
+    fun countArgs(descriptor: String): Int =
+        com.example.nativeos.NokiaNativeBridge.jvmCountArgs(descriptor)
 
     fun isWideArg(typeChar: Char): Boolean = typeChar == 'J' || typeChar == 'D'
 
-    fun argTypes(descriptor: String): List<String> {
-        val result = mutableListOf<String>()
-        var i = 1
-        while (i < descriptor.length && descriptor[i] != ')') {
-            val start = i
-            when (descriptor[i]) {
-                'L' -> {
-                    val end = descriptor.indexOf(';', i)
-                    if (end < 0) break
-                    i = end + 1
-                }
-                '[' -> {
-                    while (i < descriptor.length && descriptor[i] == '[') i++
-                    if (i < descriptor.length && descriptor[i] == 'L') {
-                        val end = descriptor.indexOf(';', i)
-                        if (end < 0) break
-                        i = end + 1
-                    } else {
-                        i++
-                    }
-                }
-                else -> i++
-            }
-            result.add(descriptor.substring(start, i))
-        }
-        return result
-    }
+    fun argTypes(descriptor: String): List<String> =
+        com.example.nativeos.NokiaNativeBridge.jvmArgTypes(descriptor)
 
-    fun returnType(descriptor: String): String {
-        val idx = descriptor.indexOf(')')
-        return if (idx >= 0 && idx + 1 < descriptor.length) descriptor.substring(idx + 1) else "V"
-    }
+    fun returnType(descriptor: String): String =
+        com.example.nativeos.NokiaNativeBridge.jvmReturnType(descriptor)
 
     fun defaultValue(descriptor: String): Any? = when (descriptor.firstOrNull()) {
         'I', 'B', 'S', 'C', 'Z' -> 0

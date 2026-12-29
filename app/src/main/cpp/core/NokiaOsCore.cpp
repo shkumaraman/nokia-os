@@ -684,6 +684,156 @@ FileSortOrder NokiaOsCore::fsCycleSortOrder() {
     return fileService_.cycleSortOrder();
 }
 
+JarValidationStatus NokiaOsCore::fsValidateJarSize(uint64_t sizeBytes) noexcept {
+    return NokiaFileManagerService::validateJarSize(sizeBytes);
+}
+
+JarValidationStatus NokiaOsCore::fsValidateJarFile(const std::string& absPath, uint64_t* outSizeBytes) {
+    return NokiaFileManagerService::validateJarFile(absPath, outSizeBytes);
+}
+
+std::string NokiaOsCore::telNormalizePhoneNumber(const std::string& raw) {
+    return NokiaTelephonyService::normalizePhoneNumber(raw);
+}
+
+bool NokiaOsCore::telIsEmergencyNumber(const std::string& raw) {
+    return NokiaTelephonyService::isEmergencyNumber(raw);
+}
+
+bool NokiaOsCore::telIsInternationalNumber(const std::string& raw) {
+    return NokiaTelephonyService::isInternationalNumber(raw);
+}
+
+CallAuthResult NokiaOsCore::telEvaluateCallPolicy(
+    const std::string& rawNumber,
+    bool flightMode,
+    NokiaSimState simState,
+    bool pukBlocked,
+    bool barOutgoing,
+    bool barInternational,
+    bool fixedDialling,
+    bool numberInContacts
+) {
+    return NokiaTelephonyService::evaluateCallPolicy(
+        rawNumber,
+        flightMode,
+        simState,
+        pukBlocked,
+        barOutgoing,
+        barInternational,
+        fixedDialling,
+        numberInContacts
+    );
+}
+
+ParsedMmiCommand NokiaOsCore::telParseMmiCommand(const std::string& raw) {
+    return NokiaTelephonyService::parseMmiCommand(raw);
+}
+
+bool NokiaOsCore::telIsGsm7Text(const std::string& utf8Text) {
+    return NokiaTelephonyService::isGsm7TextUtf8(utf8Text);
+}
+
+SmsSegmentMetrics NokiaOsCore::telCalculateSmsSegments(const std::string& utf8Text) {
+    return NokiaTelephonyService::calculateSmsSegments(utf8Text);
+}
+
+int32_t NokiaOsCore::telEstimateMmsSizeKb(
+    const std::string& subjectUtf8,
+    const std::string& bodyUtf8,
+    int32_t attachmentSizeKb
+) {
+    return NokiaTelephonyService::estimateMmsSizeKb(subjectUtf8, bodyUtf8, attachmentSizeKb);
+}
+
+std::string NokiaOsCore::telBuildVCard21(
+    const std::string& name,
+    const std::string& phone,
+    const std::string& phone2,
+    const std::string& email
+) {
+    return NokiaTelephonyService::buildVCard21(name, phone, phone2, email);
+}
+
+bool NokiaOsCore::permSupportsOneTime(NokiaSandboxPermission perm) noexcept {
+    return NokiaPermissionService::supportsOneTime(perm);
+}
+
+NokiaPermissionDecision NokiaOsCore::permNextDecisionCycle(NokiaPermissionDecision cur) noexcept {
+    return NokiaPermissionService::nextDecisionCycle(cur);
+}
+
+int32_t NokiaOsCore::permMapMidpToken(const std::string& rawToken) {
+    return NokiaPermissionService::mapMidpPermissionToken(rawToken);
+}
+
+std::vector<int32_t> NokiaOsCore::permDeclaredFromManifest(const std::string& rawManifest) {
+    return NokiaPermissionService::declaredPermissionsFromManifest(rawManifest);
+}
+
+void NokiaOsCore::permSetSessionGrant(const std::string& appId, int32_t permId, bool granted) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    permissionService_.setSessionGrant(appId, permId, granted);
+}
+
+bool NokiaOsCore::permHasSessionGrant(const std::string& appId, int32_t permId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return permissionService_.hasSessionGrant(appId, permId);
+}
+
+void NokiaOsCore::permClearSessionForApp(const std::string& appId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    permissionService_.clearSessionForApp(appId);
+}
+
+void NokiaOsCore::permClearAllSessions() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    permissionService_.clearAllSessions();
+}
+
+bool NokiaOsCore::jvmParseClassSerialized(
+    const uint8_t* bytes,
+    size_t size,
+    std::vector<uint8_t>& outSerialized,
+    std::string& outError
+) {
+    JvmClassFile cf;
+    if (!NokiaJvmCore::parseClassFile(bytes, size, cf, outError)) {
+        outSerialized.clear();
+        return false;
+    }
+    outSerialized = NokiaJvmCore::serializeClassFile(cf);
+    return true;
+}
+
+int32_t NokiaOsCore::jvmCountMethodArgs(const std::string& descriptor) {
+    return NokiaJvmCore::countMethodArgs(descriptor);
+}
+
+std::vector<std::string> NokiaOsCore::jvmMethodArgTypes(const std::string& descriptor) {
+    return NokiaJvmCore::methodArgTypes(descriptor);
+}
+
+std::string NokiaOsCore::jvmMethodReturnType(const std::string& descriptor) {
+    return NokiaJvmCore::methodReturnType(descriptor);
+}
+
+int32_t NokiaOsCore::jvmMidpKeyToGameAction(int32_t keyCode) noexcept {
+    return NokiaJvmCore::midpKeyToGameAction(keyCode);
+}
+
+int32_t NokiaOsCore::jvmMidpGameActionToKeyCode(int32_t action) noexcept {
+    return NokiaJvmCore::midpGameActionToKeyCode(action);
+}
+
+std::string NokiaOsCore::jvmMidpKeyName(int32_t keyCode) {
+    return NokiaJvmCore::midpKeyName(keyCode);
+}
+
+std::string NokiaOsCore::jvmHostSuperClass(const std::string& internalName) {
+    return NokiaJvmCore::hostSuperClass(internalName);
+}
+
 void NokiaOsCore::renderAdaptiveCanvas(
     uint32_t* rgbaPixels,
     int32_t stridePixels,

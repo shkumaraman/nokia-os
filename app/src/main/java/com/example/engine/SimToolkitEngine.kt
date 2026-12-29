@@ -1,5 +1,7 @@
 package com.example.engine
 
+import com.example.nativeos.NokiaNativeBridge
+
 sealed interface GsmMmiCommand {
     data object ShowImei : GsmMmiCommand
     data class UnblockPinWithPuk(val puk: String, val newPin: String, val confirmPin: String) : GsmMmiCommand
@@ -35,35 +37,23 @@ data class SimToolkitItem(
 object SimToolkitEngine {
 
     fun parseGsmMmiCommand(raw: String): GsmMmiCommand? {
-        val code = raw.trim().replace(" ", "")
-        if (code == "*#06#") return GsmMmiCommand.ShowImei
-        if (code == "*#21#") return GsmMmiCommand.QueryDivertAll
-        if (code == "##21#") return GsmMmiCommand.CancelDivertAll
-        if (code == "##002#") return GsmMmiCommand.CancelAllDiverts
-        if (code == "*#33#") return GsmMmiCommand.QueryCallBarring
-
-        if (code.startsWith("**05*") && code.endsWith("#")) {
-            val parts = code.removePrefix("**05*").removeSuffix("#").split("*")
-            if (parts.size == 3) {
-                return GsmMmiCommand.UnblockPinWithPuk(parts[0], parts[1], parts[2])
-            }
+        val parsed = NokiaNativeBridge.telParseMmi(raw)
+        return when (parsed.type) {
+            NokiaNativeBridge.MmiCommandType.SHOW_IMEI -> GsmMmiCommand.ShowImei
+            NokiaNativeBridge.MmiCommandType.QUERY_DIVERT_ALL -> GsmMmiCommand.QueryDivertAll
+            NokiaNativeBridge.MmiCommandType.CANCEL_DIVERT_ALL -> GsmMmiCommand.CancelDivertAll
+            NokiaNativeBridge.MmiCommandType.CANCEL_ALL_DIVERTS -> GsmMmiCommand.CancelAllDiverts
+            NokiaNativeBridge.MmiCommandType.QUERY_CALL_BARRING -> GsmMmiCommand.QueryCallBarring
+            NokiaNativeBridge.MmiCommandType.UNBLOCK_PIN_PUK ->
+                GsmMmiCommand.UnblockPinWithPuk(parsed.arg1, parsed.arg2, parsed.arg3)
+            NokiaNativeBridge.MmiCommandType.CHANGE_PIN ->
+                GsmMmiCommand.ChangePin(parsed.arg1, parsed.arg2, parsed.arg3)
+            NokiaNativeBridge.MmiCommandType.ACTIVATE_DIVERT_ALL ->
+                GsmMmiCommand.ActivateDivertAll(parsed.arg1)
+            NokiaNativeBridge.MmiCommandType.USSD_CODE ->
+                GsmMmiCommand.UssdServiceCode(parsed.arg1)
+            NokiaNativeBridge.MmiCommandType.NONE -> null
         }
-        if (code.startsWith("**04*") && code.endsWith("#")) {
-            val parts = code.removePrefix("**04*").removeSuffix("#").split("*")
-            if (parts.size == 3) {
-                return GsmMmiCommand.ChangePin(parts[0], parts[1], parts[2])
-            }
-        }
-        if (code.startsWith("**21*") && code.endsWith("#")) {
-            val target = code.removePrefix("**21*").removeSuffix("#").trim()
-            if (target.isNotEmpty()) {
-                return GsmMmiCommand.ActivateDivertAll(target)
-            }
-        }
-        if ((code.startsWith("*") || code.startsWith("#")) && code.endsWith("#") && code.length in 3..24) {
-            return GsmMmiCommand.UssdServiceCode(code)
-        }
-        return null
     }
 
     fun buildStkRootMenu(

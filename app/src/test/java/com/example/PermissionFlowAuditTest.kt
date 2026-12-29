@@ -128,16 +128,21 @@ class PermissionFlowAuditTest {
             )
             assertEquals(com.example.j2me.HostCallResult.Handled(0), deniedPlatformReq)
 
-            val deniedPlayer = denyBridge.invokeHostMethod(
-                owner = "javax/microedition/media/Manager",
-                name = "createPlayer",
-                descriptor = "(Ljava/lang/String;)Ljavax/microedition/media/Player;",
-                receiver = null,
-                args = arrayOf("capture://video"),
-                isStatic = true,
-                isSpecial = false
-            )
-            assertEquals(com.example.j2me.HostCallResult.Handled(null), deniedPlayer)
+            var createPlayerThrewSecurity = false
+            try {
+                denyBridge.invokeHostMethod(
+                    owner = "javax/microedition/media/Manager",
+                    name = "createPlayer",
+                    descriptor = "(Ljava/lang/String;)Ljavax/microedition/media/Player;",
+                    receiver = null,
+                    args = arrayOf("capture://video"),
+                    isStatic = true,
+                    isSpecial = false
+                )
+            } catch (t: com.example.j2me.JvmThrowable) {
+                createPlayerThrewSecurity = t.obj.className == "java/lang/SecurityException"
+            }
+            org.junit.Assert.assertTrue("Expected SecurityException for denied createPlayer", createPlayerThrewSecurity)
 
             var promptedToken: String? = null
             var beepCount = 0

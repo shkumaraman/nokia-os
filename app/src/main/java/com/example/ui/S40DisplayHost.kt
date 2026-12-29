@@ -158,6 +158,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val dialogInput by vm.dialogInput.collectAsStateWithLifecycle()
     val dialogTimeAmPm by vm.dialogTimeAmPm.collectAsStateWithLifecycle()
     val storageRevision by vm.storageRevision.collectAsStateWithLifecycle()
+    val fileClipboard by vm.fileClipboard.collectAsStateWithLifecycle()
     var activeFileStorage by remember { mutableStateOf("Phone") }
     val pendingPerm by vm.pendingPermission.collectAsStateWithLifecycle()
     val selectedPermIdx by vm.selectedPermissionIdx.collectAsStateWithLifecycle()
@@ -458,13 +459,20 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 it.folder == s.folder && (fileSearchQuery.isBlank() || it.name.contains(fileSearchQuery, ignoreCase = true))
             }
             is S40Screen.FileManagerHome -> {
-                val sdPresent = com.example.engine.S40SystemActions.readRemovableSdCard(context) != null
-                val effStorage = if (activeFileStorage == "MemoryCard" && sdPresent) "MemoryCard" else "Phone"
-                FileStorageEngine.listAllFolders(context, effStorage).size
+                val sdCard = com.example.engine.S40SystemActions.readRemovableSdCard(context)
+                val effStorage = if (activeFileStorage == "MemoryCard" && sdCard != null) "MemoryCard" else "Phone"
+                com.example.ui.screens.buildFileManagerHomeRows(context, effStorage, sdCard).size
             }
-            is S40Screen.FileManagerFolder -> files.count {
-                val stMatch = it.storage == s.storage || (s.storage == "Phone" && it.storage.isBlank())
-                it.folder == s.folder && stMatch && (fileSearchQuery.isBlank() || it.name.contains(fileSearchQuery, ignoreCase = true))
+            is S40Screen.FileManagerFolder -> {
+                FileStorageEngine.listDirectoryEntries(
+                    context = context,
+                    relPath = s.folder,
+                    storage = s.storage,
+                    dbFiles = files,
+                    sortMode = fileSortMode,
+                    searchQuery = fileSearchQuery,
+                    includeDirectories = true
+                ).size
             }
             is S40Screen.MediaHome -> 6
             is S40Screen.EqualizerSettings -> 7
@@ -1566,43 +1574,84 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.FileManagerHome -> {
                 val sdCard = com.example.engine.S40SystemActions.readRemovableSdCard(context)
                 val effStorage = if (activeFileStorage == "MemoryCard" && sdCard != null) "MemoryCard" else "Phone"
-                val allFolders = FileStorageEngine.listAllFolders(context, effStorage)
-                val folder = allFolders[selectedIndex.coerceIn(0, (allFolders.size - 1).coerceAtLeast(0))]
-                val isCustomFolder = !FileStorageEngine.isBuiltInFolder(folder)
+                val rows = com.example.ui.screens.buildFileManagerHomeRows(context, effStorage, sdCard)
+                val row = rows.getOrNull(selectedIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0)))
                 if (isLeftSoft) {
+                    val targetStorage = when (row) {
+                        is com.example.ui.screens.FileManagerHomeRow.StorageDrive -> row.storageId
+                        else -> effStorage
+                    }
+                    val targetPastePath = when (row) {
+                        is com.example.ui.screens.FileManagerHomeRow.FolderRow -> row.folderKey
+                        else -> ""
+                    }
                     vm.setContextMenu(
                         buildList {
-                            add(ContextOption("open", "Open") {
-                                vm.clearFileSearch()
-                                vm.navigateTo(S40Screen.FileManagerFolder(folder, effStorage))
-                            })
+                            when (row) {
+                                is com.example.ui.screens.FileManagerHomeRow.StorageDrive -> {
+                                    add(ContextOption("open_root", "Open ${row.label} /") {
+                                        activeFileStorage = row.storageId
+                                        vm.clearFileSearch()
+                                        vm.navigateTo(S40Screen.FileManagerFolder("", row.storageId))
+                                    })
+                                }
+                                is com.example.ui.screens.FileManagerHomeRow.FolderRow -> {
+                                    add(ContextOption("open", "Open") {
+                                        vm.clearFileSearch()
+                                        vm.navigateTo(S40Screen.FileManagerFolder(row.folderKey, effStorage))
+                                    })
+                                }
+                                null -> Unit
+                            }
+                            if (fileClipboard.hasItem) {
+                                val pasteLbl = if (row is com.example.ui.screens.FileManagerHomeRow.FolderRow) {
+                                    "Paste in ${row.label}"
+                                } else {
+                                    "Paste in root /"
+                                }
+                                add(ContextOption("paste", pasteLbl) {
+                                    vm.pasteClipboard(targetStorage, targetPastePath)
+                                })
+                                add(ContextOption("clr_clip", "Clear clipboard") {
+                                    vm.clearFileClipboard()
+                                })
+                            }
                             add(ContextOption("new_dir", "New folder") {
+                                val stLabel = if (targetStorage == "MemoryCard" && sdCard != null) sdCard.label else "Phone memory"
                                 vm.showDialog(
-                                    S40Dialog("New folder", "Create folder on ${if (effStorage == "MemoryCard" && sdCard != null) sdCard.label else "Phone memory"}:", isInput = true, inputLabel = "Folder name", inputInitial = "", onConfirmText = { name ->
-                                        if (name.isNotBlank()) vm.createFolder(name, effStorage)
+                                    S40Dialog("New folder", "Create folder on $stLabel:", isInput = true, inputLabel = "Folder name", inputInitial = "", onConfirmText = { name ->
+                                        if (name.isNotBlank()) vm.createFolder(name, targetStorage, "")
                                     })
                                 )
                             })
-                            if (isCustomFolder) {
-                                add(ContextOption("ren_dir", "Rename folder") {
-                                    vm.showDialog(
-                                        S40Dialog("Rename folder", "", isInput = true, inputLabel = "Folder name", inputInitial = folder, onConfirmText = { newName ->
-                                            if (newName.isNotBlank()) vm.renameFolder(folder, newName, effStorage)
-                                        })
-                                    )
+                            if (row is com.example.ui.screens.FileManagerHomeRow.FolderRow) {
+                                add(ContextOption("copy_dir", "Copy folder") {
+                                    vm.setFileClipboardForFolder(row.folderKey, effStorage, isCut = false)
                                 })
-                                add(ContextOption("del_dir", "Delete folder") {
-                                    vm.showDialog(
-                                        S40Dialog("Delete folder", "Delete '$folder' and its contents?", isConfirm = true, onConfirm = {
-                                            vm.deleteFolder(folder, effStorage)
-                                        })
-                                    )
-                                })
+                                if (row.isCustom) {
+                                    add(ContextOption("cut_dir", "Cut folder (Move)") {
+                                        vm.setFileClipboardForFolder(row.folderKey, effStorage, isCut = true)
+                                    })
+                                    add(ContextOption("ren_dir", "Rename folder") {
+                                        vm.showDialog(
+                                            S40Dialog("Rename folder", "", isInput = true, inputLabel = "Folder name", inputInitial = row.folderKey, onConfirmText = { newName ->
+                                                if (newName.isNotBlank()) vm.renameFolder(row.folderKey, newName, effStorage)
+                                            })
+                                        )
+                                    })
+                                    add(ContextOption("del_dir", "Delete folder") {
+                                        vm.showDialog(
+                                            S40Dialog("Delete folder", "Delete '${row.folderKey}' and its contents?", isConfirm = true, onConfirm = {
+                                                vm.deleteFolder(row.folderKey, effStorage)
+                                            })
+                                        )
+                                    })
+                                }
                             }
                             if (sdCard != null) {
                                 val nextStorage = if (effStorage == "MemoryCard") "Phone" else "MemoryCard"
                                 val nextLabel = if (nextStorage == "MemoryCard") sdCard.label else "Phone memory"
-                                add(ContextOption("switch_st", "Open $nextLabel") {
+                                add(ContextOption("switch_st", "Switch to $nextLabel") {
                                     activeFileStorage = nextStorage
                                     vm.setSelectedIndex(0)
                                 })
@@ -1628,8 +1677,18 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         }
                     )
                 } else {
-                    vm.clearFileSearch()
-                    vm.navigateTo(S40Screen.FileManagerFolder(folder, effStorage))
+                    when (row) {
+                        is com.example.ui.screens.FileManagerHomeRow.StorageDrive -> {
+                            activeFileStorage = row.storageId
+                            vm.clearFileSearch()
+                            vm.navigateTo(S40Screen.FileManagerFolder("", row.storageId))
+                        }
+                        is com.example.ui.screens.FileManagerHomeRow.FolderRow -> {
+                            vm.clearFileSearch()
+                            vm.navigateTo(S40Screen.FileManagerFolder(row.folderKey, effStorage))
+                        }
+                        null -> Unit
+                    }
                 }
             }
             is S40Screen.FileManagerFolder, is S40Screen.GalleryFolder -> {
@@ -1642,25 +1701,100 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     is S40Screen.GalleryFolder -> s.storage
                 }
                 val isFileMgr = s is S40Screen.FileManagerFolder
-                val filtered = files.filter { item ->
-                    val stMatch = storageName == "All" || item.storage == storageName || (storageName == "Phone" && item.storage.isBlank())
-                    item.folder == folderName && stMatch &&
-                        (fileSearchQuery.isBlank() || item.name.contains(fileSearchQuery, ignoreCase = true))
-                }
-                val list = when (fileSortMode) {
-                    com.example.viewmodel.FileSortMode.NAME -> filtered.sortedBy { it.name.lowercase(Locale.US) }
-                    com.example.viewmodel.FileSortMode.SIZE -> filtered.sortedByDescending { it.sizeKb }
-                    com.example.viewmodel.FileSortMode.DATE -> filtered.sortedByDescending { it.createdAt }
-                }
-                val f = list.getOrNull(selectedIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0)))
+                val entries = FileStorageEngine.listDirectoryEntries(
+                    context = context,
+                    relPath = folderName,
+                    storage = storageName,
+                    dbFiles = files,
+                    sortMode = fileSortMode,
+                    searchQuery = fileSearchQuery,
+                    includeDirectories = isFileMgr
+                )
+                val entry = entries.getOrNull(selectedIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)))
+                val dirEntry = entry as? com.example.engine.FileBrowserEntry.Directory
+                val f = (entry as? com.example.engine.FileBrowserEntry.FileItem)?.entity
+                val list = entries.filterIsInstance<com.example.engine.FileBrowserEntry.FileItem>().map { it.entity }
                 val isJar = f?.name?.endsWith(".jar", ignoreCase = true) == true
                 val isJad = f?.name?.endsWith(".jad", ignoreCase = true) == true
                 val isJavaPkg = isJar || isJad
                 val sdCard = com.example.engine.S40SystemActions.readRemovableSdCard(context)
                 val targetStorageForNew = if (storageName == "MemoryCard" && sdCard != null) "MemoryCard" else "Phone"
+                val normCurrentFolder = FileStorageEngine.sanitizeFolderPath(folderName)
+                val isCustomCurrentFolder = normCurrentFolder.isNotBlank() && !FileStorageEngine.isBuiltInFolder(normCurrentFolder)
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         buildList {
+                            if (dirEntry != null) {
+                                add(ContextOption("open_dir", "Open folder") {
+                                    vm.clearFileSearch()
+                                    vm.navigateTo(S40Screen.FileManagerFolder(dirEntry.relPath, dirEntry.storage))
+                                })
+                                if (fileClipboard.hasItem) {
+                                    add(ContextOption("paste_in", "Paste inside ${dirEntry.name}") {
+                                        vm.pasteClipboard(dirEntry.storage, dirEntry.relPath)
+                                    })
+                                    add(ContextOption("paste", "Paste here") {
+                                        vm.pasteClipboard(targetStorageForNew, normCurrentFolder)
+                                    })
+                                    add(ContextOption("clr_clip", "Clear clipboard") {
+                                        vm.clearFileClipboard()
+                                    })
+                                }
+                                add(ContextOption("copy_dir", "Copy") {
+                                    vm.setFileClipboardForFolder(dirEntry.relPath, dirEntry.storage, isCut = false)
+                                })
+                                if (!dirEntry.isBuiltIn) {
+                                    add(ContextOption("cut_dir", "Cut (Move)") {
+                                        vm.setFileClipboardForFolder(dirEntry.relPath, dirEntry.storage, isCut = true)
+                                    })
+                                    add(ContextOption("ren_dir", "Rename") {
+                                        vm.showDialog(
+                                            S40Dialog("Rename folder", "", isInput = true, inputLabel = "Folder name", inputInitial = dirEntry.name, onConfirmText = { newName ->
+                                                if (newName.isNotBlank()) vm.renameFolder(dirEntry.relPath, newName, dirEntry.storage)
+                                            })
+                                        )
+                                    })
+                                    add(ContextOption("mv_dir", "Move to folder") {
+                                        val phoneDirs = listOf("" to "Phone root /") +
+                                            FileStorageEngine.listAllSubdirectories(context, "Phone")
+                                                .map { it to "Phone / $it" }
+                                        val sdDirs = if (sdCard != null) {
+                                            listOf("" to "${sdCard.label} root /") +
+                                                FileStorageEngine.listAllSubdirectories(context, "MemoryCard")
+                                                    .map { it to "${sdCard.label} / $it" }
+                                        } else emptyList()
+                                        val allTargets = (phoneDirs.map { Triple("Phone", it.first, it.second) } +
+                                            sdDirs.map { Triple("MemoryCard", it.first, it.second) })
+                                            .filterNot { (st, rel, _) ->
+                                                st == dirEntry.storage && (rel == dirEntry.relPath || rel.startsWith("${dirEntry.relPath}/"))
+                                            }
+                                        vm.setContextMenu(
+                                            allTargets.map { (st, rel, lbl) ->
+                                                ContextOption("mvdir_${st}_$rel", lbl) {
+                                                    vm.moveFolderTo(dirEntry.relPath, dirEntry.storage, rel, st)
+                                                }
+                                            }
+                                        )
+                                    })
+                                    add(ContextOption("del_dir", "Delete") {
+                                        vm.showDialog(
+                                            S40Dialog("Delete folder", "Delete '${dirEntry.name}' and its contents?", isConfirm = true, onConfirm = {
+                                                vm.deleteFolder(dirEntry.relPath, dirEntry.storage)
+                                            })
+                                        )
+                                    })
+                                }
+                                add(ContextOption("det_dir", "Details") {
+                                    val stLabel = if (dirEntry.storage == "MemoryCard") (sdCard?.label ?: "Memory card") else "Phone memory"
+                                    val dateText = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US).format(java.util.Date(dirEntry.modifiedAt))
+                                    vm.showDialog(
+                                        S40Dialog(
+                                            dirEntry.name,
+                                            "Path: ${dirEntry.relPath}\nStorage: $stLabel\nItems: ${dirEntry.childCount}\nType: ${if (dirEntry.isBuiltIn) "System folder" else "User folder"}\nModified: $dateText"
+                                        )
+                                    )
+                                })
+                            }
                             if (f != null && isJavaPkg) {
                                 add(ContextOption("inst", "Install app / game") {
                                     if (isJar) vm.installJarFile(f) else vm.installJadFile(f)
@@ -1695,12 +1829,85 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         }
                                     })
                                 }
+                                if (isFileMgr && fileClipboard.hasItem) {
+                                    add(ContextOption("paste", "Paste here") {
+                                        vm.pasteClipboard(targetStorageForNew, normCurrentFolder)
+                                    })
+                                    add(ContextOption("clr_clip", "Clear clipboard") {
+                                        vm.clearFileClipboard()
+                                    })
+                                }
+                                add(ContextOption("copy_clip", "Copy") {
+                                    vm.setFileClipboardForFile(f, isCut = false)
+                                })
+                                add(ContextOption("cut_clip", "Cut (Move)") {
+                                    vm.setFileClipboardForFile(f, isCut = true)
+                                })
+                                add(ContextOption("dup", "Duplicate here") { vm.copyFile(f) })
+                                add(ContextOption("ren", "Rename") {
+                                    vm.showDialog(
+                                        S40Dialog("Rename", "", isInput = true, inputLabel = "Name", inputInitial = f.name, onConfirmText = {
+                                            if (it.isNotBlank()) vm.renameFile(f, it.trim())
+                                        })
+                                    )
+                                })
+                                add(ContextOption("move", "Move to folder") {
+                                    val phoneTargets = (listOf("" to "Phone root /") +
+                                        FileStorageEngine.listAllSubdirectories(context, "Phone")
+                                            .map { it to "Phone / $it" })
+                                        .map { Triple("Phone", it.first, it.second) }
+                                    val sdTargets = if (sdCard != null) {
+                                        (listOf("" to "${sdCard.label} root /") +
+                                            FileStorageEngine.listAllSubdirectories(context, "MemoryCard")
+                                                .map { it to "${sdCard.label} / $it" })
+                                            .map { Triple("MemoryCard", it.first, it.second) }
+                                    } else emptyList()
+                                    val curSt = f.storage.ifBlank { "Phone" }
+                                    val curDir = FileStorageEngine.sanitizeFolderPath(f.folder)
+                                    val targets = (phoneTargets + sdTargets).filterNot { (st, rel, _) ->
+                                        st == curSt && rel == curDir
+                                    }
+                                    vm.setContextMenu(
+                                        targets.map { (st, rel, lbl) ->
+                                            ContextOption("mv_${st}_$rel", lbl) {
+                                                vm.moveFileToFolder(f, rel, st)
+                                            }
+                                        }
+                                    )
+                                })
+                                add(ContextOption("det", "Details") {
+                                    val dateText = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US).format(java.util.Date(f.createdAt))
+                                    val stLabel = if (f.storage == "MemoryCard") (sdCard?.label ?: "Memory card") else "Phone memory"
+                                    val locLabel = if (FileStorageEngine.sanitizeFolderPath(f.folder).isEmpty()) "Root /" else FileStorageEngine.sanitizeFolderPath(f.folder)
+                                    vm.showDialog(
+                                        S40Dialog(
+                                            f.name,
+                                            "Path: $locLabel\nStorage: $stLabel\nSize: ${FileStorageEngine.formatSize(f.sizeKb)}\nType: ${f.mimeType}\nDate: $dateText"
+                                        )
+                                    )
+                                })
+                                add(ContextOption("del", "Delete") {
+                                    vm.showDialog(
+                                        S40Dialog("Delete file", "Delete ${f.name}?", isConfirm = true, onConfirm = {
+                                            vm.deleteFile(f)
+                                        })
+                                    )
+                                })
+                            }
+                            if (dirEntry == null && f == null && isFileMgr && fileClipboard.hasItem) {
+                                add(ContextOption("paste", "Paste here") {
+                                    vm.pasteClipboard(targetStorageForNew, normCurrentFolder)
+                                })
+                                add(ContextOption("clr_clip", "Clear clipboard") {
+                                    vm.clearFileClipboard()
+                                })
                             }
                             if (isFileMgr) {
                                 add(ContextOption("new_dir", "New folder") {
+                                    val parentLabel = if (normCurrentFolder.isEmpty()) "root /" else normCurrentFolder
                                     vm.showDialog(
-                                        S40Dialog("New folder", "Folder name:", isInput = true, inputLabel = "Folder name", inputInitial = "", onConfirmText = { name ->
-                                            if (name.isNotBlank()) vm.createFolder(name, targetStorageForNew)
+                                        S40Dialog("New folder", "Create inside $parentLabel:", isInput = true, inputLabel = "Folder name", inputInitial = "", onConfirmText = { name ->
+                                            if (name.isNotBlank()) vm.createFolder(name, targetStorageForNew, normCurrentFolder)
                                         })
                                     )
                                 })
@@ -1708,7 +1915,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             add(ContextOption("new_txt", "New text file") {
                                 vm.showDialog(
                                     S40Dialog("New text file", "File name:", isInput = true, inputLabel = "note.txt", inputInitial = "note.txt", onConfirmText = { name ->
-                                        if (name.isNotBlank()) vm.createGalleryFolderFile(name.trim(), folderName, targetStorageForNew)
+                                        if (name.isNotBlank()) vm.createGalleryFolderFile(name.trim(), normCurrentFolder, targetStorageForNew)
                                     })
                                 )
                             })
@@ -1723,74 +1930,30 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             if (fileSearchQuery.isNotBlank()) {
                                 add(ContextOption("clr_search", "Clear filter") { vm.clearFileSearch() })
                             }
-                            if (folderName == "Images") {
+                            if (normCurrentFolder == "Images") {
                                 add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
                             }
-                            if (isFileMgr && !FileStorageEngine.isBuiltInFolder(folderName)) {
-                                add(ContextOption("ren_dir", "Rename folder") {
+                            if (isFileMgr && isCustomCurrentFolder) {
+                                val currentBaseName = normCurrentFolder.substringAfterLast('/')
+                                add(ContextOption("ren_cur_dir", "Rename current folder") {
                                     vm.showDialog(
-                                        S40Dialog("Rename folder", "", isInput = true, inputLabel = "Folder name", inputInitial = folderName, onConfirmText = { newName ->
+                                        S40Dialog("Rename folder", "", isInput = true, inputLabel = "Folder name", inputInitial = currentBaseName, onConfirmText = { newName ->
                                             if (newName.isNotBlank()) {
                                                 val clean = FileStorageEngine.sanitizeFolderName(newName)
                                                 if (clean.isNotBlank()) {
-                                                    vm.renameFolder(folderName, clean, targetStorageForNew)
-                                                    vm.navigateBack()
+                                                    vm.renameFolder(normCurrentFolder, clean, targetStorageForNew) { _ ->
+                                                        vm.navigateBack()
+                                                    }
                                                 }
                                             }
                                         })
                                     )
                                 })
-                                add(ContextOption("del_dir", "Delete folder") {
+                                add(ContextOption("del_cur_dir", "Delete current folder") {
                                     vm.showDialog(
-                                        S40Dialog("Delete folder", "Delete '$folderName' and its contents?", isConfirm = true, onConfirm = {
-                                            vm.deleteFolder(folderName, targetStorageForNew)
+                                        S40Dialog("Delete folder", "Delete '$currentBaseName' and its contents?", isConfirm = true, onConfirm = {
+                                            vm.deleteFolder(normCurrentFolder, targetStorageForNew)
                                             vm.navigateBack()
-                                        })
-                                    )
-                                })
-                            }
-                            if (f != null) {
-                                add(ContextOption("ren", "Rename") {
-                                    vm.showDialog(
-                                        S40Dialog("Rename", "", isInput = true, inputLabel = "Name", inputInitial = f.name, onConfirmText = {
-                                            if (it.isNotBlank()) vm.renameFile(f, it.trim())
-                                        })
-                                    )
-                                })
-                                add(ContextOption("copy", "Copy") { vm.copyFile(f) })
-                                add(ContextOption("move", "Move to folder") {
-                                    val targets = FileStorageEngine.listAllFolders(context, targetStorageForNew).filter { it != f.folder }
-                                    vm.setContextMenu(
-                                        buildList {
-                                            targets.forEach { dest ->
-                                                add(ContextOption("mv_$dest", FileStorageEngine.folderDisplayName(dest)) {
-                                                    vm.moveFileToFolder(f, dest, targetStorageForNew)
-                                                })
-                                            }
-                                            if (sdCard != null) {
-                                                val otherSt = if (f.storage == "MemoryCard") "Phone" else "MemoryCard"
-                                                val otherLbl = if (otherSt == "MemoryCard") "Move to ${sdCard.label}" else "Move to Phone"
-                                                add(ContextOption("mv_st_$otherSt", otherLbl) {
-                                                    vm.moveFileToFolder(f, f.folder, otherSt)
-                                                })
-                                            }
-                                        }
-                                    )
-                                })
-                                add(ContextOption("det", "Details") {
-                                    val dateText = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US).format(java.util.Date(f.createdAt))
-                                    val stLabel = if (f.storage == "MemoryCard") (sdCard?.label ?: "Memory card") else "Phone memory"
-                                    vm.showDialog(
-                                        S40Dialog(
-                                            f.name,
-                                            "Folder: ${FileStorageEngine.folderDisplayName(f.folder)}\nStorage: $stLabel\nSize: ${FileStorageEngine.formatSize(f.sizeKb)}\nType: ${f.mimeType}\nDate: $dateText"
-                                        )
-                                    )
-                                })
-                                add(ContextOption("del", "Delete") {
-                                    vm.showDialog(
-                                        S40Dialog("Delete file", "Delete ${f.name}?", isConfirm = true, onConfirm = {
-                                            vm.deleteFile(f)
                                         })
                                     )
                                 })
@@ -1798,8 +1961,15 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         }
                     )
                 } else {
-                    if (f != null) {
-                        vm.openMediaFile(f)
+                    when (entry) {
+                        is com.example.engine.FileBrowserEntry.Directory -> {
+                            vm.clearFileSearch()
+                            vm.navigateTo(S40Screen.FileManagerFolder(entry.relPath, entry.storage))
+                        }
+                        is com.example.engine.FileBrowserEntry.FileItem -> {
+                            vm.openMediaFile(entry.entity)
+                        }
+                        null -> Unit
                     }
                 }
             }
@@ -3314,8 +3484,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         val headerTitle = when (val s = screen) {
                             is S40Screen.SimServices -> vm.currentStkMenu().first
                             is S40Screen.FileManagerFolder -> {
-                                val base = FileStorageEngine.folderDisplayName(s.folder)
-                                if (s.storage == "MemoryCard") "$base (SD)" else base
+                                val norm = FileStorageEngine.sanitizeFolderPath(s.folder)
+                                if (norm.isEmpty()) {
+                                    if (s.storage == "MemoryCard") "SD card" else "Phone memory"
+                                } else {
+                                    val base = FileStorageEngine.folderDisplayName(norm)
+                                    if (s.storage == "MemoryCard") "$base (SD)" else base
+                                }
                             }
                             is S40Screen.AppPermissionDetail -> j2meApps.find { it.id == s.appId }?.name ?: s.title
                             else -> screen.title
@@ -4344,6 +4519,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     activeStorage = activeFileStorage,
                                     storageRevision = storageRevision,
+                                    fileClipboard = fileClipboard,
                                     onSelectStorage = { st ->
                                         activeFileStorage = st
                                         vm.setSelectedIndex(0)
@@ -4362,7 +4538,15 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     sortMode = fileSortMode,
                                     searchQuery = fileSearchQuery,
                                     storage = cur.storage,
+                                    storageRevision = storageRevision,
+                                    includeDirectories = true,
+                                    fileClipboard = fileClipboard,
+                                    onSyncDirectory = { dir, st -> vm.syncDirectoryFiles(dir, st) },
                                     onSelect = { vm.setSelectedIndex(it) },
+                                    onOpenDirectory = { dir, st ->
+                                        vm.clearFileSearch()
+                                        vm.navigateTo(S40Screen.FileManagerFolder(dir, st))
+                                    },
                                     onOpenFile = { f -> vm.openMediaFile(f) }
                                 )
                                 is S40Screen.FileDetail -> {
@@ -4964,17 +5148,17 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             is S40Screen.FileManagerFolder -> curScreen.storage
                             is S40Screen.GalleryFolder -> curScreen.storage
                         }
-                        val filtered = files.filter { item ->
-                            val stMatch = storageName == "All" || item.storage == storageName || (storageName == "Phone" && item.storage.isBlank())
-                            item.folder == folderName && stMatch &&
-                                (fileSearchQuery.isBlank() || item.name.contains(fileSearchQuery, ignoreCase = true))
-                        }
-                        val sorted = when (fileSortMode) {
-                            com.example.viewmodel.FileSortMode.NAME -> filtered.sortedBy { it.name.lowercase(Locale.US) }
-                            com.example.viewmodel.FileSortMode.SIZE -> filtered.sortedByDescending { it.sizeKb }
-                            com.example.viewmodel.FileSortMode.DATE -> filtered.sortedByDescending { it.createdAt }
-                        }
-                        val curFile = sorted.getOrNull(selectedIndex.coerceIn(0, (sorted.size - 1).coerceAtLeast(0)))
+                        val entries = FileStorageEngine.listDirectoryEntries(
+                            context = context,
+                            relPath = folderName,
+                            storage = storageName,
+                            dbFiles = files,
+                            sortMode = fileSortMode,
+                            searchQuery = fileSearchQuery,
+                            includeDirectories = curScreen is S40Screen.FileManagerFolder
+                        )
+                        val curEntry = entries.getOrNull(selectedIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0)))
+                        val curFile = (curEntry as? com.example.engine.FileBrowserEntry.FileItem)?.entity
                         curFile?.name?.let { it.endsWith(".jar", true) || it.endsWith(".jad", true) } == true
                     }
                     is S40Screen.FileDetail -> {

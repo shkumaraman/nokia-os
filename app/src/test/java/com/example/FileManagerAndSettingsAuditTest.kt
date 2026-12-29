@@ -118,4 +118,168 @@ class FileManagerAndSettingsAuditTest {
         composeRule.onNodeWithTag("app_detail_reset_perms_button").assertIsDisplayed()
         composeRule.onNodeWithTag("app_detail_uninstall_button").assertIsDisplayed()
     }
+
+    @Test
+    fun fileManagerHome_startsWithSelectableStorageDriveAndListsCustomFolders() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val created = FileStorageEngine.createFolderOnDisk(ctx, "UserDocs")
+        assertNotNull(created)
+        try {
+            val rows = com.example.ui.screens.buildFileManagerHomeRows(ctx, "Phone", null)
+            assertTrue(rows.isNotEmpty())
+            val first = rows.first()
+            assertTrue(first is com.example.ui.screens.FileManagerHomeRow.StorageDrive)
+            assertEquals("Phone", (first as com.example.ui.screens.FileManagerHomeRow.StorageDrive).storageId)
+            assertTrue(
+                rows.any {
+                    it is com.example.ui.screens.FileManagerHomeRow.FolderRow && it.folderKey == "UserDocs"
+                }
+            )
+        } finally {
+            FileStorageEngine.deleteFolderOnDisk(ctx, "UserDocs")
+        }
+    }
+
+    @Test
+    fun fileManagerRootAndClipboard_supportCopyMoveRenamePasteDelete() {
+        val ctx = RuntimeEnvironment.getApplication()
+        FileStorageEngine.syncNativeStorageRoots(ctx)
+        val srcDir = FileStorageEngine.createFolderOnDisk(ctx, "AlphaDir", "Phone", "")
+        val dstDir = FileStorageEngine.createFolderOnDisk(ctx, "BetaDir", "Phone", "")
+        assertNotNull(srcDir)
+        assertNotNull(dstDir)
+        try {
+            val saved = FileStorageEngine.writeTextFile(ctx, "AlphaDir", "hello.txt", "nokia os", "Phone")
+            assertTrue(saved.exists())
+
+            // Root index exposes both custom folders alongside built-in folders
+            val rootEntries = FileStorageEngine.listDirectoryEntries(
+                context = ctx,
+                relPath = "",
+                storage = "Phone",
+                dbFiles = emptyList(),
+                sortMode = com.example.viewmodel.FileSortMode.NAME,
+                includeDirectories = true
+            )
+            assertTrue(rootEntries.any { it is com.example.engine.FileBrowserEntry.Directory && it.relPath == "AlphaDir" })
+            assertTrue(rootEntries.any { it is com.example.engine.FileBrowserEntry.Directory && it.relPath == "BetaDir" })
+
+            // Rename via context-aware OS bridge overload
+            val renamed = FileStorageEngine.renameFileOnDisk(ctx, saved.absolutePath, "renamed.txt")
+            assertNotNull(renamed)
+            assertEquals("renamed.txt", renamed!!.name)
+
+            // Copy -> Paste preserves source and clipboard
+            com.example.nativeos.NokiaNativeBridge.fsSetClipboard(
+                com.example.nativeos.NokiaNativeBridge.FileClipboardOp.COPY,
+                "Phone",
+                "AlphaDir/renamed.txt",
+                "renamed.txt",
+                false
+            )
+            val copiedRel = com.example.nativeos.NokiaNativeBridge.fsPasteClipboard("Phone", "BetaDir")
+            assertEquals("BetaDir/renamed.txt", copiedRel)
+            assertTrue(com.example.nativeos.NokiaNativeBridge.fsClipboard().hasItem)
+
+            // Move (Cut) -> Paste removes source and clears clipboard
+            com.example.nativeos.NokiaNativeBridge.fsSetClipboard(
+                com.example.nativeos.NokiaNativeBridge.FileClipboardOp.MOVE,
+                "Phone",
+                "AlphaDir/renamed.txt",
+                "renamed.txt",
+                false
+            )
+            val movedRel = com.example.nativeos.NokiaNativeBridge.fsPasteClipboard("Phone", "Others")
+            assertEquals("Others/renamed.txt", movedRel)
+            assertFalse(com.example.nativeos.NokiaNativeBridge.fsClipboard().hasItem)
+            assertFalse(renamed.exists())
+            assertTrue(FileStorageEngine.deleteFileOnDisk(ctx, java.io.File(FileStorageEngine.rootDir(ctx), "Others/renamed.txt").absolutePath))
+        } finally {
+            com.example.nativeos.NokiaNativeBridge.fsClearClipboard()
+            FileStorageEngine.deleteFolderOnDisk(ctx, "AlphaDir", "Phone")
+            FileStorageEngine.deleteFolderOnDisk(ctx, "BetaDir", "Phone")
+        }
+    }
+
+    @Test
+    fun nokiaOsJarValidation_enforces32MbCap() {
+        val cap = com.example.nativeos.NokiaNativeBridge.MAX_JAR_FILE_BYTES
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.MISSING_OR_EMPTY,
+            com.example.nativeos.NokiaNativeBridge.fsValidateJarSize(0L)
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.OK,
+            com.example.nativeos.NokiaNativeBridge.fsValidateJarSize(cap)
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.JarValidationStatus.TOO_LARGE,
+            com.example.nativeos.NokiaNativeBridge.fsValidateJarSize(cap + 1L)
+        )
+    }
+
+    @Test
+    fun nokiaOsTelephonyAndPermissions_enforcePolicyAndMmiParsing() {
+        val bridge = com.example.nativeos.NokiaNativeBridge
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.CallAuthResult.ALLOW_EMERGENCY,
+            bridge.telEvaluateCall(
+                "112",
+                false,
+                com.example.nativeos.NokiaNativeBridge.SimStateId.ABSENT,
+                true,
+                true,
+                true,
+                true,
+                false
+            )
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.CallAuthResult.ERR_BARRED_INTERNATIONAL,
+            bridge.telEvaluateCall(
+                "+441234",
+                false,
+                com.example.nativeos.NokiaNativeBridge.SimStateId.READY,
+                false,
+                false,
+                true,
+                false,
+                true
+            )
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.CallAuthResult.ERR_MMI_COMMAND,
+            bridge.telEvaluateCall(
+                "*#06#",
+                false,
+                com.example.nativeos.NokiaNativeBridge.SimStateId.READY,
+                false,
+                false,
+                false,
+                false,
+                true
+            )
+        )
+        val divert = bridge.telParseMmi("**21*9876543210#")
+        assertEquals(com.example.nativeos.NokiaNativeBridge.MmiCommandType.ACTIVATE_DIVERT_ALL, divert.type)
+        assertEquals("9876543210", divert.arg1)
+
+        val sms = bridge.telSmsSegments("Hello €")
+        assertFalse(sms.isUnicode)
+        assertEquals(1, sms.parts)
+        assertEquals(8, sms.unitCount)
+
+        val uni = bridge.telSmsSegments("नमस्ते")
+        assertTrue(uni.isUnicode)
+        assertEquals(70, uni.singlePartLimit)
+
+        val declared = com.example.engine.PermissionManager.declaredPermissionsFromManifest(
+            "MIDlet-Permissions: javax.microedition.io.Connector.http, javax.wireless.messaging.sms.send"
+        )
+        assertEquals(listOf(SandboxPermission.INTERNET, SandboxPermission.SMS), declared)
+        bridge.permSetSessionGrant("test_app", SandboxPermission.CAMERA.ordinal, true)
+        assertTrue(bridge.permHasSessionGrant("test_app", SandboxPermission.CAMERA.ordinal))
+        bridge.permClearSessionForApp("test_app")
+        assertFalse(bridge.permHasSessionGrant("test_app", SandboxPermission.CAMERA.ordinal))
+    }
 }

@@ -1,15 +1,138 @@
 package com.example.j2me
 
+import com.example.nativeos.NokiaNativeBridge
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 
 /**
  * Parses standard JVM `.class` bytecode files (Java 1.1 through Java 8 / CLDC 1.1).
+ * Delegates parsing and strict bounds validation to pure C++20 NokiaJvmCore when
+ * libnokia_os.so is loaded, keeping the Kotlin parser as an exact Robolectric fallback.
  */
 object ClassFileParser {
     private const val MAGIC = 0xCAFEBABE.toInt()
+    private const val NJCF_MAGIC = 0x4E4A4346 // 'NJCF'
 
     fun parse(bytes: ByteArray): JvmClassFile {
+        val nativePacket = NokiaNativeBridge.jvmParseClassNative(bytes)
+        if (nativePacket != null && nativePacket.isNotEmpty()) {
+            val status = nativePacket[0].toInt() and 0xFF
+            if (status == 0) {
+                return deserializeNjcf(nativePacket, offset = 1, length = nativePacket.size - 1)
+            }
+            val msg = if (nativePacket.size > 1) {
+                String(nativePacket, 1, nativePacket.size - 1, Charsets.UTF_8)
+            } else {
+                "Invalid class file"
+            }
+            throw IllegalArgumentException(msg)
+        }
+        return parseKotlinFallback(bytes)
+    }
+
+    private fun deserializeNjcf(buf: ByteArray, offset: Int, length: Int): JvmClassFile {
+        val dis = DataInputStream(ByteArrayInputStream(buf, offset, length))
+        val magic = dis.readInt()
+        require(magic == NJCF_MAGIC) { "Invalid NJCF magic: 0x${magic.toString(16)}" }
+
+        fun readStr(): String {
+            val len = dis.readInt()
+            require(len in 0..length) { "Invalid NJCF string length: $len" }
+            if (len == 0) return ""
+            val raw = ByteArray(len)
+            dis.readFully(raw)
+            return String(raw, Charsets.UTF_8)
+        }
+
+        val thisClass = readStr()
+        val superRaw = readStr()
+        val superName = superRaw.ifEmpty { null }
+        val accessFlags = dis.readUnsignedShort()
+
+        val ifCount = dis.readUnsignedShort()
+        val interfaces = List(ifCount) { readStr() }
+
+        val cpCount = dis.readInt()
+        require(cpCount in 0..length + 16) { "Invalid NJCF constant pool count: $cpCount" }
+        val cp = Array<ConstantPoolEntry>(cpCount) { ConstantPoolEntry.Empty }
+        for (i in 0 until cpCount) {
+            cp[i] = when (dis.readUnsignedByte()) {
+                1 -> ConstantPoolEntry.Utf8(readStr())
+                3 -> ConstantPoolEntry.IntConst(dis.readInt())
+                4 -> ConstantPoolEntry.FloatConst(dis.readFloat())
+                5 -> ConstantPoolEntry.LongConst(dis.readLong())
+                6 -> ConstantPoolEntry.DoubleConst(dis.readDouble())
+                7 -> ConstantPoolEntry.ClassRef(dis.readUnsignedShort())
+                8 -> ConstantPoolEntry.StringRef(dis.readUnsignedShort())
+                9 -> ConstantPoolEntry.FieldRef(dis.readUnsignedShort(), dis.readUnsignedShort())
+                10 -> ConstantPoolEntry.MethodRef(dis.readUnsignedShort(), dis.readUnsignedShort())
+                11 -> ConstantPoolEntry.InterfaceMethodRef(dis.readUnsignedShort(), dis.readUnsignedShort())
+                12 -> ConstantPoolEntry.NameAndType(dis.readUnsignedShort(), dis.readUnsignedShort())
+                else -> ConstantPoolEntry.Empty
+            }
+        }
+
+        val fieldCount = dis.readUnsignedShort()
+        val fields = List(fieldCount) {
+            val fFlags = dis.readUnsignedShort()
+            val fName = readStr()
+            val fDesc = readStr()
+            val constVal: Any? = when (dis.readUnsignedByte()) {
+                1 -> dis.readInt()
+                2 -> dis.readFloat()
+                3 -> dis.readLong()
+                4 -> dis.readDouble()
+                5 -> readStr()
+                else -> null
+            }
+            JvmFieldInfo(fFlags, fName, fDesc, constVal)
+        }
+
+        val methodCount = dis.readUnsignedShort()
+        val methods = List(methodCount) {
+            val mFlags = dis.readUnsignedShort()
+            val mName = readStr()
+            val mDesc = readStr()
+            val hasCode = dis.readUnsignedByte() != 0
+            val codeAttr = if (hasCode) {
+                val maxStack = dis.readUnsignedShort()
+                val maxLocals = dis.readUnsignedShort()
+                val codeLen = dis.readInt()
+                require(codeLen in 0..length) { "Invalid NJCF bytecode length: $codeLen" }
+                val codeBytes = ByteArray(codeLen)
+                dis.readFully(codeBytes)
+                val exCount = dis.readUnsignedShort()
+                val exceptions = List(exCount) {
+                    val startPc = dis.readUnsignedShort()
+                    val endPc = dis.readUnsignedShort()
+                    val handlerPc = dis.readUnsignedShort()
+                    val catchRaw = readStr()
+                    ExceptionHandler(
+                        startPc = startPc,
+                        endPc = endPc,
+                        handlerPc = handlerPc,
+                        catchType = catchRaw.ifEmpty { null }
+                    )
+                }
+                CodeAttribute(maxStack, maxLocals, codeBytes, exceptions)
+            } else {
+                null
+            }
+            JvmMethodInfo(thisClass, mFlags, mName, mDesc, codeAttr)
+        }
+
+        return JvmClassFile(
+            name = thisClass,
+            superName = superName,
+            interfaces = interfaces,
+            accessFlags = accessFlags,
+            constantPool = cp,
+            fields = fields,
+            methods = methods
+        )
+    }
+
+    private fun parseKotlinFallback(bytes: ByteArray): JvmClassFile {
         val dis = DataInputStream(ByteArrayInputStream(bytes))
         val magic = dis.readInt()
         require(magic == MAGIC) { "Invalid class magic: 0x${magic.toString(16)}" }

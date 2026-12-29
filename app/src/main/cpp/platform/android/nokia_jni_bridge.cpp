@@ -12,6 +12,10 @@
 #include "../../core/NokiaClipboard.hpp"
 #include "../../core/NokiaTextEditor.hpp"
 #include "../../core/NokiaAccessibility.hpp"
+#include "../../core/NokiaTelephonyService.hpp"
+#include "../../core/NokiaPermissionService.hpp"
+#include "../../core/NokiaJvmCore.hpp"
+#include "../../core/NokiaJvmInterpreter.hpp"
 
 #define LOG_TAG "NokiaOSNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -60,6 +64,32 @@ nokia::NokiaStorageVolume toVolume(jint storageId) {
     return (storageId == 1)
         ? nokia::NokiaStorageVolume::MEMORY_CARD
         : nokia::NokiaStorageVolume::PHONE;
+}
+
+nokia::NokiaSimState toSimState(jint simStateId) {
+    switch (simStateId) {
+        case 0: return nokia::NokiaSimState::READY;
+        case 1: return nokia::NokiaSimState::ABSENT;
+        case 2: return nokia::NokiaSimState::PIN_LOCKED;
+        case 3: return nokia::NokiaSimState::PUK_LOCKED;
+        default: return nokia::NokiaSimState::UNKNOWN;
+    }
+}
+
+nokia::NokiaSandboxPermission toSandboxPermission(jint permId) {
+    if (permId >= 0 && permId <= static_cast<jint>(nokia::NokiaSandboxPermission::APP_STORAGE)) {
+        return static_cast<nokia::NokiaSandboxPermission>(permId);
+    }
+    return nokia::NokiaSandboxPermission::APP_STORAGE;
+}
+
+nokia::NokiaPermissionDecision toPermissionDecision(jint decisionId) {
+    switch (decisionId) {
+        case 1: return nokia::NokiaPermissionDecision::ONLY_THIS_TIME;
+        case 2: return nokia::NokiaPermissionDecision::WHILE_USING;
+        case 3: return nokia::NokiaPermissionDecision::DONT_ALLOW;
+        default: return nokia::NokiaPermissionDecision::ASK_EVERY_TIME;
+    }
 }
 
 jintArray packMetrics(JNIEnv* env, const nokia::DisplayMetrics& m) {
@@ -840,6 +870,382 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsPasteClipboard(
         outRel
     );
     return env->NewStringUTF(ok ? outRel.c_str() : "");
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeFsValidateJarSize(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong sizeBytes
+) {
+    if (sizeBytes < 0) return static_cast<jint>(nokia::JarValidationStatus::MISSING_OR_EMPTY);
+    return static_cast<jint>(nokia::NokiaOsCore::fsValidateJarSize(static_cast<uint64_t>(sizeBytes)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeFsValidateJarFile(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring absPath
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::fsValidateJarFile(fromJString(env, absPath)));
+}
+
+// ==================== Telephony, SIM, MMI/USSD & SMS/MMS ====================
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelNormalizeNumber(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawNumber
+) {
+    const std::string norm = nokia::NokiaOsCore::telNormalizePhoneNumber(fromJString(env, rawNumber));
+    return env->NewStringUTF(norm.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelIsEmergency(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawNumber
+) {
+    return nokia::NokiaOsCore::telIsEmergencyNumber(fromJString(env, rawNumber)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelIsInternational(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawNumber
+) {
+    return nokia::NokiaOsCore::telIsInternationalNumber(fromJString(env, rawNumber)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelEvaluateCall(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawNumber,
+    jboolean flightMode,
+    jint simStateId,
+    jboolean pukBlocked,
+    jboolean barOutgoing,
+    jboolean barInternational,
+    jboolean fixedDialling,
+    jboolean inContacts
+) {
+    const auto res = nokia::NokiaOsCore::telEvaluateCallPolicy(
+        fromJString(env, rawNumber),
+        flightMode == JNI_TRUE,
+        toSimState(simStateId),
+        pukBlocked == JNI_TRUE,
+        barOutgoing == JNI_TRUE,
+        barInternational == JNI_TRUE,
+        fixedDialling == JNI_TRUE,
+        inContacts == JNI_TRUE
+    );
+    return static_cast<jint>(res);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelParseMmi(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawCode
+) {
+    const auto cmd = nokia::NokiaOsCore::telParseMmiCommand(fromJString(env, rawCode));
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(4, strCls, nullptr);
+    if (arr != nullptr) {
+        env->SetObjectArrayElement(arr, 0, env->NewStringUTF(std::to_string(static_cast<int>(cmd.type)).c_str()));
+        env->SetObjectArrayElement(arr, 1, env->NewStringUTF(cmd.arg1.c_str()));
+        env->SetObjectArrayElement(arr, 2, env->NewStringUTF(cmd.arg2.c_str()));
+        env->SetObjectArrayElement(arr, 3, env->NewStringUTF(cmd.arg3.c_str()));
+    }
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelIsGsm7(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring text
+) {
+    return nokia::NokiaOsCore::telIsGsm7Text(fromJString(env, text)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelSmsSegments(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring text
+) {
+    const auto m = nokia::NokiaOsCore::telCalculateSmsSegments(fromJString(env, text));
+    jint out[7] = {
+        m.parts,
+        m.remainingInPart,
+        m.totalChars,
+        m.unitCount,
+        m.singlePartLimit,
+        m.multiPartLimit,
+        m.isUnicode ? 1 : 0
+    };
+    jintArray arr = env->NewIntArray(7);
+    if (arr != nullptr) {
+        env->SetIntArrayRegion(arr, 0, 7, out);
+    }
+    return arr;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelEstimateMmsKb(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring subject,
+    jstring body,
+    jint attachmentKb
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::telEstimateMmsSizeKb(
+        fromJString(env, subject),
+        fromJString(env, body),
+        static_cast<int32_t>(attachmentKb)
+    ));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelBuildVCard(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring name,
+    jstring phone,
+    jstring phone2,
+    jstring email
+) {
+    const std::string vcard = nokia::NokiaOsCore::telBuildVCard21(
+        fromJString(env, name),
+        fromJString(env, phone),
+        fromJString(env, phone2),
+        fromJString(env, email)
+    );
+    return env->NewStringUTF(vcard.c_str());
+}
+
+// ==================== Sandbox Permission Engine ====================
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermSupportsOneTime(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint permId
+) {
+    return nokia::NokiaOsCore::permSupportsOneTime(toSandboxPermission(permId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermNextDecision(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint decisionId
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::permNextDecisionCycle(toPermissionDecision(decisionId)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermMapToken(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawToken
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::permMapMidpToken(fromJString(env, rawToken)));
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermDeclaredFromManifest(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawManifest
+) {
+    const auto ids = nokia::NokiaOsCore::permDeclaredFromManifest(fromJString(env, rawManifest));
+    jintArray arr = env->NewIntArray(static_cast<jsize>(ids.size()));
+    if (arr != nullptr && !ids.empty()) {
+        env->SetIntArrayRegion(arr, 0, static_cast<jsize>(ids.size()), ids.data());
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermSetSessionGrant(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring appId,
+    jint permId,
+    jboolean granted
+) {
+    osCore().permSetSessionGrant(fromJString(env, appId), static_cast<int32_t>(permId), granted == JNI_TRUE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermHasSessionGrant(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring appId,
+    jint permId
+) {
+    return osCore().permHasSessionGrant(fromJString(env, appId), static_cast<int32_t>(permId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermClearSessionForApp(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring appId
+) {
+    osCore().permClearSessionForApp(fromJString(env, appId));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativePermClearAllSessions(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().permClearAllSessions();
+}
+
+// ==================== CLDC 1.1 / MIDP 2.0 JVM Core ====================
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmParseClass(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray classBytes
+) {
+    if (classBytes == nullptr) {
+        const std::string msg = "Class buffer is null";
+        jbyteArray errArr = env->NewByteArray(static_cast<jsize>(1 + msg.size()));
+        if (errArr != nullptr) {
+            const jbyte flag = 1;
+            env->SetByteArrayRegion(errArr, 0, 1, &flag);
+            env->SetByteArrayRegion(errArr, 1, static_cast<jsize>(msg.size()),
+                                    reinterpret_cast<const jbyte*>(msg.data()));
+        }
+        return errArr;
+    }
+
+    const jsize len = env->GetArrayLength(classBytes);
+    jbyte* raw = env->GetByteArrayElements(classBytes, nullptr);
+    std::vector<uint8_t> serialized;
+    std::string errMsg;
+    const bool ok = (raw != nullptr && len >= 0) &&
+        nokia::NokiaOsCore::jvmParseClassSerialized(
+            reinterpret_cast<const uint8_t*>(raw),
+            static_cast<size_t>(len),
+            serialized,
+            errMsg
+        );
+    if (raw != nullptr) {
+        env->ReleaseByteArrayElements(classBytes, raw, JNI_ABORT);
+    }
+
+    if (ok) {
+        jbyteArray out = env->NewByteArray(static_cast<jsize>(1 + serialized.size()));
+        if (out != nullptr) {
+            const jbyte flag = 0;
+            env->SetByteArrayRegion(out, 0, 1, &flag);
+            if (!serialized.empty()) {
+                env->SetByteArrayRegion(out, 1, static_cast<jsize>(serialized.size()),
+                                        reinterpret_cast<const jbyte*>(serialized.data()));
+            }
+        }
+        return out;
+    }
+
+    if (errMsg.empty()) errMsg = "Invalid class file";
+    jbyteArray errArr = env->NewByteArray(static_cast<jsize>(1 + errMsg.size()));
+    if (errArr != nullptr) {
+        const jbyte flag = 1;
+        env->SetByteArrayRegion(errArr, 0, 1, &flag);
+        env->SetByteArrayRegion(errArr, 1, static_cast<jsize>(errMsg.size()),
+                                reinterpret_cast<const jbyte*>(errMsg.data()));
+    }
+    return errArr;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmCountArgs(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring descriptor
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::jvmCountMethodArgs(fromJString(env, descriptor)));
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmArgTypes(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring descriptor
+) {
+    const auto args = nokia::NokiaOsCore::jvmMethodArgTypes(fromJString(env, descriptor));
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(args.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < args.size(); ++i) {
+            jstring item = env->NewStringUTF(args[i].c_str());
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), item);
+            env->DeleteLocalRef(item);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmReturnType(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring descriptor
+) {
+    const std::string ret = nokia::NokiaOsCore::jvmMethodReturnType(fromJString(env, descriptor));
+    return env->NewStringUTF(ret.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmKeyToGameAction(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint keyCode
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::jvmMidpKeyToGameAction(static_cast<int32_t>(keyCode)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmGameActionToKey(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint action
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::jvmMidpGameActionToKeyCode(static_cast<int32_t>(action)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmKeyName(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint keyCode
+) {
+    const std::string name = nokia::NokiaOsCore::jvmMidpKeyName(static_cast<int32_t>(keyCode));
+    return env->NewStringUTF(name.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeJvmHostSuperClass(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring internalName
+) {
+    const std::string sup = nokia::NokiaOsCore::jvmHostSuperClass(fromJString(env, internalName));
+    return env->NewStringUTF(sup.c_str());
 }
 
 } // extern "C"

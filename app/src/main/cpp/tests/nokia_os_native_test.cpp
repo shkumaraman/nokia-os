@@ -349,10 +349,206 @@ int main() {
     // Cannot move a directory into itself
     assert(!core.fsMoveEntry(nokia::NokiaStorageVolume::PHONE, "Work", nokia::NokiaStorageVolume::PHONE, "Work/Invoices", dummyOut));
 
+    // OS-level 32 MB JAR validation policy
+    assert(nokia::NokiaOsCore::fsValidateJarSize(0ULL) == nokia::JarValidationStatus::MISSING_OR_EMPTY);
+    assert(nokia::NokiaOsCore::fsValidateJarSize(1024ULL) == nokia::JarValidationStatus::OK);
+    assert(nokia::NokiaOsCore::fsValidateJarSize(nokia::NokiaFileManagerService::kMaxJarFileBytes) == nokia::JarValidationStatus::OK);
+    assert(nokia::NokiaOsCore::fsValidateJarSize(nokia::NokiaFileManagerService::kMaxJarFileBytes + 1ULL) == nokia::JarValidationStatus::TOO_LARGE);
+    const std::filesystem::path badExtPath = tmpPhone / "notajar.txt";
+    std::string badExtRel;
+    assert(core.fsWriteTextFile(nokia::NokiaStorageVolume::PHONE, "", "notajar.txt", "hello", badExtRel));
+    assert(nokia::NokiaOsCore::fsValidateJarFile(badExtPath.string()) == nokia::JarValidationStatus::NOT_A_JAR);
+    assert(nokia::NokiaOsCore::fsValidateJarFile((tmpPhone / "missing.jar").string()) == nokia::JarValidationStatus::MISSING_OR_EMPTY);
+
     // Delete custom folder recursively
     assert(core.fsDeleteEntry(nokia::NokiaStorageVolume::PHONE, "Work"));
     std::filesystem::remove_all(tmpPhone, ec);
     std::filesystem::remove_all(tmpSd, ec);
+
+    // Nokia S40 OS Telephony, SIM, MMI/USSD & SMS/MMS Service (Pure C++20)
+    assert(nokia::NokiaOsCore::telNormalizePhoneNumber(" +91 98765 43210 ") == "+919876543210");
+    assert(nokia::NokiaOsCore::telIsEmergencyNumber("112"));
+    assert(!nokia::NokiaOsCore::telIsEmergencyNumber("9876543210"));
+    assert(nokia::NokiaOsCore::telIsInternationalNumber("+44123456"));
+    assert(nokia::NokiaOsCore::telIsInternationalNumber("0044123456"));
+    assert(!nokia::NokiaOsCore::telIsInternationalNumber("9876543210"));
+
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("112", false, nokia::NokiaSimState::ABSENT, true, true, true, true, false)
+           == nokia::CallAuthResult::ALLOW_EMERGENCY);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", true, nokia::NokiaSimState::READY, false, false, false, false, true)
+           == nokia::CallAuthResult::ERR_FLIGHT_MODE);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", false, nokia::NokiaSimState::PUK_LOCKED, false, false, false, false, true)
+           == nokia::CallAuthResult::ERR_PUK_LOCKED);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", false, nokia::NokiaSimState::PIN_LOCKED, false, false, false, false, true)
+           == nokia::CallAuthResult::ERR_PIN_LOCKED);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", false, nokia::NokiaSimState::ABSENT, false, false, false, false, true)
+           == nokia::CallAuthResult::ERR_NO_SIM);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("+9199999", false, nokia::NokiaSimState::READY, false, false, true, false, true)
+           == nokia::CallAuthResult::ERR_BARRED_INTERNATIONAL);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", false, nokia::NokiaSimState::READY, false, false, false, true, false)
+           == nokia::CallAuthResult::ERR_FIXED_DIALLING);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("*#06#", false, nokia::NokiaSimState::READY, false, false, false, false, true)
+           == nokia::CallAuthResult::ERR_MMI_COMMAND);
+    assert(nokia::NokiaOsCore::telEvaluateCallPolicy("98765", false, nokia::NokiaSimState::READY, false, false, false, true, true)
+           == nokia::CallAuthResult::ALLOW);
+
+    const auto imeiMmi = nokia::NokiaOsCore::telParseMmiCommand(" *#06# ");
+    assert(imeiMmi.type == nokia::MmiCommandType::SHOW_IMEI);
+    const auto pukMmi = nokia::NokiaOsCore::telParseMmiCommand("**05*12345678*1111*1111#");
+    assert(pukMmi.type == nokia::MmiCommandType::UNBLOCK_PIN_PUK && pukMmi.arg1 == "12345678" && pukMmi.arg2 == "1111");
+    const auto divertMmi = nokia::NokiaOsCore::telParseMmiCommand("**21*9876543210#");
+    assert(divertMmi.type == nokia::MmiCommandType::ACTIVATE_DIVERT_ALL && divertMmi.arg1 == "9876543210");
+    const auto ussdMmi = nokia::NokiaOsCore::telParseMmiCommand("*121#");
+    assert(ussdMmi.type == nokia::MmiCommandType::USSD_CODE && ussdMmi.arg1 == "*121#");
+
+    assert(nokia::NokiaOsCore::telIsGsm7Text("Hello €!"));
+    assert(!nokia::NokiaOsCore::telIsGsm7Text("नमस्ते"));
+    const auto gsmSingle = nokia::NokiaOsCore::telCalculateSmsSegments("A€");
+    assert(!gsmSingle.isUnicode && gsmSingle.parts == 1 && gsmSingle.unitCount == 3 && gsmSingle.remainingInPart == 157);
+    const auto gsmMulti = nokia::NokiaOsCore::telCalculateSmsSegments(std::string(161, 'a'));
+    assert(!gsmMulti.isUnicode && gsmMulti.parts == 2 && gsmMulti.multiPartLimit == 153);
+    const auto uniSeg = nokia::NokiaOsCore::telCalculateSmsSegments("नमस्ते");
+    assert(uniSeg.isUnicode && uniSeg.parts == 1 && uniSeg.singlePartLimit == 70);
+    assert(nokia::NokiaOsCore::telEstimateMmsSizeKb("Hi", "Body", 50) == 51);
+    const std::string vc = nokia::NokiaOsCore::telBuildVCard21("Aman", "98765", "11223", "a@b.c");
+    assert(vc.find("FN:Aman") != std::string::npos && vc.find("TEL;WORK:11223") != std::string::npos);
+
+    // Nokia S40 OS Sandbox Permission Engine (Pure C++20)
+    assert(nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::CAMERA));
+    assert(nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::MICROPHONE));
+    assert(nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::LOCATION));
+    assert(!nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::INTERNET));
+    assert(nokia::NokiaOsCore::permNextDecisionCycle(nokia::NokiaPermissionDecision::ASK_EVERY_TIME)
+           == nokia::NokiaPermissionDecision::WHILE_USING);
+    assert(nokia::NokiaOsCore::permNextDecisionCycle(nokia::NokiaPermissionDecision::WHILE_USING)
+           == nokia::NokiaPermissionDecision::DONT_ALLOW);
+    assert(nokia::NokiaOsCore::permNextDecisionCycle(nokia::NokiaPermissionDecision::DONT_ALLOW)
+           == nokia::NokiaPermissionDecision::ASK_EVERY_TIME);
+    assert(nokia::NokiaOsCore::permMapMidpToken("javax.microedition.io.Connector.http")
+           == static_cast<int32_t>(nokia::NokiaSandboxPermission::INTERNET));
+    const auto declared = nokia::NokiaOsCore::permDeclaredFromManifest(
+        "MIDlet-Name: Demo\r\n"
+        "MIDlet-Permissions: javax.microedition.io.Connector.http, javax.microedition.io.Connector.file.read\r\n"
+        "MIDlet-Permissions-Opt: javax.wireless.messaging.sms.send\r\n"
+    );
+    assert(declared.size() == 3);
+    assert(declared[0] == static_cast<int32_t>(nokia::NokiaSandboxPermission::INTERNET));
+    assert(declared[1] == static_cast<int32_t>(nokia::NokiaSandboxPermission::FILE_ACCESS));
+    assert(declared[2] == static_cast<int32_t>(nokia::NokiaSandboxPermission::SMS));
+    core.permSetSessionGrant("app1", static_cast<int32_t>(nokia::NokiaSandboxPermission::CAMERA), true);
+    assert(core.permHasSessionGrant("app1", static_cast<int32_t>(nokia::NokiaSandboxPermission::CAMERA)));
+    core.permClearSessionForApp("app1");
+    assert(!core.permHasSessionGrant("app1", static_cast<int32_t>(nokia::NokiaSandboxPermission::CAMERA)));
+
+    // Nokia S40 OS CLDC 1.1 / MIDP 2.0 JVM Core & Interpreter (Pure C++20)
+    assert(nokia::NokiaOsCore::jvmCountMethodArgs("(ILjava/lang/String;[J)V") == 3);
+    const auto argTypes = nokia::NokiaOsCore::jvmMethodArgTypes("(ILjava/lang/String;[[D)Z");
+    assert(argTypes.size() == 3 && argTypes[0] == "I" && argTypes[1] == "Ljava/lang/String;" && argTypes[2] == "[[D");
+    assert(nokia::NokiaOsCore::jvmMethodReturnType("(II)J") == "J");
+    assert(nokia::NokiaOsCore::jvmMidpKeyToGameAction(-1) == 1);
+    assert(nokia::NokiaOsCore::jvmMidpKeyToGameAction(53) == 8);
+    assert(nokia::NokiaOsCore::jvmMidpGameActionToKeyCode(8) == -5);
+    assert(nokia::NokiaOsCore::jvmMidpKeyName(-6) == "SOFT1");
+    assert(nokia::NokiaOsCore::jvmHostSuperClass("com/nokia/mid/ui/FullCanvas") == "javax/microedition/lcdui/Canvas");
+    assert(nokia::NokiaOsCore::jvmHostSuperClass("unknown/Class").empty());
+
+    // Build minimal class with static add(II)I and divZero(II)I plus parse anti-OOM rejection
+    {
+        auto pushU2 = [](std::vector<uint8_t>& b, uint16_t v) {
+            b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            b.push_back(static_cast<uint8_t>(v & 0xFF));
+        };
+        auto pushU4 = [](std::vector<uint8_t>& b, uint32_t v) {
+            b.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+            b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            b.push_back(static_cast<uint8_t>(v & 0xFF));
+        };
+        auto pushUtf8 = [&](std::vector<uint8_t>& b, const std::string& s) {
+            b.push_back(1);
+            pushU2(b, static_cast<uint16_t>(s.size()));
+            b.insert(b.end(), s.begin(), s.end());
+        };
+        std::vector<uint8_t> cls;
+        pushU4(cls, 0xCAFEBABEu);
+        pushU2(cls, 0); // minor
+        pushU2(cls, 49); // major
+        pushU2(cls, 8); // cp_count = 7 entries + 1
+        pushUtf8(cls, "com/test/NativeCalc"); // 1
+        cls.push_back(7); pushU2(cls, 1);     // 2: Class this
+        pushUtf8(cls, "java/lang/Object");    // 3
+        cls.push_back(7); pushU2(cls, 3);     // 4: Class super
+        pushUtf8(cls, "add");                 // 5
+        pushUtf8(cls, "(II)I");               // 6
+        pushUtf8(cls, "Code");                // 7
+        pushU2(cls, 0x0021); // public super
+        pushU2(cls, 2);      // this_class
+        pushU2(cls, 4);      // super_class
+        pushU2(cls, 0);      // interfaces
+        pushU2(cls, 0);      // fields
+        pushU2(cls, 1);      // methods
+        pushU2(cls, 0x0009); // public static
+        pushU2(cls, 5);      // name "add"
+        pushU2(cls, 6);      // desc "(II)I"
+        pushU2(cls, 1);      // attributes count
+        pushU2(cls, 7);      // "Code"
+        const std::vector<uint8_t> codeBytes = { 0x1Au, 0x1Bu, 0x60u, 0xACu }; // iload_0, iload_1, iadd, ireturn
+        const size_t attrLenOffset = cls.size();
+        pushU4(cls, static_cast<uint32_t>(12u + codeBytes.size()));
+        pushU2(cls, 2); // max_stack
+        pushU2(cls, 2); // max_locals
+        pushU4(cls, static_cast<uint32_t>(codeBytes.size()));
+        cls.insert(cls.end(), codeBytes.begin(), codeBytes.end());
+        pushU2(cls, 0); // exception table len
+        pushU2(cls, 0); // code attrs
+        pushU2(cls, 0); // class attrs
+
+        nokia::JvmClassFile parsed;
+        std::string parseErr;
+        assert(nokia::NokiaJvmCore::parseClassFile(cls.data(), cls.size(), parsed, parseErr));
+        assert(parsed.name == "com/test/NativeCalc");
+        assert(parsed.superName == "java/lang/Object");
+        const auto serialized = nokia::NokiaJvmCore::serializeClassFile(parsed);
+        assert(serialized.size() > 8 && serialized[0] == 'N' && serialized[1] == 'J' && serialized[2] == 'C' && serialized[3] == 'F');
+
+        // Execute add(19, 23) == 42 directly in pure C++20 NokiaJvmInterpreter via INokiaJvmHost
+        struct TestJvmHost final : nokia::INokiaJvmHost {
+            const nokia::JvmClassFile* target = nullptr;
+            const nokia::JvmClassFile* loadClass(const std::string& internalName) override {
+                return (target && target->name == internalName) ? target : nullptr;
+            }
+            bool isSubclassOf(const std::string& subName, const std::string& superName) override {
+                return subName == superName || superName == "java/lang/Object";
+            }
+            nokia::JvmHostCallResult invokeHostMethod(
+                const std::string&, const std::string&, const std::string&,
+                const nokia::JvmValue&, const std::vector<nokia::JvmValue>&, bool, bool
+            ) override { return {}; }
+            nokia::JvmHostCallResult readHostStaticField(
+                const std::string&, const std::string&, const std::string&
+            ) override { return {}; }
+            void onUnsupportedCall(const std::string&, const std::string&, const std::string&) override {}
+        } host;
+        host.target = &parsed;
+
+        nokia::NokiaJvmInterpreter vm(host);
+        const auto execRes = vm.invokeStatic(
+            "com/test/NativeCalc",
+            "add",
+            "(II)I",
+            { nokia::JvmValue::ofInt(19), nokia::JvmValue::ofInt(23) }
+        );
+        assert(execRes.ok && execRes.returnValue.kind == nokia::JvmValueKind::INT && execRes.returnValue.intVal == 42);
+
+        // Reject corrupt huge attribute length without crashing or allocating gigabytes
+        std::vector<uint8_t> badCls = cls;
+        badCls[attrLenOffset] = 0x7Fu;
+        badCls[attrLenOffset + 1u] = 0xFFu;
+        badCls[attrLenOffset + 2u] = 0xFFu;
+        badCls[attrLenOffset + 3u] = 0xFFu;
+        nokia::JvmClassFile badParsed;
+        assert(!nokia::NokiaJvmCore::parseClassFile(badCls.data(), badCls.size(), badParsed, parseErr));
+    }
 
     std::cout << core.telemetrySummary() << '\n';
     return 0;

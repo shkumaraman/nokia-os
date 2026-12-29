@@ -53,15 +53,28 @@ struct NokiaVolumeStats {
     bool mounted = false;
 };
 
+enum class JarValidationStatus : int32_t {
+    OK = 0,
+    MISSING_OR_EMPTY = 1,
+    TOO_LARGE = 2,
+    NOT_A_JAR = 3
+};
+
 /**
  * Pure C++20 Nokia S40 OS File Manager Core Service.
  * Zero dependency on Android SDK, JNI, or Kotlin.
  * Owns storage volume mount paths, path-traversal sanitization, built-in folder protection,
- * recursive directory indexing/sorting/filtering, copy/move/rename/delete/mkdir, and OS clipboard.
+ * recursive directory indexing/sorting/filtering, copy/move/rename/delete/mkdir, OS clipboard,
+ * and canonical J2ME JAR file size validation (32 MB OS cap).
  */
 class NokiaFileManagerService {
 public:
+    static constexpr uint64_t kMaxJarFileBytes = 32ULL * 1024ULL * 1024ULL;
+
     static const std::vector<std::string>& builtInFolders();
+
+    [[nodiscard]] static JarValidationStatus validateJarSize(uint64_t sizeBytes) noexcept;
+    [[nodiscard]] static JarValidationStatus validateJarFile(const std::string& absPath, uint64_t* outSizeBytes = nullptr);
 
     void setStorageRoot(NokiaStorageVolume volume, const std::string& rootPath, bool mounted);
     [[nodiscard]] bool isStorageMounted(NokiaStorageVolume volume) const;

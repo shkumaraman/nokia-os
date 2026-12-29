@@ -34,6 +34,10 @@ add_library(nokia_os_core STATIC
     core/NokiaClipboard.cpp
     core/NokiaTextEditor.cpp
     core/NokiaAccessibility.cpp
+    core/NokiaTelephonyService.cpp
+    core/NokiaPermissionService.cpp
+    core/NokiaJvmCore.cpp
+    core/NokiaJvmInterpreter.cpp
 )
 target_include_directories(nokia_os_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core

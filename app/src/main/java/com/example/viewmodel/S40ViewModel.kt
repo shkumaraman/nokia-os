@@ -3381,59 +3381,85 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     // Calls: authentic Nokia S40 in-OS calling, Call Divert/Barring, & multi-party Conference Calls
     fun placeCall(number: String, knownName: String? = null, explicitSim: String? = null) {
         val st = settings.value
-        val cleanNum = number.trim().replace(" ", "")
+        val cleanNum = NokiaNativeBridge.telNormalizeNumber(number)
         if (cleanNum.isEmpty()) {
             showToast("Enter a phone number")
             return
         }
-        if ((cleanNum.startsWith("*") || cleanNum.startsWith("#")) && handleGsmMmiCommand(cleanNum)) {
-            _dialBuffer.value = ""
-            return
-        }
-        if (st.flightMode) {
-            showDialog(S40Dialog("Flight mode", "Turn off Flight mode to place calls?", isConfirm = true, onConfirm = {
-                setSetting("flight_mode", "false")
-            }))
-            return
-        }
-        val isEmergency = cleanNum in setOf("112", "911", "100", "101", "102", "108", "999")
         val sim = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
         _simInfo.value = sim
+        val simStateId = when (sim.status) {
+            DeviceSimStatus.READY -> NokiaNativeBridge.SimStateId.READY
+            DeviceSimStatus.PIN_LOCKED -> NokiaNativeBridge.SimStateId.PIN_LOCKED
+            DeviceSimStatus.PUK_LOCKED -> NokiaNativeBridge.SimStateId.PUK_LOCKED
+            DeviceSimStatus.NO_SIM -> NokiaNativeBridge.SimStateId.ABSENT
+            DeviceSimStatus.NO_CELLULAR -> NokiaNativeBridge.SimStateId.UNKNOWN
+        }
         val pukBlocked = (localPukBlockedOverride ?: st.simPukBlocked) || sim.status == DeviceSimStatus.PUK_LOCKED
-        if (pukBlocked && !isEmergency) {
-            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            promptPukUnlock()
-            return
+        val inContacts = st.fixedDialling && contacts.value.any {
+            NokiaNativeBridge.telNormalizeNumber(it.phone) == cleanNum
         }
-        if (!sim.hasReadySim && !isEmergency) {
-            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            val (title, msg) = if (sim.status == DeviceSimStatus.PIN_LOCKED) {
-                "SIM locked" to "SIM card is locked. Only emergency calls (112) allowed."
-            } else {
-                "No SIM card" to "Insert a SIM card to place calls. Emergency calls (112) are allowed."
+        val auth = NokiaNativeBridge.telEvaluateCall(
+            rawNumber = cleanNum,
+            flightMode = st.flightMode,
+            simState = simStateId,
+            pukBlocked = pukBlocked,
+            barOutgoing = st.callBarring || st.callBarringOutgoing,
+            barInternational = st.callBarringInternational,
+            fixedDialling = st.fixedDialling,
+            inContacts = inContacts
+        )
+        when (auth) {
+            NokiaNativeBridge.CallAuthResult.ERR_EMPTY -> {
+                showToast("Enter a phone number")
+                return
             }
-            showDialog(S40Dialog(title = title, message = msg, isError = true))
-            return
-        }
-        val isInternational = cleanNum.startsWith("+") || cleanNum.startsWith("00")
-        if (!isEmergency && (st.callBarring || st.callBarringOutgoing)) {
-            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            showToast("Outgoing calls barred")
-            return
-        }
-        if (!isEmergency && st.callBarringInternational && isInternational) {
-            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            showToast("International calls barred")
-            return
-        }
-        if (st.fixedDialling) {
-            val inContacts = contacts.value.any { it.phone.replace(" ", "") == cleanNum }
-            if (!isEmergency && !inContacts) {
+            NokiaNativeBridge.CallAuthResult.ERR_MMI_COMMAND -> {
+                if (handleGsmMmiCommand(cleanNum)) {
+                    _dialBuffer.value = ""
+                    return
+                }
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_FLIGHT_MODE -> {
+                showDialog(S40Dialog("Flight mode", "Turn off Flight mode to place calls?", isConfirm = true, onConfirm = {
+                    setSetting("flight_mode", "false")
+                }))
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_PUK_LOCKED -> {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                promptPukUnlock()
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_PIN_LOCKED -> {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showDialog(S40Dialog(title = "SIM locked", message = "SIM card is locked. Only emergency calls (112) allowed.", isError = true))
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_NO_SIM -> {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showDialog(S40Dialog(title = "No SIM card", message = "Insert a SIM card to place calls. Emergency calls (112) are allowed.", isError = true))
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_BARRED_OUTGOING -> {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("Outgoing calls barred")
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_BARRED_INTERNATIONAL -> {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("International calls barred")
+                return
+            }
+            NokiaNativeBridge.CallAuthResult.ERR_FIXED_DIALLING -> {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
                 showToast("Fixed dialling: number not allowed")
                 return
             }
+            NokiaNativeBridge.CallAuthResult.ALLOW,
+            NokiaNativeBridge.CallAuthResult.ALLOW_EMERGENCY -> Unit
         }
+        val isEmergency = auth == NokiaNativeBridge.CallAuthResult.ALLOW_EMERGENCY
         if (_inCall.value != null) {
             _dialBuffer.value = ""
             addCallParticipant(cleanNum, knownName)
@@ -5561,9 +5587,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("Enter a valid name")
             return@launch
         }
+        val ctx = getApplication<Application>()
         val isDiskFile = FileStorageEngine.isRealFilePath(file.resourceKey)
         val renamedFile = if (isDiskFile) {
-            withContext(Dispatchers.IO) { FileStorageEngine.renameFileOnDisk(file.resourceKey, cleanName) }
+            withContext(Dispatchers.IO) { FileStorageEngine.renameFileOnDisk(ctx, file.resourceKey, cleanName) }
         } else null
         if (isDiskFile && renamedFile == null) {
             showToast("Name already exists or invalid")
@@ -5710,11 +5737,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         srcRelPath: String,
         srcStorage: String,
         dstParentRelPath: String,
-        dstStorage: String
+        dstStorage: String,
+        onResult: ((Boolean) -> Unit)? = null
     ) = viewModelScope.launch {
         val normSrc = FileStorageEngine.sanitizeFolderPath(srcRelPath)
         if (normSrc.isBlank() || FileStorageEngine.isBuiltInFolder(normSrc)) {
             showToast("System folder cannot be moved")
+            onResult?.invoke(false)
             return@launch
         }
         val ctx = getApplication<Application>()
@@ -5725,6 +5754,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         if (newRel == null) {
             showToast("Cannot move folder here")
+            onResult?.invoke(false)
             return@launch
         }
         val newDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, newRel, dstStorage) }
@@ -5749,6 +5779,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             repository.updateFile(f.copy(folder = updatedFolder, storage = dstStorage, resourceKey = updatedPath))
         }
         _storageRevision.value++
+        onResult?.invoke(true)
         showToast("Moved folder to ${if (newRel.contains('/')) newRel.substringBeforeLast('/') else (if (dstStorage == "MemoryCard") "SD card" else "Phone")}")
     }
 
@@ -5810,8 +5841,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
         if (clip.isDirectory) {
             if (clip.op == NokiaNativeBridge.FileClipboardOp.MOVE) {
-                moveFolderTo(clip.relPath, clip.storage, normDst, effDstStorage)
-                clearFileClipboard()
+                moveFolderTo(clip.relPath, clip.storage, normDst, effDstStorage) { ok ->
+                    if (ok) clearFileClipboard()
+                }
             } else {
                 copyFolderTo(clip.relPath, clip.storage, normDst, effDstStorage)
             }
@@ -5899,8 +5931,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_mediaState.value.activeMusicFileId == file.id) {
             stopMusic()
         }
+        val ctx = getApplication<Application>()
         withContext(Dispatchers.IO) {
-            FileStorageEngine.deleteFileOnDisk(file.resourceKey)
+            FileStorageEngine.deleteFileOnDisk(ctx, file.resourceKey)
         }
         if (file.id > 0L) {
             repository.deleteFile(file)

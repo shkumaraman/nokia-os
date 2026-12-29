@@ -8,6 +8,10 @@
 #include "NokiaCameraService.hpp"
 #include "NokiaFileManagerService.hpp"
 #include "NokiaMailService.hpp"
+#include "NokiaTelephonyService.hpp"
+#include "NokiaPermissionService.hpp"
+#include "NokiaJvmCore.hpp"
+#include "NokiaJvmInterpreter.hpp"
 #include "../hal/nokia_hal.h"
 
 namespace nokia {
@@ -181,6 +185,62 @@ public:
     );
     [[nodiscard]] FileSortOrder fsSortOrder() const;
     FileSortOrder fsCycleSortOrder();
+    [[nodiscard]] static JarValidationStatus fsValidateJarSize(uint64_t sizeBytes) noexcept;
+    [[nodiscard]] static JarValidationStatus fsValidateJarFile(const std::string& absPath, uint64_t* outSizeBytes = nullptr);
+
+    // Telephony, SIM, MMI/USSD & SMS/MMS OS Service delegation
+    [[nodiscard]] static std::string telNormalizePhoneNumber(const std::string& raw);
+    [[nodiscard]] static bool telIsEmergencyNumber(const std::string& raw);
+    [[nodiscard]] static bool telIsInternationalNumber(const std::string& raw);
+    [[nodiscard]] static CallAuthResult telEvaluateCallPolicy(
+        const std::string& rawNumber,
+        bool flightMode,
+        NokiaSimState simState,
+        bool pukBlocked,
+        bool barOutgoing,
+        bool barInternational,
+        bool fixedDialling,
+        bool numberInContacts
+    );
+    [[nodiscard]] static ParsedMmiCommand telParseMmiCommand(const std::string& raw);
+    [[nodiscard]] static bool telIsGsm7Text(const std::string& utf8Text);
+    [[nodiscard]] static SmsSegmentMetrics telCalculateSmsSegments(const std::string& utf8Text);
+    [[nodiscard]] static int32_t telEstimateMmsSizeKb(
+        const std::string& subjectUtf8,
+        const std::string& bodyUtf8,
+        int32_t attachmentSizeKb
+    );
+    [[nodiscard]] static std::string telBuildVCard21(
+        const std::string& name,
+        const std::string& phone,
+        const std::string& phone2,
+        const std::string& email
+    );
+
+    // Sandbox Permission OS Service delegation
+    [[nodiscard]] static bool permSupportsOneTime(NokiaSandboxPermission perm) noexcept;
+    [[nodiscard]] static NokiaPermissionDecision permNextDecisionCycle(NokiaPermissionDecision cur) noexcept;
+    [[nodiscard]] static int32_t permMapMidpToken(const std::string& rawToken);
+    [[nodiscard]] static std::vector<int32_t> permDeclaredFromManifest(const std::string& rawManifest);
+    void permSetSessionGrant(const std::string& appId, int32_t permId, bool granted);
+    [[nodiscard]] bool permHasSessionGrant(const std::string& appId, int32_t permId) const;
+    void permClearSessionForApp(const std::string& appId);
+    void permClearAllSessions();
+
+    // CLDC 1.1 / MIDP 2.0 JVM Core Service delegation
+    [[nodiscard]] static bool jvmParseClassSerialized(
+        const uint8_t* bytes,
+        size_t size,
+        std::vector<uint8_t>& outSerialized,
+        std::string& outError
+    );
+    [[nodiscard]] static int32_t jvmCountMethodArgs(const std::string& descriptor);
+    [[nodiscard]] static std::vector<std::string> jvmMethodArgTypes(const std::string& descriptor);
+    [[nodiscard]] static std::string jvmMethodReturnType(const std::string& descriptor);
+    [[nodiscard]] static int32_t jvmMidpKeyToGameAction(int32_t keyCode) noexcept;
+    [[nodiscard]] static int32_t jvmMidpGameActionToKeyCode(int32_t action) noexcept;
+    [[nodiscard]] static std::string jvmMidpKeyName(int32_t keyCode);
+    [[nodiscard]] static std::string jvmHostSuperClass(const std::string& internalName);
 
     // Hardware-agnostic RGBA_8888 compositor renderer (pixel order: R,G,B,A in memory)
     void renderAdaptiveCanvas(
@@ -208,6 +268,7 @@ private:
     NokiaCameraService cameraService_{};
     NokiaFileManagerService fileService_{};
     NokiaMailService mailService_{};
+    NokiaPermissionService permissionService_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

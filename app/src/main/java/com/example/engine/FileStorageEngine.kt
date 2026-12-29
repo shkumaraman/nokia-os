@@ -496,12 +496,13 @@ object FileStorageEngine {
                 ?: guessMimeFromName(rawName)
                 ?: "application/octet-stream"
             val finalName = sanitizeFileName(ensureExtension(rawName, mime))
-            val targetFolder = preferredFolder?.takeIf { it in FOLDERS } ?: inferFolder(finalName, mime)
+            val sanitizedPref = preferredFolder?.let { sanitizeFolderPath(it) }?.takeIf { it.isNotBlank() }
+            val targetFolder = sanitizedPref ?: inferFolder(finalName, mime)
             val dir = folderDir(context, targetFolder)
             val destFile = uniqueFile(dir, finalName)
 
             val maxCopyBytes = when {
-                finalName.endsWith(".jar", ignoreCase = true) -> com.example.j2me.JarClassLoader.MAX_JAR_FILE_BYTES
+                finalName.endsWith(".jar", ignoreCase = true) -> NokiaNativeBridge.MAX_JAR_FILE_BYTES
                 finalName.endsWith(".jad", ignoreCase = true) -> 1024L * 1024L
                 else -> 256L * 1024L * 1024L
             }
@@ -642,6 +643,29 @@ object FileStorageEngine {
         }
     }
 
+    fun renameFileOnDisk(context: Context, srcPath: String, newName: String): File? {
+        return try {
+            val cleanSrc = srcPath.removePrefix("file://")
+            val src = File(cleanSrc)
+            if (!src.exists() || !src.isFile) return null
+            val cleanName = sanitizeFileName(newName)
+            if (cleanName.isBlank()) return null
+            val srcStorage = detectStorageForPath(context, cleanSrc)
+            val srcRel = relPathForDiskFile(context, cleanSrc, srcStorage)
+            if (srcRel != null) {
+                syncNativeStorageRoots(context)
+                val renamedRel = NokiaNativeBridge.fsRenameEntry(srcStorage, srcRel, cleanName)
+                if (renamedRel != null) {
+                    return File(rootDirForStorage(context, srcStorage), renamedRel)
+                }
+                return null
+            }
+            renameFileOnDisk(cleanSrc, cleanName)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun renameFileOnDisk(srcPath: String, newName: String): File? {
         return try {
             val src = File(srcPath.removePrefix("file://"))
@@ -654,6 +678,22 @@ object FileStorageEngine {
             if (src.renameTo(dest)) dest else null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun deleteFileOnDisk(context: Context, path: String): Boolean {
+        return try {
+            if (!isRealFilePath(path)) return true
+            val cleanPath = path.removePrefix("file://")
+            val storage = detectStorageForPath(context, cleanPath)
+            val rel = relPathForDiskFile(context, cleanPath, storage)
+            if (rel != null && rel.isNotEmpty()) {
+                syncNativeStorageRoots(context)
+                return NokiaNativeBridge.fsDeleteEntry(storage, rel)
+            }
+            deleteFileOnDisk(cleanPath)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -740,7 +780,8 @@ object FileStorageEngine {
         var errorReason: String? = null
 
         val fileBytes = jarFile.length()
-        if (!jarFile.exists() || !jarFile.isFile || fileBytes <= 0L) {
+        val osStatus = NokiaNativeBridge.fsValidateJarFile(jarFile.absolutePath)
+        if (osStatus == NokiaNativeBridge.JarValidationStatus.MISSING_OR_EMPTY) {
             return ParsedJarInfo(
                 name = name,
                 vendor = vendor,
@@ -757,7 +798,7 @@ object FileStorageEngine {
                 errorReason = "JAR file is empty or missing"
             )
         }
-        if (fileBytes > com.example.j2me.JarClassLoader.MAX_JAR_FILE_BYTES) {
+        if (osStatus == NokiaNativeBridge.JarValidationStatus.TOO_LARGE) {
             val sizeKb = ((fileBytes + 1023L) / 1024L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             return ParsedJarInfo(
                 name = name,
