@@ -75,14 +75,14 @@ fun SettingsHomeScreen(
         ("Date and time" to if (settings.time24h) "24-hour" else "12-hour") to { onNavigate(S40Screen.DateTimeSettings) },
         ("My shortcuts" to "") to { onNavigate(S40Screen.ShortcutsSettings) },
         ("Connectivity" to if (settings.wifiHotspotOn) "Hotspot On" else if (settings.bluetoothOn) "BT On" else "") to { onNavigate(S40Screen.ConnectivitySettings) },
+        ("Location" to if (settings.locationEnabled && !settings.flightMode) settings.locationMode else "Off") to { onNavigate(S40Screen.LocationSettings) },
         ("Call settings" to "") to { onNavigate(S40Screen.CallSettings) },
         ("Phone settings" to settings.language.label) to { onNavigate(S40Screen.PhoneSettings) },
         ("Enhancements" to "") to { onNavigate(S40Screen.EnhancementsSettings) },
         ("Configuration" to settings.configApn) to { onNavigate(S40Screen.ConfigSettings) },
         ("Security" to if (settings.pinRequest) "PIN On" else "") to { onNavigate(S40Screen.SecuritySettings) },
         ("Accessibility" to if (settings.a11yHighContrastFocus) "High Contrast" else "Standard") to { onNavigate(S40Screen.AccessibilitySettings) },
-        ("App permissions" to "") to { onNavigate(S40Screen.PermissionManagerScreen) },
-        ("Start-up" to settings.bootStyle.label) to { onNavigate(S40Screen.BootSettings) },
+        ("Apps" to "Manage") to { onNavigate(S40Screen.PermissionManagerScreen) },
         ("Phone updates" to settings.modelProfile.firmware) to { onNavigate(S40Screen.SoftwareUpdate) },
         ("Memory & storage" to "") to { onNavigate(S40Screen.MemoryStatus) },
         ("Device details" to settings.modelProfile.displayName) to { onNavigate(S40Screen.DeviceInfo) },
@@ -362,31 +362,6 @@ fun WallpaperPickerScreen(
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.36f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Preview: $previewLabel",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "${safeIdx + 1}/$totalCount",
-                    fontFamily = S40Mono,
-                    fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.80f)
-                )
-            }
-
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -542,22 +517,37 @@ private fun WallpaperOverlayRow(
 @Composable
 fun InfoDocumentScreen(
     lines: List<Pair<String, String>>,
-    settings: S40Settings
+    settings: S40Settings,
+    selectedIndex: Int = 0
 ) {
-    Column(
+    val safeIdx = if (lines.isEmpty()) 0 else selectedIndex.coerceIn(0, lines.lastIndex)
+    val listState = rememberLazyListState()
+    LaunchedEffect(safeIdx, lines.size) {
+        if (lines.isNotEmpty()) listState.ensureVisibleItem(safeIdx)
+    }
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        lines.forEach { (label, value) ->
+        itemsIndexed(lines) { idx, (label, value) ->
+            val focused = idx == safeIdx
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(settings.theme.dividerColor.copy(alpha = 0.25f))
+                    .background(
+                        if (focused) settings.theme.accent.copy(alpha = 0.14f)
+                        else settings.theme.dividerColor.copy(alpha = 0.25f)
+                    )
+                    .border(
+                        width = if (focused) 1.2.dp else 0.dp,
+                        color = if (focused) settings.theme.accent else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp)
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(label, fontSize = 11.sp, color = settings.theme.accent, fontWeight = FontWeight.Bold)
@@ -580,7 +570,9 @@ fun BootSettingsScreen(
     onToggleSkip: () -> Unit,
     onEnterRecovery: () -> Unit,
     onReplayBoot: () -> Unit,
-    onShutdown: () -> Unit
+    onShutdown: () -> Unit,
+    lastBootLabel: String = "Healthy",
+    onShowBootStatus: () -> Unit = {}
 ) {
     val rows = listOf(
         Triple("Startup style", settings.bootStyle.label, onCycleStyle),
@@ -590,7 +582,8 @@ fun BootSettingsScreen(
         Triple("Allow skip", if (settings.bootSkipAllowed) "Yes" else "No", onToggleSkip),
         Triple("Recovery mode", "Reboot now", onEnterRecovery),
         Triple("Preview boot", "Play now", onReplayBoot),
-        Triple("Power off phone", "Shutdown", onShutdown)
+        Triple("Power off phone", "Shutdown", onShutdown),
+        Triple("Last boot status", lastBootLabel, onShowBootStatus)
     )
     SimpleSettingsListScreen(rows, settings, selectedIndex, onSelect)
 }

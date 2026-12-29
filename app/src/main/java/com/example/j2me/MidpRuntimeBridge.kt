@@ -29,7 +29,9 @@ class MidpRuntimeBridge(
     private val onLoadRms: (String) -> MutableMap<Int, ByteArray>,
     private val onSaveRms: (String, Map<Int, ByteArray>) -> Unit,
     private val onDestroyRequested: () -> Unit,
-    private val onLog: (String) -> Unit
+    private val onLog: (String) -> Unit,
+    private val onCheckPermission: (String) -> Int = { 0 },
+    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) }
 ) : HostMethodHandler {
 
     private val cldc = CldcLibraryHandler(
@@ -135,6 +137,14 @@ class MidpRuntimeBridge(
             "javax/microedition/lcdui/Gauge",
             "javax/microedition/lcdui/Ticker" -> handleLcduiWidgets(owner, name, receiver, args)
             "javax/microedition/rms/RecordStore" -> handleRecordStore(name, descriptor, receiver, args, isStatic)
+            "javax/microedition/io/Connector" -> handleConnector(name, args)
+            "javax/microedition/io/file/FileConnection",
+            "javax/microedition/io/file/FileSystemRegistry" -> handleFileConnection(name, args)
+            "javax/microedition/io/HttpConnection",
+            "javax/microedition/io/ContentConnection",
+            "javax/microedition/io/StreamConnection",
+            "javax/microedition/io/InputConnection",
+            "javax/microedition/io/Connection" -> handleHttpConnection(name, receiver, args)
             "javax/microedition/media/Manager" -> handleMediaManager(name, args)
             "javax/microedition/media/Player" -> HostCallResult.Handled(if (name == "getState") 300 else null)
             "com/nokia/mid/ui/DeviceControl" -> handleDeviceControl(name, args)
@@ -153,8 +163,23 @@ class MidpRuntimeBridge(
         "<init>", "notifyPaused", "resumeRequest" -> HostCallResult.Handled(null)
         "getAppProperty" -> HostCallResult.Handled(loader.manifestProps[JvmConvert.asString(args.getOrNull(0))])
         "notifyDestroyed" -> { onDestroyRequested(); throw JvmMidletDestroyedException() }
-        "platformRequest" -> HostCallResult.Handled(0)
-        "checkPermission" -> HostCallResult.Handled(1)
+        "platformRequest" -> {
+            val url = JvmConvert.asString(args.getOrNull(0)).lowercase()
+            val reqToken = when {
+                url.startsWith("http://") || url.startsWith("https://") -> "internet"
+                url.startsWith("file://") -> "file_access"
+                url.startsWith("tel:") -> "phone"
+                url.startsWith("sms:") || url.startsWith("smsto:") -> "sms"
+                else -> ""
+            }
+            val status = if (reqToken.isNotEmpty()) onCheckPermission(reqToken) else 0
+            val granted = status == 1
+            if (status == -1 && reqToken.isNotEmpty()) {
+                onRequestPermission(reqToken) { /* prompt user only if declared in manifest */ }
+            }
+            HostCallResult.Handled(if (granted) 1 else 0)
+        }
+        "checkPermission" -> HostCallResult.Handled(onCheckPermission(JvmConvert.asString(args.getOrNull(0))))
         else -> HostCallResult.NotHandled
     }
 
@@ -374,6 +399,12 @@ class MidpRuntimeBridge(
                     val path = JvmConvert.asString(args[0])
                     loader.getResource(path)?.let { MidpImage.fromBytes(it) } ?: MidpImage.createMutable(16, 16)
                 }
+                desc == "(Ljava/io/InputStream;)Ljavax/microedition/lcdui/Image;" -> {
+                    val stream = (args.getOrNull(0) as? JvmObject)?.nativeData as? java.io.InputStream
+                    val bytes = runCatching { stream?.readBytes() }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty()) MidpImage.fromBytes(bytes) ?: MidpImage.createMutable(16, 16)
+                    else MidpImage.createMutable(16, 16)
+                }
                 desc == "(II)Ljavax/microedition/lcdui/Image;" ->
                     MidpImage.createMutable(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]))
                 desc == "([BII)Ljavax/microedition/lcdui/Image;" -> {
@@ -555,13 +586,43 @@ class MidpRuntimeBridge(
 
     private fun handleMediaManager(name: String, args: Array<Any?>): HostCallResult = when (name) {
         "playTone" -> {
-            val note = JvmConvert.toInt(args.getOrNull(0))
-            val duration = JvmConvert.toInt(args.getOrNull(1)).coerceIn(20, 400)
-            val freq = 440.0 * Math.pow(2.0, (note - 69) / 12.0)
-            onBeep(freq, duration)
+            val status = onCheckPermission("media")
+            if (status == 1) {
+                val note = JvmConvert.toInt(args.getOrNull(0))
+                val duration = JvmConvert.toInt(args.getOrNull(1)).coerceIn(20, 400)
+                val freq = 440.0 * Math.pow(2.0, (note - 69) / 12.0)
+                onBeep(freq, duration)
+            } else if (status == -1) {
+                onRequestPermission("media") { granted ->
+                    if (granted) {
+                        val note = JvmConvert.toInt(args.getOrNull(0))
+                        val duration = JvmConvert.toInt(args.getOrNull(1)).coerceIn(20, 400)
+                        val freq = 440.0 * Math.pow(2.0, (note - 69) / 12.0)
+                        onBeep(freq, duration)
+                    }
+                }
+            }
             HostCallResult.Handled(null)
         }
-        "createPlayer" -> HostCallResult.Handled(JvmObject("javax/microedition/media/Player"))
+        "createPlayer" -> {
+            val locator = JvmConvert.asString(args.getOrNull(0)).lowercase()
+            val reqToken = when {
+                locator.startsWith("capture://video") || locator.startsWith("capture://image") -> "camera"
+                locator.startsWith("capture://audio") -> "microphone"
+                locator.startsWith("http://") || locator.startsWith("https://") -> "internet"
+                locator.startsWith("file://") -> "file_access"
+                else -> "media"
+            }
+            val status = onCheckPermission(reqToken)
+            if (status == 1) {
+                HostCallResult.Handled(JvmObject("javax/microedition/media/Player"))
+            } else {
+                if (status == -1) {
+                    onRequestPermission(reqToken) { /* user decides for next call */ }
+                }
+                HostCallResult.Handled(null)
+            }
+        }
         else -> HostCallResult.NotHandled
     }
 
@@ -582,6 +643,111 @@ class MidpRuntimeBridge(
             HostCallResult.Handled(JvmObject("javax/microedition/lcdui/Image", nativeData = img))
         }
         else -> HostCallResult.NotHandled
+    }
+
+    private fun securityException(message: String): JvmThrowable =
+        JvmThrowable(JvmObject("java/lang/SecurityException").also { it.fields["detailMessage"] = message })
+
+    private fun handleConnector(name: String, args: Array<Any?>): HostCallResult {
+        val rawUrl = JvmConvert.asString(args.getOrNull(0)).trim()
+        val lower = rawUrl.lowercase()
+        val isHttp = lower.startsWith("https://") || lower.startsWith("http://")
+        val isSocket = lower.startsWith("socket://") || lower.startsWith("ssl://") || lower.startsWith("datagram://")
+        val isFile = lower.startsWith("file://")
+        if (isFile) {
+            val status = onCheckPermission("file_access")
+            if (status != 1) {
+                if (status == -1) onRequestPermission("file_access") { /* prompt only when declared */ }
+                throw securityException("File access permission denied")
+            }
+            val normPath = lower.removePrefix("file://")
+            if (
+                normPath.contains("..") ||
+                normPath.startsWith("/etc/") ||
+                normPath.startsWith("/data/") ||
+                normPath.startsWith("/proc/") ||
+                normPath.startsWith("/sys/")
+            ) {
+                throw securityException("Sandboxed file access denied")
+            }
+            throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Sandboxed file read/write not mounted" })
+        }
+        if (isHttp || isSocket) {
+            val status = onCheckPermission("internet")
+            if (status != 1) {
+                if (status == -1) onRequestPermission("internet") { /* prompt only when declared */ }
+                throw securityException("Network permission denied")
+            }
+            if (!isHttp) {
+                throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Unsupported socket transport: $rawUrl" })
+            }
+            val session = MidpHttpSession(rawUrl)
+            return when (name) {
+                "open" -> HostCallResult.Handled(JvmObject("javax/microedition/io/HttpConnection", nativeData = session))
+                "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/ByteArrayInputStream", nativeData = session.openStream()))
+                "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = java.io.DataInputStream(session.openStream())))
+                else -> HostCallResult.NotHandled
+            }
+        }
+        throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Unsupported protocol: $rawUrl" })
+    }
+
+    private fun handleFileConnection(name: String, args: Array<Any?>): HostCallResult {
+        val status = onCheckPermission("file_access")
+        if (status != 1) {
+            if (status == -1) onRequestPermission("file_access") { /* prompt only when declared */ }
+            throw securityException("FileConnection permission denied")
+        }
+        return when (name) {
+            "exists", "isDirectory", "canRead", "canWrite" -> HostCallResult.Handled(0)
+            "fileSize" -> HostCallResult.Handled(-1L)
+            "close" -> HostCallResult.Handled(null)
+            else -> throw securityException("Sandboxed FileConnection access denied")
+        }
+    }
+
+    private fun handleHttpConnection(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val session = (receiver as? JvmObject)?.nativeData as? MidpHttpSession ?: return HostCallResult.Handled(null)
+        return when (name) {
+            "setRequestMethod" -> { session.method = JvmConvert.asString(args.getOrNull(0)); HostCallResult.Handled(null) }
+            "setRequestProperty" -> {
+                session.headers[JvmConvert.asString(args.getOrNull(0))] = JvmConvert.asString(args.getOrNull(1))
+                HostCallResult.Handled(null)
+            }
+            "getResponseCode" -> HostCallResult.Handled(session.execute().code)
+            "getLength" -> HostCallResult.Handled(session.execute().bytes.size.toLong())
+            "getType" -> HostCallResult.Handled(session.execute().contentType)
+            "getEncoding" -> HostCallResult.Handled("UTF-8")
+            "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/ByteArrayInputStream", nativeData = session.openStream()))
+            "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = java.io.DataInputStream(session.openStream())))
+            "close" -> { session.close(); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private class MidpHttpSession(val url: String) {
+        var method: String = "GET"
+        val headers = LinkedHashMap<String, String>()
+        private var cached: HttpResult? = null
+
+        data class HttpResult(val code: Int, val contentType: String, val bytes: ByteArray)
+
+        fun execute(): HttpResult {
+            cached?.let { return it }
+            val client = okhttp3.OkHttpClient.Builder().followRedirects(true).followSslRedirects(false).build()
+            val reqBuilder = okhttp3.Request.Builder().url(url).method(method.uppercase(), null)
+            headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
+            val result = client.newCall(reqBuilder.build()).execute().use { resp ->
+                val data = resp.body?.bytes() ?: ByteArray(0)
+                val ct = resp.body?.contentType()?.toString() ?: "application/octet-stream"
+                HttpResult(resp.code, ct, data)
+            }
+            cached = result
+            return result
+        }
+
+        fun openStream(): java.io.InputStream = ByteArrayInputStream(execute().bytes)
+        fun close() { cached = null }
     }
 }
 

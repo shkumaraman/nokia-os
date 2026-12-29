@@ -264,6 +264,14 @@ bool NokiaOsCore::pollKey(NokiaHalKeyEvent& outEvent) {
     return nokia_hal_key_queue_pop(&keyQueue_, &outEvent);
 }
 
+bool NokiaOsCore::handleStandbyKey(NokiaKeyCode code, bool isLongPress) {
+    if (code == NOKIA_KEY_UP && isLongPress) {
+        toggleTorch();
+        return true;
+    }
+    return false;
+}
+
 uint64_t NokiaOsCore::totalKeyEvents() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return keyCount_;
@@ -323,6 +331,357 @@ uint64_t NokiaOsCore::uptimeMs() const {
     if (!initialized_ || bootTimeMs_ == 0) return 0ULL;
     const uint64_t now = halMonotonicMs();
     return now >= bootTimeMs_ ? (now - bootTimeMs_) : 0ULL;
+}
+
+NokiaMailAppMode NokiaOsCore::mailMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.mail.get_mode) {
+        return hal_.mail.get_mode(hal_.user_ctx);
+    }
+    return mailService_.mode();
+}
+
+void NokiaOsCore::setMailMode(NokiaMailAppMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mailService_.setMode(mode);
+    if (hal_.mail.set_mode) {
+        hal_.mail.set_mode(hal_.user_ctx, mode);
+    }
+}
+
+std::string NokiaOsCore::mailInboxUrl() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mailService_.inboxUrl();
+}
+
+std::string NokiaOsCore::mailAccountUrl() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mailService_.accountUrl();
+}
+
+std::string NokiaOsCore::mailComposeUrl(
+    const std::string& to,
+    const std::string& subject,
+    const std::string& body
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mailService_.composeGmailUrl(to, subject, body);
+}
+
+bool NokiaOsCore::isTrustedGmailUrl(const std::string& url) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.mail.is_trusted_origin) {
+        return hal_.mail.is_trusted_origin(hal_.user_ctx, url.c_str()) ||
+               NokiaMailService::isTrustedGmailUrl(url);
+    }
+    return NokiaMailService::isTrustedGmailUrl(url);
+}
+
+bool NokiaOsCore::hasGoogleSessionCookie(const std::string& rawCookieHeader) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.mail.has_session_cookie) {
+        return hal_.mail.has_session_cookie(hal_.user_ctx, rawCookieHeader.c_str());
+    }
+    return NokiaMailService::hasGoogleSessionCookie(rawCookieHeader);
+}
+
+bool NokiaOsCore::mediaOpen(const char* path, NokiaMediaKind kind) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hal_.media.open) return false;
+    return hal_.media.open(hal_.user_ctx, path, kind);
+}
+
+bool NokiaOsCore::mediaPlay() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hal_.media.play) return false;
+    return hal_.media.play(hal_.user_ctx);
+}
+
+bool NokiaOsCore::mediaPause() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hal_.media.pause) return false;
+    return hal_.media.pause(hal_.user_ctx);
+}
+
+void NokiaOsCore::mediaStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.media.stop) {
+        hal_.media.stop(hal_.user_ctx);
+    }
+}
+
+bool NokiaOsCore::mediaSeekMs(uint64_t positionMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hal_.media.seek_ms) return false;
+    return hal_.media.seek_ms(hal_.user_ctx, positionMs);
+}
+
+void NokiaOsCore::mediaSetVolume(uint8_t percent) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.media.set_volume) {
+        hal_.media.set_volume(hal_.user_ctx, percent > 100 ? 100 : percent);
+    }
+}
+
+void NokiaOsCore::mediaSetMuted(bool muted) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.media.set_muted) {
+        hal_.media.set_muted(hal_.user_ctx, muted);
+    }
+}
+
+NokiaMediaState NokiaOsCore::mediaState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.media.get_state ? hal_.media.get_state(hal_.user_ctx) : NOKIA_MEDIA_IDLE;
+}
+
+uint64_t NokiaOsCore::mediaPositionMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.media.get_position_ms ? hal_.media.get_position_ms(hal_.user_ctx) : 0ULL;
+}
+
+uint64_t NokiaOsCore::mediaDurationMs() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.media.get_duration_ms ? hal_.media.get_duration_ms(hal_.user_ctx) : 0ULL;
+}
+
+bool NokiaOsCore::cameraAvailable() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hal_.camera.is_available ? hal_.camera.is_available(hal_.user_ctx) : false;
+}
+
+bool NokiaOsCore::cameraOpen(bool frontLens, NokiaCameraMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.open(hal_, frontLens, mode);
+}
+
+void NokiaOsCore::cameraClose() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cameraService_.close(hal_);
+}
+
+bool NokiaOsCore::cameraCapturePhoto(const char* outPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.capturePhoto(hal_, outPath);
+}
+
+bool NokiaOsCore::cameraStartRecording(const char* outPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.startRecording(hal_, outPath);
+}
+
+bool NokiaOsCore::cameraStopRecording() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.stopRecording(hal_);
+}
+
+float NokiaOsCore::cameraSetZoom(float zoomRatio) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.setZoom(hal_, zoomRatio);
+}
+
+float NokiaOsCore::cameraAdjustZoom(float delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.adjustZoom(hal_, delta);
+}
+
+bool NokiaOsCore::cameraSwitchLens(bool frontLens) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.switchLens(hal_, frontLens);
+}
+
+bool NokiaOsCore::cameraSetMode(NokiaCameraMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.setMode(mode);
+}
+
+NokiaCameraFilter NokiaOsCore::cameraCycleFilter() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.cycleFilter(hal_);
+}
+
+NokiaCameraQuality NokiaOsCore::cameraCycleQuality() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.cycleQuality();
+}
+
+NokiaCameraSize NokiaOsCore::cameraCycleSize() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.cycleSize();
+}
+
+NokiaCameraWhiteBalance NokiaOsCore::cameraCycleWhiteBalance() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.cycleWhiteBalance(hal_);
+}
+
+int32_t NokiaOsCore::cameraCycleTimer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.cycleTimer();
+}
+
+bool NokiaOsCore::cameraToggleNightMode() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.toggleNightMode(hal_);
+}
+
+void NokiaOsCore::cameraSetGrid(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cameraService_.setGridEnabled(enabled);
+}
+
+bool NokiaOsCore::cameraToggleGrid() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.toggleGrid();
+}
+
+bool NokiaOsCore::cameraToggleSounds() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.toggleSounds();
+}
+
+void NokiaOsCore::cameraSetFlash(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cameraService_.setFlash(hal_, enabled);
+}
+
+CameraKeyAction NokiaOsCore::handleCameraKey(NokiaKeyCode code) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.handleKey(hal_, code);
+}
+
+NokiaCameraState NokiaOsCore::cameraState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.state();
+}
+
+void NokiaOsCore::fsSetStorageRoot(NokiaStorageVolume volume, const std::string& rootPath, bool mounted) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fileService_.setStorageRoot(volume, rootPath, mounted);
+}
+
+bool NokiaOsCore::fsIsStorageMounted(NokiaStorageVolume volume) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.isStorageMounted(volume);
+}
+
+std::string NokiaOsCore::fsStorageRoot(NokiaStorageVolume volume) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.storageRoot(volume);
+}
+
+std::vector<NokiaFsEntry> NokiaOsCore::fsListEntries(
+    NokiaStorageVolume volume,
+    const std::string& relPath,
+    FileSortOrder sortOrder,
+    const std::string& searchQuery
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.listEntries(volume, relPath, sortOrder, searchQuery);
+}
+
+NokiaVolumeStats NokiaOsCore::fsVolumeStats(NokiaStorageVolume volume) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.volumeStats(volume);
+}
+
+bool NokiaOsCore::fsCreateFolder(
+    NokiaStorageVolume volume,
+    const std::string& parentRelPath,
+    const std::string& folderName,
+    std::string& outRelPath
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.createFolder(volume, parentRelPath, folderName, outRelPath);
+}
+
+bool NokiaOsCore::fsRenameEntry(
+    NokiaStorageVolume volume,
+    const std::string& relPath,
+    const std::string& newName,
+    std::string& outNewRelPath
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.renameEntry(volume, relPath, newName, outNewRelPath);
+}
+
+bool NokiaOsCore::fsCopyEntry(
+    NokiaStorageVolume srcVolume,
+    const std::string& srcRelPath,
+    NokiaStorageVolume dstVolume,
+    const std::string& dstParentRelPath,
+    const std::string& preferredName,
+    std::string& outDestRelPath
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.copyEntry(srcVolume, srcRelPath, dstVolume, dstParentRelPath, preferredName, outDestRelPath);
+}
+
+bool NokiaOsCore::fsMoveEntry(
+    NokiaStorageVolume srcVolume,
+    const std::string& srcRelPath,
+    NokiaStorageVolume dstVolume,
+    const std::string& dstParentRelPath,
+    std::string& outDestRelPath
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.moveEntry(srcVolume, srcRelPath, dstVolume, dstParentRelPath, outDestRelPath);
+}
+
+bool NokiaOsCore::fsDeleteEntry(NokiaStorageVolume volume, const std::string& relPath) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.deleteEntry(volume, relPath);
+}
+
+bool NokiaOsCore::fsWriteTextFile(
+    NokiaStorageVolume volume,
+    const std::string& parentRelPath,
+    const std::string& fileName,
+    const std::string& content,
+    std::string& outRelPath
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.writeTextFile(volume, parentRelPath, fileName, content, outRelPath);
+}
+
+void NokiaOsCore::fsSetClipboard(
+    FileClipboardOp op,
+    NokiaStorageVolume sourceVolume,
+    const std::string& sourceRelPath,
+    const std::string& displayName,
+    bool isDirectory
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fileService_.setClipboard(op, sourceVolume, sourceRelPath, displayName, isDirectory);
+}
+
+void NokiaOsCore::fsClearClipboard() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fileService_.clearClipboard();
+}
+
+NokiaFileClipboard NokiaOsCore::fsClipboard() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.clipboard();
+}
+
+bool NokiaOsCore::fsPasteClipboard(
+    NokiaStorageVolume dstVolume,
+    const std::string& dstParentRelPath,
+    std::string& outDestRelPath
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.pasteClipboard(dstVolume, dstParentRelPath, outDestRelPath);
+}
+
+FileSortOrder NokiaOsCore::fsSortOrder() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.sortOrder();
+}
+
+FileSortOrder NokiaOsCore::fsCycleSortOrder() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return fileService_.cycleSortOrder();
 }
 
 void NokiaOsCore::renderAdaptiveCanvas(
@@ -400,6 +759,7 @@ std::string NokiaOsCore::telemetrySummary() const {
     }
     const uint8_t bat = hal_.power.get_battery_percent ? hal_.power.get_battery_percent(hal_.user_ctx) : 100;
     std::ostringstream os;
+    const auto cam = cameraService_.state();
     os << "NokiaOS Core (Pure C++20) | HAL: "
        << (hal_.backend_name ? hal_.backend_name : "Unbound")
        << " | Phys: " << activeMetrics_.physicalW << "x" << activeMetrics_.physicalH
@@ -408,6 +768,7 @@ std::string NokiaOsCore::telemetrySummary() const {
        << " (" << activeMetrics_.scalePercent << "%)"
        << " | Bat: " << static_cast<int>(bat) << "%"
        << " | Torch: " << (torchOn_ ? "ON" : "OFF")
+       << " | Cam: " << (cam.isOpen ? (cam.recording ? "REC" : (cam.frontLens ? "FRONT" : "BACK")) : "OFF")
        << " | Keys: " << keyCount_
        << " | Up: " << upSec << "s";
     return os.str();

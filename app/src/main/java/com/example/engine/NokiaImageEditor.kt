@@ -306,7 +306,7 @@ object NokiaImageEditor {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val rawBase = sourceFile.name.substringBeforeLast('.').ifBlank { "photo" }
             val safeBase = rawBase.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
-            val dest = File(dir, "${safeBase}_edit_${stamp}.jpg")
+            val dest = FileStorageEngine.uniqueFile(dir, "${safeBase}_edit_${stamp}.jpg")
             FileOutputStream(dest).use { out ->
                 if (!rendered.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
                     dest.delete()

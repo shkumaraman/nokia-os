@@ -95,7 +95,7 @@ fun buildMainMenuItems(
     showSimServices: Boolean = false
 ): List<MainMenuItem> = buildList {
     add(MainMenuItem("messaging", str.messaging, Icons.Filled.Email, Color(0xFFF59E0B), S40Screen.MessagingHome))
-    add(MainMenuItem("email", "Mail", Icons.Filled.AlternateEmail, Color(0xFF0284C7), S40Screen.MailHome))
+    add(MainMenuItem("email", "Gmail", Icons.Filled.AlternateEmail, Color(0xFFD93025), S40Screen.WebBrowserView(com.example.nativeos.NokiaNativeBridge.GMAIL_INBOX_URL, isMailApp = true)))
     add(MainMenuItem("contacts", str.contacts, Icons.Filled.Contacts, Color(0xFF3B82F6), S40Screen.ContactsList))
     add(MainMenuItem("log", str.callRegister, Icons.Filled.Call, Color(0xFF22C55E), S40Screen.CallRegisterHome))
     add(MainMenuItem("gallery", str.gallery, Icons.Filled.PhotoLibrary, Color(0xFFEC4899), S40Screen.GalleryHome))
@@ -120,6 +120,7 @@ fun StandbyScreen(
     nowMillis: Long,
     events: List<CalendarEventEntity>,
     isMusicPlaying: Boolean,
+    playingTrackName: String = "",
     isFmPlaying: Boolean,
     fmFreq: Float,
     unreadCount: Int,
@@ -203,19 +204,19 @@ fun StandbyScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val operatorHeader = when {
-                        settings.flightMode -> "Flight mode"
+                        settings.flightMode || simInfo.isAirplaneMode -> "Flight mode"
                         settings.simPukBlocked || simInfo.status == com.example.engine.DeviceSimStatus.PUK_LOCKED -> "SIM PUK locked"
                         simInfo.status == com.example.engine.DeviceSimStatus.NO_SIM ||
-                            simInfo.status == com.example.engine.DeviceSimStatus.NO_CELLULAR -> "No SIM card"
+                            simInfo.status == com.example.engine.DeviceSimStatus.NO_CELLULAR -> "Insert SIM"
                         simInfo.status == com.example.engine.DeviceSimStatus.PIN_LOCKED -> "SIM locked"
                         simInfo.operatorLabel.isNotBlank() -> simInfo.operatorLabel
-                        else -> settings.operatorName
+                        else -> "No service"
                     }
                     Text(
                         text = operatorHeader,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (!settings.flightMode && (!simInfo.hasReadySim || settings.simPukBlocked)) Color(0xFFFFD54F) else clockColor,
+                        color = if (!settings.flightMode && !simInfo.isAirplaneMode && (!simInfo.hasReadySim || settings.simPukBlocked)) Color(0xFFFFD54F) else clockColor,
                         letterSpacing = 0.5.sp
                     )
                     if (settings.activeProfile != com.example.model.S40ProfileId.GENERAL) {
@@ -350,7 +351,13 @@ fun StandbyScreen(
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             when {
-                                isMusicPlaying -> Text("♪ Playing: Nokia Track", fontSize = 12.sp, color = Color(0xFF80F5FF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                isMusicPlaying -> Text(
+                                    text = "♪ ${playingTrackName.ifBlank { "Music" }}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF80F5FF),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 isFmPlaying -> Text("FM Radio: $fmFreq MHz", fontSize = 12.sp, color = Color(0xFFA5D6A7), maxLines = 1)
                                 nextEvent != null -> Text("• ${nextEvent.timeHm}  ${nextEvent.title}", fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

@@ -73,7 +73,17 @@ class MainMenuAndOrganizerAuditTest {
         val items = buildMainMenuItems(stringsFor(S40Language.EN), showSimServices = true)
         assertTrue(items.any { it.id == "calendar" && it.screen == S40Screen.CalendarMonth })
         assertTrue(items.any { it.id == "calculator" && it.screen == S40Screen.Calculator })
-        assertTrue(items.any { it.id == "email" && it.screen == S40Screen.MailHome })
+        assertTrue(items.any { it.id == "alarms" && it.screen == S40Screen.AlarmClock })
+        assertTrue(
+            items.any {
+                it.id == "email" &&
+                    it.label == "Gmail" &&
+                    it.screen == S40Screen.WebBrowserView(
+                        com.example.nativeos.NokiaNativeBridge.GMAIL_INBOX_URL,
+                        isMailApp = true
+                    )
+            }
+        )
 
         composeRule.setContent {
             OrganiserHomeScreen(
@@ -86,7 +96,7 @@ class MainMenuAndOrganizerAuditTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("organiser_home_list").assertIsDisplayed()
-        composeRule.onNodeWithText("Alarm clock").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Alarm clock").assertCountEquals(0)
         composeRule.onNodeWithText("Flashlight").assertIsDisplayed()
         composeRule.onAllNodesWithText("Calendar").assertCountEquals(0)
         composeRule.onAllNodesWithText("Calculator").assertCountEquals(0)
@@ -103,6 +113,12 @@ class MainMenuAndOrganizerAuditTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calculator_screen").assertIsDisplayed()
         composeRule.onNodeWithText("42").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_btn_plus").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_btn_minus").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_btn_mul").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_btn_div").assertIsDisplayed()
+        composeRule.onNodeWithTag("calc_btn_equals").assertIsDisplayed()
+        composeRule.onNodeWithText("▲  +").assertDoesNotExist()
         composeRule.onNodeWithText("0–9 Digits • * Decimal • # Equals").assertIsDisplayed()
 
         val vm = S40ViewModel(app)
@@ -119,6 +135,48 @@ class MainMenuAndOrganizerAuditTest {
 
         vm.onKeyPress(S40Key.SOFT_RIGHT) // Clear
         assertEquals("0", vm.organizerState.value.calcDisplay)
+
+        // Percentage: 200 + 10% = 220
+        vm.onKeyPress(S40Key.NUM_2)
+        vm.onKeyPress(S40Key.NUM_0)
+        vm.onKeyPress(S40Key.NUM_0)
+        vm.onKeyPress(S40Key.DPAD_UP)
+        vm.onKeyPress(S40Key.NUM_1)
+        vm.onKeyPress(S40Key.NUM_0)
+        vm.applyCalcPercent()
+        assertEquals("20", vm.organizerState.value.calcDisplay)
+        vm.evalCalc()
+        assertEquals("220", vm.organizerState.value.calcDisplay)
+
+        // Chained operation & backspace: 2 + 3 + 4 = 9
+        vm.clearAllCalc()
+        vm.onKeyPress(S40Key.NUM_2)
+        vm.onKeyPress(S40Key.DPAD_UP)
+        vm.onKeyPress(S40Key.NUM_3)
+        vm.onKeyPress(S40Key.DPAD_UP)
+        assertEquals("5", vm.organizerState.value.calcDisplay)
+        vm.onKeyPress(S40Key.NUM_4)
+        vm.onKeyPress(S40Key.SELECT)
+        assertEquals("9", vm.organizerState.value.calcDisplay)
+
+        // Square root & Memory
+        vm.applyCalcUnary("√")
+        assertEquals("3", vm.organizerState.value.calcDisplay)
+        vm.applyCalcMemory("M+")
+        vm.clearAllCalc()
+        vm.applyCalcMemory("MR")
+        assertEquals("3", vm.organizerState.value.calcDisplay)
+        vm.applyCalcUnary("x²")
+        assertEquals("9", vm.organizerState.value.calcDisplay)
+        vm.applyCalcMemory("MC")
+        assertEquals(null, vm.organizerState.value.calcMemory)
+
+        // Backspace while typing
+        vm.clearAllCalc()
+        vm.onKeyPress(S40Key.NUM_4)
+        vm.onKeyPress(S40Key.NUM_5)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertEquals("4", vm.organizerState.value.calcDisplay)
 
         vm.setTimerSeconds(45)
         assertEquals(45, vm.organizerState.value.timerSecondsLeft)
@@ -195,9 +253,10 @@ class MainMenuAndOrganizerAuditTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mail_home_list").assertIsDisplayed()
-        composeRule.onNodeWithText("Write mail").assertIsDisplayed()
-        composeRule.onNodeWithText("Mailbox").assertIsDisplayed()
-        composeRule.onNodeWithText("Mail drafts").assertIsDisplayed()
+        composeRule.onNodeWithText("Gmail").assertIsDisplayed()
+        composeRule.onNodeWithText("Compose Gmail").assertIsDisplayed()
+        composeRule.onNodeWithText("Google Account").assertIsDisplayed()
+        composeRule.onNodeWithText("Local Mailbox").assertIsDisplayed()
         composeRule.onNodeWithText("Account status").assertIsDisplayed()
 
         val vm = S40ViewModel(app)

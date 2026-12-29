@@ -127,6 +127,19 @@ void NokiaBrowserController::notifyMemoryPressure(MemoryPressureLevel level) {
     engine_->applyMemoryPressure(level);
 }
 
+void NokiaBrowserController::setAppProfile(BrowserAppProfile profile) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    appProfile_ = profile;
+    if (engine_) {
+        engine_->setAppProfile(profile);
+    }
+}
+
+BrowserAppProfile NokiaBrowserController::activeAppProfile() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return appProfile_;
+}
+
 bool NokiaBrowserController::isSchemeAllowed(const std::string& url) const {
     const std::string lower = toLowerAscii(trimWhitespace(url));
     if (lower.starts_with("https://")) return true;
@@ -200,6 +213,48 @@ bool NokiaBrowserController::navigate(const std::string& rawUrlOrQuery) {
 
     enforceLowRamTabPolicy(activeTabId_);
     return engine_ ? engine_->loadUrl(activeTabId_, safeUrl) : true;
+}
+
+bool NokiaBrowserController::openMailApp(const std::string& gmailUrl) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    appProfile_ = BrowserAppProfile::GMAIL_MAIL_APP;
+    if (engine_) {
+        engine_->setAppProfile(appProfile_);
+    }
+    const std::string raw = gmailUrl.empty() ? "https://mail.google.com/" : gmailUrl;
+    const std::string safeUrl = normalizeAddressOrSearch(raw);
+    if (!isSchemeAllowed(safeUrl)) return false;
+
+    focus_.clear();
+    if (auto* tab = findTabMutable(activeTabId_)) {
+        tab->url = safeUrl;
+        tab->title = "Gmail";
+        tab->loadState = BrowserLoadState::LOADING;
+        tab->hasLiveRenderer = true;
+    }
+
+    activePageInfo_.url = safeUrl;
+    activePageInfo_.title = "Gmail";
+    activePageInfo_.origin = extractOrigin(safeUrl);
+    activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
+    activePageInfo_.tlsVerified = activePageInfo_.isHttps;
+    activePageInfo_.loadState = BrowserLoadState::LOADING;
+    activePageInfo_.loadProgress = 5;
+    activePageInfo_.lastError.clear();
+
+    enforceLowRamTabPolicy(activeTabId_);
+    return engine_ ? engine_->loadUrl(activeTabId_, safeUrl) : true;
+}
+
+BrowserCursorKind NokiaBrowserController::resolveCursorKind(
+    bool isLoading,
+    bool isEditable,
+    bool isInteractive
+) noexcept {
+    if (isLoading) return BrowserCursorKind::LOADING_SPINNER;
+    if (isEditable) return BrowserCursorKind::TEXT_IBEAM;
+    if (isInteractive) return BrowserCursorKind::HAND_POINTER;
+    return BrowserCursorKind::ARROW;
 }
 
 void NokiaBrowserController::stop() {

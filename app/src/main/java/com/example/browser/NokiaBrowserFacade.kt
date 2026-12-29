@@ -38,16 +38,35 @@ enum class BrowserInteractionMode {
     TEXT_SELECTION
 }
 
+enum class BrowserCursorKind(val nativeId: Int) {
+    ARROW(0),
+    HAND_POINTER(1),
+    TEXT_IBEAM(2),
+    LOADING_SPINNER(3);
+
+    companion object {
+        fun fromId(id: Int): BrowserCursorKind = entries.firstOrNull { it.nativeId == id } ?: ARROW
+    }
+}
+
 data class BrowserPointerState(
     val normX: Float = 0.5f,
     val normY: Float = 0.35f,
     val speed: Float = 1.0f,
     val isVisible: Boolean = false,
     val hoveredNodeId: Int = -1,
+    val hoveredTag: String = "",
     val hoveredLabel: String = "",
     val hoveredHref: String = "",
-    val hoveredIsEditable: Boolean = false
-)
+    val hoveredIsEditable: Boolean = false,
+    val hoveredIsInteractive: Boolean = false,
+    val hoveredX: Float = 0f,
+    val hoveredY: Float = 0f,
+    val hoveredW: Float = 0f,
+    val hoveredH: Float = 0f
+) {
+    val hasHoveredRect: Boolean get() = hoveredW > 0.005f && hoveredH > 0.005f && hoveredW < 0.99f
+}
 
 data class BrowserSelectionState(
     val hasSelection: Boolean = false,
@@ -179,6 +198,9 @@ object NokiaBrowserFacade {
         labels: Array<String>,
         hrefs: Array<String>
     )
+    private external fun nativeOpenMailApp(gmailUrl: String): Boolean
+    private external fun nativeSetAppProfile(profileId: Int)
+    private external fun nativeResolveCursorKind(isLoading: Boolean, isEditable: Boolean, isInteractive: Boolean): Int
 
     private val _tabs = MutableStateFlow(
         listOf(
@@ -247,6 +269,41 @@ object NokiaBrowserFacade {
                 homeUrl = settings.browserHome,
                 searchTemplate = searchTemplateFor(settings.browserSearchEngine)
             )
+        }
+    }
+
+    fun openMailApp(gmailUrl: String = "https://mail.google.com/"): Boolean {
+        val target = gmailUrl.ifBlank { "https://mail.google.com/" }
+        return if (nativeLibLoaded) {
+            nativeOpenMailApp(target)
+        } else {
+            true
+        }
+    }
+
+    fun setAppProfile(isMailApp: Boolean) {
+        if (nativeLibLoaded) {
+            nativeSetAppProfile(if (isMailApp) 1 else 0)
+        }
+    }
+
+    fun resolveCursorKind(isLoading: Boolean, pointer: BrowserPointerState): BrowserCursorKind {
+        val isInteractive = pointer.hoveredIsInteractive ||
+            pointer.hoveredIsEditable ||
+            pointer.hoveredTag.isNotBlank() ||
+            pointer.hoveredLabel.isNotBlank() ||
+            pointer.hoveredHref.isNotBlank()
+        return if (nativeLibLoaded) {
+            BrowserCursorKind.fromId(
+                nativeResolveCursorKind(isLoading, pointer.hoveredIsEditable, isInteractive)
+            )
+        } else {
+            when {
+                isLoading -> BrowserCursorKind.LOADING_SPINNER
+                pointer.hoveredIsEditable -> BrowserCursorKind.TEXT_IBEAM
+                isInteractive -> BrowserCursorKind.HAND_POINTER
+                else -> BrowserCursorKind.ARROW
+            }
         }
     }
 
@@ -351,6 +408,9 @@ object NokiaBrowserFacade {
             normH = preserved.normH,
             isEditable = preserved.isEditable
         )
+        if (_pointerState.value.isVisible) {
+            updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
+        }
     }
 
     fun clearFocus() {
@@ -358,10 +418,18 @@ object NokiaBrowserFacade {
         _urlBarFocused.value = false
         _focusHighlight.value = BrowserFocusHighlight()
         _pointerState.value = _pointerState.value.copy(
+            normX = 0.5f,
+            normY = 0.35f,
             hoveredNodeId = -1,
+            hoveredTag = "",
             hoveredLabel = "",
             hoveredHref = "",
-            hoveredIsEditable = false
+            hoveredIsEditable = false,
+            hoveredIsInteractive = false,
+            hoveredX = 0f,
+            hoveredY = 0f,
+            hoveredW = 0f,
+            hoveredH = 0f
         )
     }
 
@@ -426,9 +494,9 @@ object NokiaBrowserFacade {
      */
     fun movePointer(key: S40Key, isLongPress: Boolean = false, repeatTicks: Int = 0): BrowserCommandResult {
         val cur = _pointerState.value
-        val baseStep = 0.055f * cur.speed.coerceIn(0.5f, 3.0f)
-        val accel = if (isLongPress) (1.0f + repeatTicks.coerceIn(1, 5) * 0.28f) else 1.0f
-        val step = (baseStep * accel).coerceAtMost(0.22f)
+        val baseStep = 0.045f * cur.speed.coerceIn(0.5f, 3.0f)
+        val accel = if (isLongPress) (1.0f + repeatTicks.coerceIn(1, 5) * 0.30f) else 1.0f
+        val step = (baseStep * accel).coerceAtMost(0.18f)
 
         var nx = cur.normX
         var ny = cur.normY
@@ -518,12 +586,29 @@ object NokiaBrowserFacade {
         }
     }
 
-    fun updatePointerHoverFromDom(tag: String, label: String, href: String, isEditable: Boolean) {
+    fun updatePointerHoverFromDom(
+        tag: String,
+        label: String,
+        href: String,
+        isEditable: Boolean,
+        rectX: Float = 0f,
+        rectY: Float = 0f,
+        rectW: Float = 0f,
+        rectH: Float = 0f,
+        isInteractive: Boolean = false
+    ) {
         val cur = _pointerState.value
+        val effectiveInteractive = isInteractive || isEditable || tag.isNotBlank() || label.isNotBlank() || href.isNotBlank()
         _pointerState.value = cur.copy(
+            hoveredTag = tag,
             hoveredLabel = label,
             hoveredHref = href,
-            hoveredIsEditable = isEditable
+            hoveredIsEditable = isEditable,
+            hoveredIsInteractive = effectiveInteractive,
+            hoveredX = rectX.coerceIn(0f, 1f),
+            hoveredY = rectY.coerceIn(0f, 1f),
+            hoveredW = rectW.coerceIn(0f, 1f),
+            hoveredH = rectH.coerceIn(0f, 1f)
         )
         if (label.isNotBlank() || href.isNotBlank()) {
             _focusHighlight.value = _focusHighlight.value.copy(
@@ -541,9 +626,15 @@ object NokiaBrowserFacade {
         }
         _pointerState.value = _pointerState.value.copy(
             hoveredNodeId = hit?.nodeId ?: -1,
+            hoveredTag = hit?.tagName.orEmpty(),
             hoveredLabel = hit?.label.orEmpty(),
             hoveredHref = hit?.href.orEmpty(),
-            hoveredIsEditable = hit?.isEditable ?: false
+            hoveredIsEditable = hit?.isEditable ?: false,
+            hoveredIsInteractive = hit != null,
+            hoveredX = hit?.normX ?: 0f,
+            hoveredY = hit?.normY ?: 0f,
+            hoveredW = hit?.normW ?: 0f,
+            hoveredH = hit?.normH ?: 0f
         )
         if (hit != null) {
             _focusHighlight.value = BrowserFocusHighlight(

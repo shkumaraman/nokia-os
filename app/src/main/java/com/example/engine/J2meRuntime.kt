@@ -38,6 +38,7 @@ interface J2meHostBridge {
         reason: String,
         onResult: (Boolean) -> Unit
     )
+    fun checkPermissionStatus(appId: String, permission: SandboxPermission): Int = -1
     fun vibrate(ms: Long)
     fun beep(freq: Double, ms: Int)
     fun saveRms(appId: String, rmsJson: String)
@@ -109,12 +110,45 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                         initialRmsJson = initialRmsJson,
                         width = activeViewport.logicalW.coerceIn(128, 320),
                         height = activeViewport.logicalH.coerceIn(160, 400),
-                        onVibrate = { ms -> host.vibrate(ms) },
+                        onVibrate = { ms ->
+                            if (SandboxPermission.VIBRATION in activeDeclaredPermissions) {
+                                host.requestPermission(
+                                    appId = appId,
+                                    appName = info.name,
+                                    permission = SandboxPermission.VIBRATION,
+                                    reason = "Vibrate handset"
+                                ) { granted ->
+                                    if (granted) host.vibrate(ms)
+                                }
+                            }
+                        },
                         onBeep = { freq, ms -> host.beep(freq, ms) },
                         onSaveRms = { id, jsonStr -> host.saveRms(id, jsonStr) },
                         onDestroyed = {
                             if (activeVmEngine != null) {
                                 _snapshot.value = _snapshot.value.copy(state = MidletState.DESTROYED, statusText = "Exited")
+                            }
+                        },
+                        onCheckPermission = { rawToken ->
+                            val perm = PermissionManager.mapMidpPermissionToken(rawToken)
+                            if (perm == null || perm !in activeDeclaredPermissions) {
+                                0
+                            } else {
+                                host.checkPermissionStatus(appId, perm)
+                            }
+                        },
+                        onRequestPermission = { rawToken, callback ->
+                            val perm = PermissionManager.mapMidpPermissionToken(rawToken)
+                            if (perm == null || perm !in activeDeclaredPermissions) {
+                                callback(false)
+                            } else {
+                                host.requestPermission(
+                                    appId = appId,
+                                    appName = info.name,
+                                    permission = perm,
+                                    reason = "Access ${perm.label.lowercase()}",
+                                    onResult = callback
+                                )
                             }
                         }
                     )

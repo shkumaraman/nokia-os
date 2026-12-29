@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -101,7 +102,7 @@ import androidx.compose.foundation.clickable
 
 /**
  * Direct unified Apps list: all installed Java games and apps appear together here.
- * Real `.jar` packages are installed from Files -> Apps & .jar.
+ * Real app/game packages are installed from Files -> Apps & games.
  */
 @Composable
 fun ApplicationsHomeScreen(
@@ -286,8 +287,7 @@ fun J2meRunnerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0E1B2A))
-            .padding(6.dp)
+            .background(Color(0xFF060B10))
     ) {
         if (snapshot.midletClass == "NativeDisplayMidlet") {
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -327,7 +327,7 @@ fun J2meRunnerScreen(
 
             Box(
                 modifier = vpModifier
-                    .border(2.dp, Color(0xFF1C331C))
+                    .then(if (vmFrameBitmap == null) Modifier.border(2.dp, Color(0xFF1C331C)) else Modifier)
                     .background(Color(0xFF9EBC8F))
             ) {
                 if (snapshot.midletClass == "NativeDisplayMidlet") {
@@ -383,30 +383,6 @@ fun J2meRunnerScreen(
                     }
                 }
             }
-        }
-        Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            val isVm = vmFrameBitmap != null || vmUiState?.running == true
-            Text(
-                text = if (isVm) vmUiState?.statusText.orEmpty().ifBlank { snapshot.statusText } else snapshot.statusText,
-                fontFamily = S40Mono,
-                fontSize = 11.sp,
-                color = Color(0xFF90CAF9),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (isVm) {
-                    val l = vmUiState?.leftCommandLabel?.ifBlank { "Opt" } ?: "Opt"
-                    val r = vmUiState?.rightCommandLabel?.ifBlank { "Back" } ?: "Back"
-                    "L:$l R:$r"
-                } else {
-                    "${vp.mode.id.uppercase()} ${vp.logicalW}×${vp.logicalH}"
-                },
-                fontFamily = S40Mono,
-                fontSize = 11.sp,
-                color = Color(0xFF94A3B8)
-            )
         }
     }
 }
@@ -507,7 +483,7 @@ fun J2meInstallerScreen(
         return
     }
     val actions = listOf(
-        Triple("Open Files → Apps", "Click any .jar / .jad to install", onOpenFilesApps)
+        Triple("Open Files → Apps & games", "Select any package to install", onOpenFilesApps)
     )
     val safeActionIdx = selectedIndex.coerceIn(0, actions.lastIndex)
     Column(
@@ -528,7 +504,7 @@ fun J2meInstallerScreen(
         ) {
             Icon(
                 imageVector = Icons.Filled.Coffee,
-                contentDescription = "Java installer",
+                contentDescription = "App installer",
                 tint = Color(0xFFD97706),
                 modifier = Modifier.size(28.dp)
             )
@@ -541,7 +517,7 @@ fun J2meInstallerScreen(
             color = settings.theme.textPrimary
         )
         Text(
-            text = "Add a .jar or .jad, then click it",
+            text = "Add an app or game package, then open it",
             fontSize = 10.5.sp,
             color = settings.theme.textSecondary
         )
@@ -564,6 +540,7 @@ fun PermissionManagerScreen(
     apps: List<J2meAppEntity>,
     settings: S40Settings,
     selectedIndex: Int,
+    records: List<PermissionRecordEntity> = emptyList(),
     onSelect: (Int) -> Unit,
     onOpenAppPerms: (String) -> Unit,
     onOpenHistory: () -> Unit,
@@ -582,11 +559,24 @@ fun PermissionManagerScreen(
         } else {
             LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
                 itemsIndexed(apps) { idx, app ->
-                    val count = PermissionManager.declaredPermissionsFromManifest(app.jadMeta).size
-                    val badge = if (count == 0) "None" else "$count perm${if (count == 1) "" else "s"}"
+                    val declared = PermissionManager.declaredPermissionsFromManifest(app.jadMeta)
+                    val allowed = declared.count { p ->
+                        val dec = PermissionDecision.fromId(records.find { it.appId == app.id && it.permission == p.id }?.decision ?: "ASK_EVERY_TIME")
+                        dec == PermissionDecision.WHILE_USING || dec == PermissionDecision.ONLY_THIS_TIME
+                    }
+                    val denied = declared.count { p ->
+                        val dec = PermissionDecision.fromId(records.find { it.appId == app.id && it.permission == p.id }?.decision ?: "ASK_EVERY_TIME")
+                        dec == PermissionDecision.DONT_ALLOW
+                    }
+                    val badge = when {
+                        declared.isEmpty() -> "No perms"
+                        denied > 0 -> "$denied denied"
+                        allowed > 0 -> "$allowed/${declared.size} allow"
+                        else -> "${declared.size} perms"
+                    }
                     S40ListRow(
                         title = app.name,
-                        subtitle = app.jarName,
+                        subtitle = "v${app.version} • ${app.sizeKb} KB",
                         trailing = badge,
                         selected = idx == safeIdx,
                         theme = settings.theme,
@@ -609,8 +599,10 @@ fun AppPermissionDetailScreen(
     records: List<PermissionRecordEntity>,
     settings: S40Settings,
     selectedIndex: Int = 0,
+    appMetaSubtitle: String = "",
     onCycle: (SandboxPermission) -> Unit,
-    onResetApp: () -> Unit
+    onResetApp: () -> Unit,
+    onUninstallApp: (() -> Unit)? = null
 ) {
     val safeIdx = if (declaredPermissions.isEmpty()) 0 else selectedIndex.coerceIn(0, declaredPermissions.lastIndex)
     val listState = rememberLazyListState()
@@ -619,13 +611,81 @@ fun AppPermissionDetailScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(settings.theme.screenBg)) {
-        Text(
-            text = appName,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = settings.theme.accent,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(settings.theme.accent.copy(alpha = 0.08f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = appName,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = settings.theme.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (appMetaSubtitle.isNotBlank()) {
+                Text(
+                    text = appMetaSubtitle,
+                    fontSize = 10.sp,
+                    color = settings.theme.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (onUninstallApp != null || declaredPermissions.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (declaredPermissions.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(settings.theme.dividerColor.copy(alpha = 0.35f))
+                                .border(1.dp, settings.theme.dividerColor, RoundedCornerShape(8.dp))
+                                .testTag("app_detail_reset_perms_button")
+                                .clickable { onResetApp() }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Reset perms",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = settings.theme.textPrimary
+                            )
+                        }
+                    }
+                    if (onUninstallApp != null) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFD32F2F).copy(alpha = 0.14f))
+                                .border(1.dp, Color(0xFFD32F2F).copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .testTag("app_detail_uninstall_button")
+                                .clickable { onUninstallApp() }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Uninstall",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD32F2F)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (declaredPermissions.isEmpty()) {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -656,10 +716,16 @@ fun AppPermissionDetailScreen(
                         records.find { it.appId == appId && it.permission == perm.id }?.decision
                             ?: PermissionDecision.ASK_EVERY_TIME.id
                     )
+                    val statusText = when (cur) {
+                        PermissionDecision.DONT_ALLOW -> "Denied"
+                        PermissionDecision.WHILE_USING -> "Allowed"
+                        PermissionDecision.ONLY_THIS_TIME -> "Once"
+                        PermissionDecision.ASK_EVERY_TIME -> "Ask"
+                    }
                     S40ListRow(
                         title = perm.label,
-                        subtitle = perm.description,
-                        trailing = cur.label,
+                        subtitle = "${perm.description} • ${cur.label}",
+                        trailing = statusText,
                         selected = idx == safeIdx,
                         theme = settings.theme,
                         onClick = { onCycle(perm) }

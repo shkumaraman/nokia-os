@@ -53,7 +53,9 @@ public:
     void scrollToEdge(int32_t tabId, bool bottom) override;
     void activateNode(int32_t tabId, int32_t nodeId, float normX, float normY) override;
     void setZoomPercent(int32_t tabId, int32_t zoomPercent, int32_t textScalePercent) override;
+    void setAppProfile(BrowserAppProfile profile) override;
 
+    [[nodiscard]] BrowserAppProfile appProfile() const noexcept { return appProfile_; }
     [[nodiscard]] const std::vector<std::string>& activeSwitches() const noexcept { return activeSwitches_; }
 
 private:
@@ -69,6 +71,7 @@ private:
     BrowserMemoryPolicy memoryPolicy_{};
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};
+    BrowserAppProfile appProfile_ = BrowserAppProfile::STANDARD_WEB;
     std::vector<std::string> activeSwitches_;
     std::unordered_map<int32_t, TabSlot> slots_;
     int32_t viewportW_ = 512;

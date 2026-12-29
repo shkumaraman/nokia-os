@@ -12,15 +12,32 @@ enum class ShareStatus {
     ERROR
 }
 
+enum class ShareTarget(val label: String, val subtitle: String) {
+    MESSAGE_SMS("Message", "Send via SMS / MMS"),
+    CONTACT_SMS("Send to contact", "Pick a saved contact"),
+    EMAIL("E-mail", "Compose mail with content"),
+    NOTES("Save to Notes", "Keep inside Nokia Notes"),
+    COPY("Copy", "Copy text or link"),
+    BLUETOOTH("Bluetooth", "Open Bluetooth transfer")
+}
+
 data class ShareRequest(
     val title: String = "",
     val text: String = "",
-    val url: String = ""
+    val url: String = "",
+    val mimeType: String = "text/plain",
+    val filePath: String = "",
+    val fileName: String = "",
+    val fileSizeKb: Int = 0
 ) {
+    val isFileShare: Boolean get() = filePath.isNotBlank() || fileName.isNotBlank()
+
     fun toPlainPayload(): String = when {
         url.isNotBlank() && text.isNotBlank() -> "$text\n$url"
         url.isNotBlank() -> url
-        else -> text
+        text.isNotBlank() -> text
+        fileName.isNotBlank() -> fileName
+        else -> ""
     }
 }
 
@@ -32,12 +49,37 @@ data class ShareResult(
 }
 
 /**
- * Platform-independent share provider interface.
- * Android uses Intent.ACTION_SEND; Embedded Linux registers a native share provider.
+ * Platform-independent Nokia OS (S40) Share API provider contract.
+ * Inside Nokia OS, [NokiaOsShareProvider] routes every share call into the native
+ * bottom-up Share Sheet (Message, Contact, E-mail, Notes, Copy, Bluetooth).
+ * External hosts (Android Intent / Linux portal) can still register a custom provider.
  */
 interface NokiaShareProvider {
     fun isSupported(): Boolean
     fun share(request: ShareRequest): ShareResult
+}
+
+class NokiaOsShareProvider(
+    private val onOpenSheet: (ShareRequest) -> Unit
+) : NokiaShareProvider {
+
+    override fun isSupported(): Boolean = true
+
+    override fun share(request: ShareRequest): ShareResult {
+        if (request.url.isNotBlank() && !NokiaClipboard.isSafeUrl(request.url)) {
+            return ShareResult(ShareStatus.INVALID_URL, "Unsupported URL scheme")
+        }
+        val payload = request.toPlainPayload().trim()
+        if (payload.isEmpty() && !request.isFileShare) {
+            return ShareResult(ShareStatus.EMPTY, "Nothing to share")
+        }
+        return try {
+            onOpenSheet(request)
+            ShareResult(ShareStatus.OK, "Opened share menu")
+        } catch (_: RuntimeException) {
+            ShareResult(ShareStatus.ERROR, "Unable to open share menu")
+        }
+    }
 }
 
 class AndroidShareProvider(
@@ -86,6 +128,11 @@ object NokiaShare {
     @Volatile
     private var provider: NokiaShareProvider = UnsupportedShareProvider()
 
+    /** Primary Nokia S40 OS entrypoint: opens the native in-OS Share Sheet. */
+    fun installNokiaOsProvider(onOpenSheet: (ShareRequest) -> Unit) {
+        provider = NokiaOsShareProvider(onOpenSheet)
+    }
+
     fun installAndroidProvider(context: Context) {
         provider = AndroidShareProvider(context.applicationContext)
     }
@@ -110,4 +157,29 @@ object NokiaShare {
         }
         return provider.share(ShareRequest(title = title, url = trimmed))
     }
+
+    fun shareFile(
+        filePath: String,
+        fileName: String,
+        mimeType: String = "*/*",
+        fileSizeKb: Int = 0,
+        title: String = fileName,
+        fallbackText: String = ""
+    ): ShareResult {
+        if (filePath.isBlank() && fileName.isBlank() && fallbackText.isBlank()) {
+            return ShareResult(ShareStatus.EMPTY, "Nothing to share")
+        }
+        return provider.share(
+            ShareRequest(
+                title = title.ifBlank { fileName },
+                text = fallbackText,
+                mimeType = mimeType.ifBlank { "*/*" },
+                filePath = filePath,
+                fileName = fileName,
+                fileSizeKb = fileSizeKb.coerceAtLeast(0)
+            )
+        )
+    }
+
+    fun share(request: ShareRequest): ShareResult = provider.share(request)
 }

@@ -90,4 +90,46 @@ class ConnectivityCameraFilesTest {
         vm.dismissInstallOverlay()
         assertNull(vm.installOverlay.value)
     }
+
+    @Test
+    fun nokiaS40OsCamera_drivesLensZoomFiltersVideoAndKeypadCleanly() {
+        val app = RuntimeEnvironment.getApplication()
+        val vm = S40ViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        vm.navigateTo(com.example.model.S40Screen.CameraApp)
+        vm.openCameraSession(isVideo = false)
+        assertEquals(true, com.example.nativeos.NokiaNativeBridge.cameraState().isOpen)
+        assertEquals(false, vm.mediaState.value.cameraFrontLens)
+
+        // Keypad zoom, lens switch, night mode, filter, grid
+        vm.onKeyPress(com.example.model.S40Key.DPAD_UP)
+        assertEquals(1.5f, vm.mediaState.value.cameraZoom, 0.01f)
+        vm.onKeyPress(com.example.model.S40Key.NUM_0)
+        assertEquals(true, vm.mediaState.value.cameraFrontLens)
+        assertEquals(true, com.example.nativeos.NokiaNativeBridge.cameraState().frontLens)
+        vm.onKeyPress(com.example.model.S40Key.NUM_1)
+        assertEquals(true, vm.mediaState.value.cameraNightMode)
+        vm.onKeyPress(com.example.model.S40Key.NUM_2)
+        assertEquals("Greyscale", vm.mediaState.value.cameraFilter)
+
+        // Shutter action delegation
+        var shutterFired = false
+        vm.activeScreenPrimaryAction = { isOpt -> if (!isOpt) shutterFired = true }
+        vm.onKeyPress(com.example.model.S40Key.SELECT)
+        assertEquals(true, shutterFired)
+
+        // Video mode + recording lifecycle
+        vm.openCameraSession(isVideo = true)
+        vm.setCameraRecordingState(true, "/tmp/test_vid.mp4")
+        assertEquals(true, vm.mediaState.value.videoRecording)
+        assertEquals(true, com.example.nativeos.NokiaNativeBridge.cameraState().recording)
+        vm.setCameraRecordingState(false)
+        assertEquals(false, vm.mediaState.value.videoRecording)
+
+        vm.closeCameraSession()
+        assertEquals(false, com.example.nativeos.NokiaNativeBridge.cameraState().isOpen)
+    }
 }

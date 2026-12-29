@@ -1,7 +1,9 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -22,6 +24,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.BootCrashManager
 import com.example.model.S40Key
@@ -41,6 +46,13 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            if (insets.isVisible(WindowInsetsCompat.Type.ime())) {
+                suppressSystemIme()
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
+        suppressSystemIme()
         setContent {
             MyApplicationTheme {
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -55,6 +67,11 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     focusRequester.requestFocus()
+                    suppressSystemIme()
+                }
+
+                LaunchedEffect(currentScreen) {
+                    suppressSystemIme()
                 }
 
                 Box(
@@ -109,6 +126,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        suppressSystemIme()
+        viewModel.refreshSimState()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            suppressSystemIme()
+        }
+    }
+
+    private fun suppressSystemIme() {
+        runCatching {
+            val decor = window.decorView
+            WindowCompat.getInsetsController(window, decor).hide(WindowInsetsCompat.Type.ime())
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(decor.windowToken, 0)
+        }
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
@@ -123,8 +167,8 @@ class MainActivity : ComponentActivity() {
         KeyEvent.KEYCODE_DPAD_LEFT -> S40Key.DPAD_LEFT
         KeyEvent.KEYCODE_DPAD_RIGHT -> S40Key.DPAD_RIGHT
         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> S40Key.SELECT
-        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_F2 -> S40Key.SOFT_RIGHT
-        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_F1 -> S40Key.SOFT_LEFT
+        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_SOFT_RIGHT -> S40Key.SOFT_RIGHT
+        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_SOFT_LEFT -> S40Key.SOFT_LEFT
         KeyEvent.KEYCODE_CALL -> S40Key.CALL
         KeyEvent.KEYCODE_ENDCALL -> S40Key.END_POWER
         KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> S40Key.NUM_0

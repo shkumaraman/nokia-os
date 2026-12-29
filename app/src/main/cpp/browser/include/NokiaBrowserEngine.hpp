@@ -52,6 +52,7 @@ public:
     virtual void scrollToEdge(int32_t tabId, bool bottom) = 0;
     virtual void activateNode(int32_t tabId, int32_t nodeId, float normX, float normY) = 0;
     virtual void setZoomPercent(int32_t tabId, int32_t zoomPercent, int32_t textScalePercent) = 0;
+    virtual void setAppProfile(BrowserAppProfile profile) = 0;
 };
 
 /**
@@ -72,6 +73,8 @@ public:
     void setViewport(int32_t widthPx, int32_t heightPx, float deviceScaleFactor);
     void updateSettings(const BrowserSettingsConfig& settings);
     void notifyMemoryPressure(MemoryPressureLevel level);
+    void setAppProfile(BrowserAppProfile profile);
+    [[nodiscard]] BrowserAppProfile activeAppProfile() const;
 
     // URL normalization & strict scheme security policy
     [[nodiscard]] std::string normalizeAddressOrSearch(const std::string& rawInput) const;
@@ -79,6 +82,7 @@ public:
 
     // Navigation & multi-tab lifecycle (low-RAM single-active-renderer policy)
     bool navigate(const std::string& rawUrlOrQuery);
+    bool openMailApp(const std::string& gmailUrl);
     void stop();
     void reload();
     bool back();
@@ -91,6 +95,11 @@ public:
     BrowserNavigationCommand handleKey(NokiaKeyCode code, bool isLongPress, int32_t repeatTicks);
     void updateFocusNodes(std::vector<BrowserFocusNode> nodes);
     [[nodiscard]] const BrowserFocusNode* currentFocusNode() const;
+    [[nodiscard]] static BrowserCursorKind resolveCursorKind(
+        bool isLoading,
+        bool isEditable,
+        bool isInteractive
+    ) noexcept;
 
     // State & telemetry inspection
     [[nodiscard]] BrowserPageInfo activePageInfo() const;
@@ -123,6 +132,7 @@ private:
     NokiaBrowserFocus focus_;
     std::vector<BrowserTabSummary> tabs_;
     BrowserPageInfo activePageInfo_{};
+    BrowserAppProfile appProfile_ = BrowserAppProfile::STANDARD_WEB;
     int32_t activeTabId_ = 1;
     int32_t nextTabId_ = 2;
     bool initialized_ = false;

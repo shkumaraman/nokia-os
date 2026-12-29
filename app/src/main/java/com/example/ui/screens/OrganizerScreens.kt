@@ -63,7 +63,6 @@ fun OrganiserHomeScreen(
     onToggleTorch: () -> Unit = {}
 ) {
     val items: List<Pair<Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector>, S40Screen?>> = listOf(
-        Triple("Alarm clock", "", Icons.Filled.Alarm) to S40Screen.AlarmClock,
         Triple("To-do list", "", Icons.Filled.CheckBox) to S40Screen.ToDoList,
         Triple("Notes", "", Icons.Filled.Note) to S40Screen.NotesList,
         Triple("Countdown timer", "", Icons.Filled.HourglassBottom) to S40Screen.CountdownTimer,
@@ -128,7 +127,7 @@ fun AlarmClockScreen(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "No alarms set\nPress Options to add",
+                text = "No alarms set",
                 fontSize = (13f * settings.fontScale).sp,
                 color = settings.theme.textSecondary,
                 textAlign = TextAlign.Center
@@ -143,7 +142,7 @@ fun AlarmClockScreen(
         ) {
             itemsIndexed(visibleAlarms) { idx, alarm ->
                 S40ListRow(
-                    title = "${alarm.timeHm} • ${alarm.label}",
+                    title = "${com.example.viewmodel.S40ViewModel.formatTimeForDisplay(alarm.timeHm, settings.time24h)} • ${alarm.label}",
                     subtitle = if (alarm.repeatDaily) "Daily • ${alarm.ringtone}" else "Once • ${alarm.ringtone}",
                     trailing = if (alarm.isEnabled) "ON" else "OFF",
                     selected = idx == safeIdx,
@@ -159,17 +158,50 @@ fun AlarmClockScreen(
 @Composable
 fun CalendarMonthScreen(
     events: List<CalendarEventEntity>,
+    year: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+    monthZeroIndexed: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH),
     selectedDay: Int,
     selectedEventIndex: Int = 0,
     settings: S40Settings,
     onSelectDay: (Int) -> Unit,
+    onShiftMonth: (Int) -> Unit = {},
     onSelectEvent: (Int, CalendarEventEntity) -> Unit = { _, _ -> }
 ) {
-    val calEvents = events.filter { it.type != "ToDo" }
-    val eventDays = remember(calEvents) {
-        calEvents.mapNotNull { ev -> ev.dateIso.takeLast(2).toIntOrNull() }.toSet()
+    val monthCal = remember(year, monthZeroIndexed) {
+        java.util.Calendar.getInstance().apply {
+            clear()
+            set(year, monthZeroIndexed.coerceIn(0, 11), 1)
+        }
     }
-    val monthLabel = remember { SimpleDateFormat("MMMM yyyy", Locale.US).format(Date()) }
+    val daysInMonth = remember(year, monthZeroIndexed) {
+        monthCal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    }
+    // Convert Calendar.DAY_OF_WEEK (Sun=1..Sat=7) to Monday-first offset (Mon=0..Sun=6)
+    val startOffset = remember(year, monthZeroIndexed) {
+        (monthCal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
+    }
+    val totalCells = startOffset + daysInMonth
+    val weekCount = ((totalCells + 6) / 7).coerceIn(4, 6)
+    val monthPrefix = remember(year, monthZeroIndexed) {
+        String.format(Locale.US, "%04d-%02d-", year, monthZeroIndexed.coerceIn(0, 11) + 1)
+    }
+    val monthLabel = remember(year, monthZeroIndexed) {
+        SimpleDateFormat("MMMM yyyy", Locale.US).format(monthCal.time)
+    }
+    val todayCal = remember { java.util.Calendar.getInstance() }
+    val isCurrentMonth = year == todayCal.get(java.util.Calendar.YEAR) &&
+        monthZeroIndexed == todayCal.get(java.util.Calendar.MONTH)
+    val todayDay = todayCal.get(java.util.Calendar.DAY_OF_MONTH)
+    val sundayRed = Color(0xFFD32F2F)
+
+    val calEvents = events.filter { it.type != "ToDo" }
+    val eventDays = remember(calEvents, monthPrefix) {
+        calEvents
+            .filter { it.dateIso.startsWith(monthPrefix) }
+            .mapNotNull { ev -> ev.dateIso.takeLast(2).toIntOrNull() }
+            .toSet()
+    }
+    val safeSelectedDay = selectedDay.coerceIn(1, daysInMonth)
     val safeEvIdx = if (calEvents.isEmpty()) 0 else selectedEventIndex.coerceIn(0, calEvents.lastIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(safeEvIdx, calEvents.size) {
@@ -188,15 +220,48 @@ fun CalendarMonthScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { onShiftMonth(-1) }
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .testTag("calendar_prev_month")
+                ) {
+                    Text(
+                        text = "‹",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = settings.theme.accent
+                    )
+                }
+                Text(
+                    text = monthLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = settings.theme.textPrimary
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { onShiftMonth(1) }
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .testTag("calendar_next_month")
+                ) {
+                    Text(
+                        text = "›",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = settings.theme.accent
+                    )
+                }
+            }
             Text(
-                text = monthLabel,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = settings.theme.textPrimary
-            )
-            Text(
-                text = "Day $selectedDay",
-                fontSize = 11.sp,
+                text = String.format(Locale.US, "%02d/%02d/%04d", safeSelectedDay, monthZeroIndexed + 1, year),
+                fontSize = 10.sp,
                 fontFamily = S40Mono,
                 fontWeight = FontWeight.Bold,
                 color = settings.theme.accent
@@ -204,33 +269,60 @@ fun CalendarMonthScreen(
         }
         Spacer(Modifier.height(4.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
-            listOf("M", "T", "W", "T", "F", "S", "S").forEach { dowLabel ->
+            listOf("M", "T", "W", "T", "F", "S", "S").forEachIndexed { idx, dowLabel ->
+                val isSunHeader = idx == 6
                 Text(
                     text = dowLabel,
                     fontSize = 10.5.sp,
                     fontFamily = S40Mono,
-                    fontWeight = FontWeight.SemiBold,
-                    color = settings.theme.textSecondary,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSunHeader) sundayRed else settings.theme.textSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )
             }
         }
         Spacer(Modifier.height(2.dp))
-        for (week in 0..4) {
+        val cellHeight = if (weekCount >= 6) 22.dp else 25.dp
+        for (week in 0 until weekCount) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (dow in 1..7) {
-                    val day = week * 7 + dow
-                    if (day <= 31) {
-                        val isSel = day == selectedDay
+                for (dow in 0..6) {
+                    val cellIdx = week * 7 + dow
+                    val day = cellIdx - startOffset + 1
+                    if (day in 1..daysInMonth) {
+                        val isSel = day == safeSelectedDay
+                        val isToday = isCurrentMonth && day == todayDay
+                        val isSunday = dow == 6
                         val hasEv = day in eventDays
+                        val dayColor = when {
+                            isSel -> Color.White
+                            isSunday -> sundayRed
+                            else -> settings.theme.textPrimary
+                        }
+                        val bgColor = when {
+                            isSel && isSunday -> sundayRed
+                            isSel -> settings.theme.accent
+                            else -> Color.Transparent
+                        }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(25.dp)
+                                .height(cellHeight)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (isSel) settings.theme.accent else Color.Transparent)
-                                .clickable { onSelectDay(day) },
+                                .background(bgColor)
+                                .then(
+                                    if (isToday && !isSel) {
+                                        Modifier.border(
+                                            1.dp,
+                                            if (isSunday) sundayRed else settings.theme.accent,
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onSelectDay(day) }
+                                .testTag(if (isSunday) "calendar_sunday_$day" else "calendar_day_$day"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -238,20 +330,20 @@ fun CalendarMonthScreen(
                                 text = "$day",
                                 fontSize = 11.sp,
                                 fontFamily = S40Mono,
-                                fontWeight = if (isSel || hasEv) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSel) Color.White else settings.theme.textPrimary
+                                fontWeight = if (isSel || isToday || hasEv || isSunday) FontWeight.Bold else FontWeight.Normal,
+                                color = dayColor
                             )
                             if (hasEv) {
                                 Box(
                                     modifier = Modifier
                                         .size(3.5.dp)
                                         .clip(CircleShape)
-                                        .background(if (isSel) Color.White else settings.theme.accent)
+                                        .background(if (isSel) Color.White else if (isSunday) sundayRed else settings.theme.accent)
                                 )
                             }
                         }
                     } else {
-                        Spacer(Modifier.weight(1f).height(25.dp))
+                        Spacer(Modifier.weight(1f).height(cellHeight))
                     }
                 }
             }
@@ -272,7 +364,7 @@ fun CalendarMonthScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No entries • OK to add",
+                    text = "No entries",
                     fontSize = (12f * settings.fontScale).sp,
                     color = settings.theme.textSecondary,
                     textAlign = TextAlign.Center
@@ -446,80 +538,197 @@ fun NoteEditScreen(
 @Composable
 fun CalculatorScreen(
     org: OrganizerUiState,
-    settings: S40Settings
+    settings: S40Settings,
+    onOperator: (String) -> Unit = {},
+    onEquals: () -> Unit = {}
 ) {
+    val exprLine = when {
+        org.calcPrev != null && org.calcOp != null ->
+            "${S40ViewModel.formatCalcNumber(org.calcPrev)} ${S40ViewModel.calcOpLabel(org.calcOp)}"
+        org.calcLastExpr.isNotBlank() -> org.calcLastExpr
+        else -> " "
+    }
+    val displayFontSize = when {
+        org.calcDisplay.length > 10 -> 20.sp
+        org.calcDisplay.length > 8 -> 23.sp
+        else -> 27.sp
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
-            .padding(10.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("calculator_screen"),
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // LCD readout
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFFE3EEF8))
                 .border(1.2.dp, settings.theme.accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Text(
-                text = if (org.calcPrev != null && org.calcOp != null) "${org.calcPrev} ${org.calcOp}" else " ",
-                fontSize = 12.sp,
-                fontFamily = S40Mono,
-                color = Color(0xFF456789)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (org.calcMemory != null) {
+                    Text(
+                        text = "M",
+                        fontSize = 10.sp,
+                        fontFamily = S40Mono,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(settings.theme.accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                } else {
+                    Spacer(Modifier.size(1.dp))
+                }
+                Text(
+                    text = exprLine,
+                    fontSize = 11.5.sp,
+                    fontFamily = S40Mono,
+                    color = Color(0xFF456789),
+                    maxLines = 1,
+                    textAlign = TextAlign.End
+                )
+            }
             Text(
                 text = org.calcDisplay,
-                fontSize = 26.sp,
+                fontSize = displayFontSize,
                 fontFamily = S40Mono,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF0A1D33),
                 textAlign = TextAlign.End,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth()
             )
         }
 
+        // Classic Nokia square D-pad operator cross: no arrows, direct +, −, ×, ÷, =
+        val btnSize = 48.dp
+        val gap = 6.dp
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(settings.theme.dividerColor.copy(alpha = 0.24f))
-                .padding(vertical = 10.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            Text(
-                text = "▲  +",
-                fontSize = 12.sp,
-                fontFamily = S40Mono,
-                fontWeight = FontWeight.Bold,
-                color = settings.theme.textPrimary
+            // Top square: +
+            CalcSquareButton(
+                symbol = "+",
+                active = org.calcOp == "+",
+                accent = settings.theme.accent,
+                bg = settings.theme.softkeyBgTop,
+                borderColor = settings.theme.dividerColor,
+                textColor = settings.theme.textPrimary,
+                size = btnSize,
+                tag = "calc_btn_plus",
+                onClick = { onOperator("+") }
             )
-            Text(
-                text = "◄ ÷    ● =    ► ×",
-                fontSize = 12.sp,
-                fontFamily = S40Mono,
-                fontWeight = FontWeight.Bold,
-                color = settings.theme.accent
-            )
-            Text(
-                text = "▼  −",
-                fontSize = 12.sp,
-                fontFamily = S40Mono,
-                fontWeight = FontWeight.Bold,
-                color = settings.theme.textPrimary
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "0–9 Digits • * Decimal • # Equals",
-                fontSize = 11.sp,
-                color = settings.theme.textSecondary
+            // Middle row: ÷  [=]  ×
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CalcSquareButton(
+                    symbol = "÷",
+                    active = org.calcOp == "÷",
+                    accent = settings.theme.accent,
+                    bg = settings.theme.softkeyBgTop,
+                    borderColor = settings.theme.dividerColor,
+                    textColor = settings.theme.textPrimary,
+                    size = btnSize,
+                    tag = "calc_btn_div",
+                    onClick = { onOperator("÷") }
+                )
+                CalcSquareButton(
+                    symbol = "=",
+                    active = true,
+                    accent = settings.theme.accent,
+                    bg = settings.theme.accent,
+                    borderColor = settings.theme.accent,
+                    textColor = Color.White,
+                    size = btnSize,
+                    tag = "calc_btn_equals",
+                    onClick = onEquals
+                )
+                CalcSquareButton(
+                    symbol = "×",
+                    active = org.calcOp == "×",
+                    accent = settings.theme.accent,
+                    bg = settings.theme.softkeyBgTop,
+                    borderColor = settings.theme.dividerColor,
+                    textColor = settings.theme.textPrimary,
+                    size = btnSize,
+                    tag = "calc_btn_mul",
+                    onClick = { onOperator("×") }
+                )
+            }
+            // Bottom square: −
+            CalcSquareButton(
+                symbol = "−",
+                active = org.calcOp == "-",
+                accent = settings.theme.accent,
+                bg = settings.theme.softkeyBgTop,
+                borderColor = settings.theme.dividerColor,
+                textColor = settings.theme.textPrimary,
+                size = btnSize,
+                tag = "calc_btn_minus",
+                onClick = { onOperator("-") }
             )
         }
+
+        Text(
+            text = "0–9 Digits • * Decimal • # Equals",
+            fontSize = 10.5.sp,
+            color = settings.theme.textSecondary,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun CalcSquareButton(
+    symbol: String,
+    active: Boolean,
+    accent: Color,
+    bg: Color,
+    borderColor: Color,
+    textColor: Color,
+    size: androidx.compose.ui.unit.Dp,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(if (active) accent else bg)
+            .border(
+                width = if (active) 1.5.dp else 1.2.dp,
+                color = if (active) accent else borderColor.copy(alpha = 0.9f),
+                shape = shape
+            )
+            .testTag(tag)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = symbol,
+            fontSize = 20.sp,
+            fontFamily = S40Mono,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color.White else textColor
+        )
     }
 }
 

@@ -28,6 +28,9 @@ target_link_libraries(nokia_hal PRIVATE nokia_compiler_warnings)
 add_library(nokia_os_core STATIC
     core/NokiaDisplayEngine.cpp
     core/NokiaOsCore.cpp
+    core/NokiaCameraService.cpp
+    core/NokiaFileManagerService.cpp
+    core/NokiaMailService.cpp
     core/NokiaClipboard.cpp
     core/NokiaTextEditor.cpp
     core/NokiaAccessibility.cpp

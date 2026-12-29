@@ -168,4 +168,8 @@ void ChromiumContentEngine::setZoomPercent(int32_t tabId, int32_t zoomPercent, i
     }
 }
 
+void ChromiumContentEngine::setAppProfile(BrowserAppProfile profile) {
+    appProfile_ = profile;
+}
+
 } // namespace nokia::browser

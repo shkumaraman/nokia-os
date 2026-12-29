@@ -1,11 +1,14 @@
 package com.example.j2me
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.zip.ZipFile
 
 /**
  * Loads `.class` bytecode files, `META-INF/MANIFEST.MF` properties, and resource bytes
  * directly from any `.jar` MIDlet archive (pure data read — no DexClassLoader / DCL).
+ * Enforces file size and decompressed memory caps so corrupt or huge JARs never crash the host.
  */
 class JarClassLoader(val jarFile: File) {
     private val classBytesCache = HashMap<String, ByteArray>()
@@ -15,27 +18,46 @@ class JarClassLoader(val jarFile: File) {
     val mainMidletName: String
     val mainMidletClass: String?
     val classNames: List<String>
+    val loadError: String?
 
     init {
         val rawManifest = StringBuilder()
         val names = mutableListOf<String>()
-        ZipFile(jarFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val norm = entry.name.replace('\\', '/')
-                if (norm.equals("META-INF/MANIFEST.MF", ignoreCase = true)) {
-                    zip.getInputStream(entry).bufferedReader().use { rawManifest.append(it.readText()) }
-                } else if (norm.endsWith(".class")) {
-                    val internal = norm.removeSuffix(".class")
-                    classBytesCache[internal] = zip.getInputStream(entry).use { it.readBytes() }
-                    names.add(internal)
-                } else {
-                    // Only cache reasonably sized resources (<= 4 MB each) to guard memory
-                    if (entry.size in 0L..(4L * 1024 * 1024) || entry.size == -1L) {
-                        val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                        if (bytes.size <= 4 * 1024 * 1024) {
+        var err: String? = null
+        var totalCachedBytes = 0L
+
+        if (!jarFile.exists() || !jarFile.isFile || jarFile.length() <= 0L) {
+            err = "JAR file is missing or empty"
+        } else if (jarFile.length() > MAX_JAR_FILE_BYTES) {
+            err = "JAR file too large (max ${MAX_JAR_FILE_BYTES / (1024 * 1024)} MB)"
+        } else {
+            try {
+                ZipFile(jarFile).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory) continue
+                        val norm = entry.name.replace('\\', '/')
+                        if (norm.equals("META-INF/MANIFEST.MF", ignoreCase = true)) {
+                            val bytes = zip.getInputStream(entry).use { readBounded(it, MAX_MANIFEST_BYTES) }
+                            if (bytes != null) rawManifest.append(bytes.toString(Charsets.UTF_8))
+                        } else if (norm.endsWith(".class")) {
+                            if (entry.size > MAX_CLASS_BYTES || totalCachedBytes >= MAX_TOTAL_DECOMPRESSED_BYTES) continue
+                            val bytes = zip.getInputStream(entry).use { readBounded(it, MAX_CLASS_BYTES) } ?: continue
+                            if (totalCachedBytes + bytes.size > MAX_TOTAL_DECOMPRESSED_BYTES) {
+                                err = "JAR archive exceeds VM memory budget"
+                                break
+                            }
+                            totalCachedBytes += bytes.size
+                            val internal = norm.removeSuffix(".class")
+                            classBytesCache[internal] = bytes
+                            names.add(internal)
+                        } else {
+                            if (entry.size > MAX_RESOURCE_BYTES || totalCachedBytes >= MAX_TOTAL_DECOMPRESSED_BYTES) continue
+                            val remaining = (MAX_TOTAL_DECOMPRESSED_BYTES - totalCachedBytes)
+                                .coerceAtMost(MAX_RESOURCE_BYTES.toLong()).toInt()
+                            val bytes = zip.getInputStream(entry).use { readBounded(it, remaining) } ?: continue
+                            totalCachedBytes += bytes.size
                             resourceCache[norm] = bytes
                             if (!norm.startsWith("/")) {
                                 resourceCache["/$norm"] = bytes
@@ -43,8 +65,12 @@ class JarClassLoader(val jarFile: File) {
                         }
                     }
                 }
+            } catch (_: Throwable) {
+                err = "Corrupted or invalid JAR archive"
             }
         }
+
+        loadError = err
         classNames = names
         manifestProps = parseManifest(rawManifest.toString())
         val midlet1 = manifestProps["MIDlet-1"].orEmpty()
@@ -52,7 +78,7 @@ class JarClassLoader(val jarFile: File) {
         mainMidletName = manifestProps["MIDlet-Name"]?.takeIf { it.isNotBlank() }
             ?: parts.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: jarFile.nameWithoutExtension
-        mainMidletClass = parts.getOrNull(2)
+        mainMidletClass = if (err != null) null else parts.getOrNull(2)
             ?.takeIf { it.isNotBlank() }
             ?.replace('.', '/')
             ?: names.firstOrNull()
@@ -64,8 +90,10 @@ class JarClassLoader(val jarFile: File) {
         val norm = internalName.replace('.', '/')
         parsedCache[norm]?.let { return it }
         val bytes = classBytesCache[norm] ?: return null
-        return runCatching { ClassFileParser.parse(bytes) }.getOrNull()?.also {
-            parsedCache[norm] = it
+        return try {
+            ClassFileParser.parse(bytes).also { parsedCache[norm] = it }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -105,6 +133,27 @@ class JarClassLoader(val jarFile: File) {
     }
 
     companion object {
+        const val MAX_JAR_FILE_BYTES = 32L * 1024L * 1024L
+        const val MAX_MANIFEST_BYTES = 256 * 1024
+        const val MAX_CLASS_BYTES = 2 * 1024 * 1024
+        const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
+        const val MAX_TOTAL_DECOMPRESSED_BYTES = 24L * 1024L * 1024L
+
+        fun readBounded(input: InputStream, maxBytes: Int): ByteArray? {
+            if (maxBytes <= 0) return null
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
+
         private val HOST_SUPER_MAP = mapOf(
             "com/nokia/mid/ui/FullCanvas" to "javax/microedition/lcdui/Canvas",
             "javax/microedition/lcdui/game/GameCanvas" to "javax/microedition/lcdui/Canvas",
@@ -120,6 +169,7 @@ class JarClassLoader(val jarFile: File) {
             "javax/microedition/lcdui/Gauge" to "javax/microedition/lcdui/Item",
             "java/lang/Exception" to "java/lang/Throwable",
             "java/lang/RuntimeException" to "java/lang/Exception",
+            "java/lang/SecurityException" to "java/lang/RuntimeException",
             "java/lang/NullPointerException" to "java/lang/RuntimeException",
             "java/lang/ArrayIndexOutOfBoundsException" to "java/lang/RuntimeException",
             "java/lang/IllegalArgumentException" to "java/lang/RuntimeException",

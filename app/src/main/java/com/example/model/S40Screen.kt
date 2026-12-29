@@ -97,6 +97,7 @@ sealed class S40Screen(
     data object SecuritySettings : S40Screen("Security", "Select", "Open", "Back")
     data object AccessCodesSettings : S40Screen("Access codes", "Select", "Change", "Back")
     data object AccessibilitySettings : S40Screen("Accessibility", "Select", "Toggle", "Back")
+    data object LocationSettings : S40Screen("Location", "Select", "Change", "Back")
     data object BootSettings : S40Screen("Boot & Power", "Select", "Change", "Back")
     data object ThemePicker : S40Screen("Themes", "Select", "Apply", "Back")
     data object WallpaperPicker : S40Screen("Wallpaper", "Options", "Apply", "Back")
@@ -111,7 +112,7 @@ sealed class S40Screen(
     data class GalleryFolder(val folder: String, val storage: String = "All") :
         S40Screen(folder, "Options", "Open", "Back")
     data object FileManagerHome : S40Screen("Files", "Options", "Open", "Back")
-    data class FileManagerFolder(val folder: String) :
+    data class FileManagerFolder(val folder: String, val storage: String = "Phone") :
         S40Screen(folder, "Options", "Open", "Back")
     data class FileDetail(val fileId: Long) : S40Screen("Photo", "Options", "Zoom+", "Back")
     data class ImageEditor(val fileId: Long) : S40Screen("Image editor", "Options", "Apply", "Back")
@@ -121,6 +122,7 @@ sealed class S40Screen(
     data object MediaHome : S40Screen("Media", "Select", "Open", "Back")
     data object CameraApp : S40Screen("Camera", "Options", "Capture", "Back")
     data object VideoRecorder : S40Screen("Video", "Options", "Record", "Back")
+    data class VideoPlayer(val fileId: Long) : S40Screen("Video player", "Options", "Pause", "Back")
     data object MusicPlayer : S40Screen("Music player", "Options", "Play", "Back")
     data object EqualizerSettings : S40Screen("Equalizer", "Select", "Apply", "Back")
     data object FmRadio : S40Screen("FM Radio", "Options", "Play", "Back")
@@ -146,16 +148,18 @@ sealed class S40Screen(
     data class J2meRunner(val appId: String) : S40Screen("MIDlet", "Options", "Action", "Pause")
     data object J2meInstaller : S40Screen("Install app", "Options", "Install", "Back")
     data object J2meCompatReport : S40Screen("Java info", "OK", "", "Back")
-    data object PermissionManagerScreen : S40Screen("App permissions", "Options", "Manage", "Back")
-    data class AppPermissionDetail(val appId: String) : S40Screen("Permissions", "Change", "Change", "Back")
+    data object PermissionManagerScreen : S40Screen("Apps", "Options", "Manage", "Back")
+    data class AppPermissionDetail(val appId: String) : S40Screen("App info", "Options", "Change", "Back")
     data object PermissionHistory : S40Screen("Access log", "Clear", "", "Back")
 
     // I. Browser (Classic Nokia S40 Softkeys: Left = Options/Select, Right = Back)
     data object WebHome : S40Screen("Internet", "Select", "Open", "Back")
     data class BrowserAddressBar(val initialUrl: String = "") :
         S40Screen("Go to address", "Options", "Go", "Back")
-    data class WebBrowserView(val initialUrl: String = "https://www.google.com") :
-        S40Screen("", "Options", "Open", "Back")
+    data class WebBrowserView(
+        val initialUrl: String = "https://www.google.com",
+        val isMailApp: Boolean = false
+    ) : S40Screen(if (isMailApp) "Gmail" else "", "Options", "Open", "Back")
     data class BookmarksList(val folder: String = "Bookmarks") : S40Screen(folder, "Options", "Open", "Back")
     data object BrowserDownloads : S40Screen("Downloads", "Options", "Open", "Back")
     data object BrowserTabs : S40Screen("Tabs", "Options", "Open", "Back")
@@ -177,6 +181,8 @@ data class S40Dialog(
     val isInput: Boolean = false,
     val isPassword: Boolean = false,
     val isNumeric: Boolean = false,
+    val isTimeInput: Boolean = false,
+    val is24hTime: Boolean = true,
     val inputLabel: String = "",
     val inputInitial: String = "",
     val leftSoftLabel: String = "OK",

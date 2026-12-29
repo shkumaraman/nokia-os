@@ -57,6 +57,7 @@ class BrowserIntegrationTest {
     @Test
     fun longPressScrollAcceleratesAndFocusPreservesAcrossDomRefresh() {
         NokiaBrowserFacade.clearFocus()
+        NokiaBrowserFacade.setPointerMode(false)
         val firstPass = listOf(
             BrowserFocusCandidate(1, "A", "News", "https://example.com/news", 0.1f, 0.1f, 0.4f, 0.1f),
             BrowserFocusCandidate(2, "A", "Sports", "https://example.com/sports", 0.1f, 0.3f, 0.4f, 0.1f)

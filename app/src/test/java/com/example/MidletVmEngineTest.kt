@@ -101,6 +101,61 @@ class MidletVmEngineTest {
         }
     }
 
+    @Test
+    fun jadInstallation_resolvesSiblingJarAndAttachesExecutableJar() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        com.example.engine.BootCrashManager.clearCrashState(app)
+        val appsDir = com.example.engine.FileStorageEngine.folderDir(app, "Apps")
+        val jarDest = File(appsDir, "TestBoxGame.jar")
+        val srcJar = createSyntheticMovingBoxMidletJar()
+        srcJar.copyTo(jarDest, overwrite = true)
+        srcJar.delete()
+
+        val jadFile = File(appsDir, "TestBoxGame.jad")
+        val jadText = """
+            MIDlet-Name: Box Demo JAD
+            MIDlet-Vendor: Nokia Test
+            MIDlet-Version: 1.2
+            MIDlet-Jar-URL: TestBoxGame.jar
+            MIDlet-1: Box Demo, , com.test.BoxMidlet
+            MIDlet-Permissions: javax.microedition.io.Connector.http
+        """.trimIndent()
+        jadFile.writeText(jadText)
+
+        try {
+            val vm = com.example.viewmodel.S40ViewModel(app)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            vm.skipBoot()
+            vm.installJadFile(
+                com.example.data.FileItemEntity(
+                    name = jadFile.name,
+                    folder = "Apps",
+                    storage = "Phone",
+                    mimeType = "text/vnd.sun.j2me.app-descriptor",
+                    sizeKb = 1,
+                    resourceKey = jadFile.absolutePath,
+                    contentText = jadText
+                )
+            )
+            val deadline = System.currentTimeMillis() + 5000L
+            while (vm.installOverlay.value?.stage != com.example.viewmodel.InstallStage.DONE && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+                Thread.sleep(20L)
+            }
+            val installed = vm.installOverlay.value?.installedApp
+            assertNotNull("JAD installer must complete and create J2meAppEntity", installed)
+            assertEquals("Box Demo JAD", installed?.name)
+            assertTrue(
+                "JAD installer must attach real .jar path instead of CustomMidlet",
+                installed?.midletClass?.endsWith(".jar", ignoreCase = true) == true &&
+                    File(installed.midletClass).exists()
+            )
+        } finally {
+            jadFile.delete()
+            jarDest.delete()
+        }
+    }
+
     /**
      * Generates a real, valid JVM class file (`com/test/BoxMidlet` extending `MIDlet` + `Canvas`
      * style callbacks directly for compact bytecode verification):
@@ -304,5 +359,245 @@ class MidletVmEngineTest {
 
         out.writeShort(0) // class attributes
         return baos.toByteArray()
+    }
+
+    @Test
+    fun realBytecodeJar_withoutPermissions_blocksNetworkAndFileCallsCleanly() {
+        val urls = listOf("https://example.com", "file:///etc/passwd")
+        urls.forEach { targetUrl ->
+            val jarFile = createConnectorCallerMidletJar(targetUrl)
+            try {
+                var popupCount = 0
+                val engine = MidletVmEngine(
+                    jarFile = jarFile,
+                    appId = "untrusted_net_file",
+                    initialRmsJson = "{}",
+                    width = 128,
+                    height = 160,
+                    onVibrate = {},
+                    onBeep = { _, _ -> },
+                    onSaveRms = { _, _ -> },
+                    onDestroyed = {},
+                    onCheckPermission = { 0 },
+                    onRequestPermission = { _, cb ->
+                        popupCount++
+                        cb(false)
+                    }
+                )
+                engine.start()
+                val deadline = System.currentTimeMillis() + 3000L
+                while (engine.uiState.value.errorText == null && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(20L)
+                }
+                val err = engine.uiState.value.errorText
+                assertNotNull("Expected VM SecurityException error for $targetUrl", err)
+                assertTrue("Expected permission denied message for $targetUrl, got: $err", err!!.contains("permission denied", ignoreCase = true))
+                assertEquals("Undeclared call must not prompt user", 0, popupCount)
+                engine.stop()
+            } finally {
+                jarFile.delete()
+            }
+        }
+    }
+
+    @Test
+    fun corruptAndOversizedJars_neverCrashParserLoaderVmOrInstaller() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        com.example.engine.BootCrashManager.clearCrashState(app)
+        val vm = com.example.viewmodel.S40ViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        // 1. Corrupt random-byte JAR
+        val corruptJar = File.createTempFile("corrupt_", ".jar")
+        try {
+            corruptJar.writeBytes(byteArrayOf(0x13, 0x37, 0x00, 0xFF.toByte(), 0x42, 0x19, 0x7A))
+            val parsedCorrupt = com.example.engine.FileStorageEngine.parseJarFile(corruptJar)
+            assertEquals(false, parsedCorrupt.isValid)
+            assertNotNull(parsedCorrupt.errorReason)
+
+            val loaderCorrupt = JarClassLoader(corruptJar)
+            assertNotNull(loaderCorrupt.loadError)
+            assertNull(com.example.engine.JarIconExtractor.getIcon(corruptJar.absolutePath))
+
+            val eng = MidletVmEngine(corruptJar, "corrupt_vm", "{}", 128, 160, {}, { _, _ -> }, { _, _ -> }, {})
+            eng.start()
+            val d1 = System.currentTimeMillis() + 3000L
+            while (eng.uiState.value.errorText == null && System.currentTimeMillis() < d1) Thread.sleep(20L)
+            assertNotNull("Corrupt JAR must fail cleanly inside VM", eng.uiState.value.errorText)
+            eng.stop()
+
+            vm.installJarFile(
+                com.example.data.FileItemEntity(
+                    name = corruptJar.name,
+                    folder = "Apps",
+                    storage = "Phone",
+                    mimeType = "application/java-archive",
+                    sizeKb = 1,
+                    resourceKey = corruptJar.absolutePath,
+                    contentText = ""
+                )
+            )
+            val d2 = System.currentTimeMillis() + 3000L
+            while (vm.installOverlay.value?.stage != com.example.viewmodel.InstallStage.ERROR && System.currentTimeMillis() < d2) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
+                Thread.sleep(20L)
+            }
+            assertEquals(com.example.viewmodel.InstallStage.ERROR, vm.installOverlay.value?.stage)
+        } finally {
+            corruptJar.delete()
+        }
+
+        // 2. Malformed .class with huge field attribute length header (anti-OOM check)
+        val badClassBytes = ByteArrayOutputStream().apply {
+            DataOutputStream(this).apply {
+                writeInt(0xCAFEBABE.toInt())
+                writeShort(0); writeShort(49)
+                writeShort(3) // 2 cp entries
+                writeByte(1); writeUTF("com/test/Bad")
+                writeByte(7); writeShort(1)
+                writeShort(0x0021); writeShort(2); writeShort(2)
+                writeShort(0) // 0 interfaces
+                writeShort(1) // 1 field
+                writeShort(0x0001); writeShort(1); writeShort(1)
+                writeShort(1) // 1 field attribute
+                writeShort(1)
+                writeInt(0x7FFFFFFF) // huge 2GB attribute length trap!
+            }
+        }.toByteArray()
+        var threwIllegalArg = false
+        try {
+            ClassFileParser.parse(badClassBytes)
+        } catch (_: IllegalArgumentException) {
+            threwIllegalArg = true
+        }
+        assertTrue("Malformed huge attribute length must throw IllegalArgumentException instead of OOM", threwIllegalArg)
+
+        // 3. Oversized (>32 MB) sparse JAR file must be rejected cleanly with zero OOM
+        val hugeJar = File.createTempFile("huge_", ".jar")
+        try {
+            java.io.RandomAccessFile(hugeJar, "rw").use { raf ->
+                raf.setLength(33L * 1024L * 1024L)
+            }
+            val parsedHuge = com.example.engine.FileStorageEngine.parseJarFile(hugeJar)
+            assertEquals(false, parsedHuge.isValid)
+            assertTrue(parsedHuge.errorReason?.contains("too large", ignoreCase = true) == true)
+
+            val loaderHuge = JarClassLoader(hugeJar)
+            assertNotNull(loaderHuge.loadError)
+            assertNull(com.example.engine.JarIconExtractor.getIcon(hugeJar.absolutePath))
+
+            vm.installJarFile(
+                com.example.data.FileItemEntity(
+                    name = hugeJar.name,
+                    folder = "Apps",
+                    storage = "Phone",
+                    mimeType = "application/java-archive",
+                    sizeKb = 33792,
+                    resourceKey = hugeJar.absolutePath,
+                    contentText = ""
+                )
+            )
+            val d3 = System.currentTimeMillis() + 3000L
+            while (vm.installOverlay.value?.stage != com.example.viewmodel.InstallStage.ERROR && System.currentTimeMillis() < d3) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
+                Thread.sleep(20L)
+            }
+            assertEquals(com.example.viewmodel.InstallStage.ERROR, vm.installOverlay.value?.stage)
+        } finally {
+            hugeJar.delete()
+        }
+    }
+
+    private fun createConnectorCallerMidletJar(targetUrl: String): File {
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        val cpEntries = mutableListOf<ByteArray>()
+        fun addUtf8(s: String): Int {
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(1); writeUTF(s) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+        fun addClass(name: String): Int {
+            val ni = addUtf8(name)
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(7); writeShort(ni) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+        fun addString(value: String): Int {
+            val ui = addUtf8(value)
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(8); writeShort(ui) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+        fun addNat(name: String, desc: String): Int {
+            val ni = addUtf8(name); val di = addUtf8(desc)
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(12); writeShort(ni); writeShort(di) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+        fun addMethodRef(clsIdx: Int, natIdx: Int): Int {
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(10); writeShort(clsIdx); writeShort(natIdx) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+
+        val thisCls = addClass("com/test/UntrustedMidlet")
+        val superCls = addClass("javax/microedition/midlet/MIDlet")
+        val connectorCls = addClass("javax/microedition/io/Connector")
+        val urlStrConst = addString(targetUrl)
+        val codeAttr = addUtf8("Code")
+        val initName = addUtf8("<init>")
+        val voidDesc = addUtf8("()V")
+        val superInitRef = addMethodRef(superCls, addNat("<init>", "()V"))
+        val startAppName = addUtf8("startApp")
+        val openRef = addMethodRef(connectorCls, addNat("open", "(Ljava/lang/String;)Ljavax/microedition/io/Connection;"))
+
+        out.writeInt(0xCAFEBABE.toInt()); out.writeShort(0); out.writeShort(49)
+        out.writeShort(cpEntries.size + 1); cpEntries.forEach { out.write(it) }
+        out.writeShort(0x0021); out.writeShort(thisCls); out.writeShort(superCls)
+        out.writeShort(0); out.writeShort(0); out.writeShort(2)
+
+        fun writeMethod(nameIdx: Int, descIdx: Int, maxStack: Int, maxLocals: Int, code: ByteArray) {
+            out.writeShort(0x0001); out.writeShort(nameIdx); out.writeShort(descIdx)
+            out.writeShort(1); out.writeShort(codeAttr); out.writeInt(12 + code.size)
+            out.writeShort(maxStack); out.writeShort(maxLocals); out.writeInt(code.size)
+            out.write(code); out.writeShort(0); out.writeShort(0)
+        }
+
+        writeMethod(initName, voidDesc, 1, 1, byteArrayOf(0x2A, 0xB7.toByte(), (superInitRef shr 8).toByte(), superInitRef.toByte(), 0xB1.toByte()))
+        writeMethod(startAppName, voidDesc, 2, 1, byteArrayOf(
+            0x12, urlStrConst.toByte(), // ldc url
+            0xB8.toByte(), (openRef shr 8).toByte(), openRef.toByte(), // invokestatic Connector.open
+            0x57, // pop
+            0xB1.toByte()
+        ))
+        out.writeShort(0)
+
+        val tempJar = File.createTempFile("untrusted_midlet_", ".jar")
+        val manifest = """
+            Manifest-Version: 1.0
+            MIDlet-Name: Untrusted App
+            MIDlet-Vendor: Unknown
+            MIDlet-Version: 1.0
+            MIDlet-1: Untrusted App, , com.test.UntrustedMidlet
+            MicroEdition-Profile: MIDP-2.0
+            MicroEdition-Configuration: CLDC-1.1
+            
+        """.trimIndent().replace("\n", "\r\n")
+        JarOutputStream(tempJar.outputStream()).use { jos ->
+            jos.putNextEntry(JarEntry("META-INF/MANIFEST.MF"))
+            jos.write(manifest.toByteArray(Charsets.UTF_8))
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("com/test/UntrustedMidlet.class"))
+            jos.write(baos.toByteArray())
+            jos.closeEntry()
+        }
+        return tempJar
     }
 }

@@ -40,6 +40,19 @@ public:
         }
     }
 
+    bool openGmailApp(const std::string& gmailUrl = "https://mail.google.com/") {
+        return browser_.openMailApp(gmailUrl);
+    }
+
+    [[nodiscard]] nokia::browser::BrowserCursorKind cursorKind(
+        bool isLoading,
+        bool isEditable,
+        bool isInteractive
+    ) const noexcept {
+        (void)this;
+        return nokia::browser::NokiaBrowserController::resolveCursorKind(isLoading, isEditable, isInteractive);
+    }
+
 private:
     nokia::NokiaOsCore osCore_;
     nokia::browser::NokiaBrowserController browser_;

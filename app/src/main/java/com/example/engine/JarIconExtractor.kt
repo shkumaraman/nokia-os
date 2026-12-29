@@ -47,6 +47,7 @@ object JarIconExtractor {
         val file = File(cleanPath)
         if (!file.exists() || !file.isFile) return null
         if (!file.name.endsWith(".jar", ignoreCase = true)) return null
+        if (file.length() <= 0L || file.length() > com.example.j2me.JarClassLoader.MAX_JAR_FILE_BYTES) return null
 
         val bmp = try {
             ZipFile(file).use { zip ->
@@ -55,7 +56,10 @@ object JarIconExtractor {
                         it.name.equals("META-INF/MANIFEST.MF", ignoreCase = true)
                     }
                 val manifestText = manifestEntry?.let { entry ->
-                    zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    zip.getInputStream(entry).use { stream ->
+                        com.example.j2me.JarClassLoader.readBounded(stream, com.example.j2me.JarClassLoader.MAX_MANIFEST_BYTES)
+                            ?.toString(Charsets.UTF_8)
+                    }
                 }.orEmpty()
 
                 val iconPath = extractManifestIconPath(manifestText)
@@ -75,14 +79,14 @@ object JarIconExtractor {
 
                 targetEntry?.let { entry ->
                     zip.getInputStream(entry).use { stream ->
-                        val bytes = stream.readBytes()
-                        if (bytes.isNotEmpty() && bytes.size <= 2 * 1024 * 1024) {
+                        val bytes = com.example.j2me.JarClassLoader.readBounded(stream, 2 * 1024 * 1024)
+                        if (bytes != null && bytes.isNotEmpty()) {
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         } else null
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
 

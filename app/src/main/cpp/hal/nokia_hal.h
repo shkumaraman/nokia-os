@@ -46,6 +46,32 @@ typedef enum NokiaHwPowerMode {
     NOKIA_HW_POWER_OFF = 3
 } NokiaHwPowerMode;
 
+typedef enum NokiaUsbMode {
+    NOKIA_USB_MODE_NONE = 0,
+    NOKIA_USB_MODE_CHARGE_ONLY = 1,
+    NOKIA_USB_MODE_MASS_STORAGE = 2,
+    NOKIA_USB_MODE_PTP = 3
+} NokiaUsbMode;
+
+typedef enum NokiaMediaKind {
+    NOKIA_MEDIA_NONE = 0,
+    NOKIA_MEDIA_AUDIO = 1,
+    NOKIA_MEDIA_VIDEO = 2
+} NokiaMediaKind;
+
+typedef enum NokiaMediaState {
+    NOKIA_MEDIA_IDLE = 0,
+    NOKIA_MEDIA_PLAYING = 1,
+    NOKIA_MEDIA_PAUSED = 2,
+    NOKIA_MEDIA_STOPPED = 3,
+    NOKIA_MEDIA_ERROR = 4
+} NokiaMediaState;
+
+typedef enum NokiaMailAppMode {
+    NOKIA_MAIL_MODE_GMAIL_WEB = 0,
+    NOKIA_MAIL_MODE_LOCAL = 1
+} NokiaMailAppMode;
+
 typedef struct NokiaHalKeyEvent {
     NokiaKeyCode code;
     bool pressed;
@@ -109,6 +135,84 @@ typedef struct NokiaHalTimerOps {
     void (*sleep_ms)(void* ctx, uint32_t ms);
 } NokiaHalTimerOps;
 
+/* 7. USB gadget / data cable hardware interface */
+typedef struct NokiaHalUsbOps {
+    bool (*is_connected)(void* ctx);
+    bool (*is_data_cable)(void* ctx);
+    NokiaUsbMode (*get_mode)(void* ctx);
+    bool (*set_mode)(void* ctx, NokiaUsbMode mode);
+} NokiaHalUsbOps;
+
+/* 8. Media playback hardware interface (Audio & Video Player HAL — FFmpeg/GStreamer/MediaPlayer) */
+typedef struct NokiaHalMediaOps {
+    bool (*open)(void* ctx, const char* path, NokiaMediaKind kind);
+    bool (*play)(void* ctx);
+    bool (*pause)(void* ctx);
+    void (*stop)(void* ctx);
+    bool (*seek_ms)(void* ctx, uint64_t position_ms);
+    void (*set_volume)(void* ctx, uint8_t percent);
+    void (*set_muted)(void* ctx, bool muted);
+    NokiaMediaState (*get_state)(void* ctx);
+    uint64_t (*get_position_ms)(void* ctx);
+    uint64_t (*get_duration_ms)(void* ctx);
+    int32_t (*extract_thumbnail)(void* ctx, const char* path, uint32_t* out_rgba, int32_t w, int32_t h);
+} NokiaHalMediaOps;
+
+typedef enum NokiaCameraMode {
+    NOKIA_CAMERA_STILL = 0,
+    NOKIA_CAMERA_VIDEO = 1
+} NokiaCameraMode;
+
+typedef enum NokiaCameraFilter {
+    NOKIA_CAM_FILTER_NORMAL = 0,
+    NOKIA_CAM_FILTER_GREYSCALE = 1,
+    NOKIA_CAM_FILTER_SEPIA = 2,
+    NOKIA_CAM_FILTER_NEGATIVE = 3
+} NokiaCameraFilter;
+
+typedef enum NokiaCameraQuality {
+    NOKIA_CAM_QUALITY_HIGH = 0,
+    NOKIA_CAM_QUALITY_NORMAL = 1,
+    NOKIA_CAM_QUALITY_BASIC = 2
+} NokiaCameraQuality;
+
+typedef enum NokiaCameraSize {
+    NOKIA_CAM_SIZE_VGA = 0,    /* 640x480 */
+    NOKIA_CAM_SIZE_QVGA = 1,   /* 320x240 */
+    NOKIA_CAM_SIZE_QQVGA = 2   /* 160x120 */
+} NokiaCameraSize;
+
+typedef enum NokiaCameraWhiteBalance {
+    NOKIA_CAM_WB_AUTO = 0,
+    NOKIA_CAM_WB_DAYLIGHT = 1,
+    NOKIA_CAM_WB_TUNGSTEN = 2,
+    NOKIA_CAM_WB_FLUORESCENT = 3
+} NokiaCameraWhiteBalance;
+
+/* 9. Camera hardware interface (V4L2 on Linux / CameraX in Android APK host) */
+typedef struct NokiaHalCameraOps {
+    bool (*is_available)(void* ctx);
+    bool (*open)(void* ctx, bool front_lens);
+    void (*close)(void* ctx);
+    bool (*capture_photo)(void* ctx, const char* out_path);
+    bool (*start_recording)(void* ctx, const char* out_path);
+    bool (*stop_recording)(void* ctx);
+    void (*set_zoom)(void* ctx, float zoom_ratio);
+    bool (*switch_lens)(void* ctx, bool front_lens);
+    void (*set_filter)(void* ctx, NokiaCameraFilter filter);
+    void (*set_white_balance)(void* ctx, NokiaCameraWhiteBalance wb);
+    void (*set_night_mode)(void* ctx, bool enabled);
+    void (*set_flash)(void* ctx, bool enabled);
+} NokiaHalCameraOps;
+
+/* 10. Mail / Gmail WebApp host integration HAL */
+typedef struct NokiaHalMailOps {
+    NokiaMailAppMode (*get_mode)(void* ctx);
+    bool (*set_mode)(void* ctx, NokiaMailAppMode mode);
+    bool (*has_session_cookie)(void* ctx, const char* raw_cookie_header);
+    bool (*is_trusted_origin)(void* ctx, const char* url);
+} NokiaHalMailOps;
+
 /* Unified platform HAL device bundle injected into NokiaOsCore */
 typedef struct NokiaHalDevice {
     const char* backend_name;
@@ -119,6 +223,10 @@ typedef struct NokiaHalDevice {
     NokiaHalStorageOps storage;
     NokiaHalPowerOps power;
     NokiaHalTimerOps timer;
+    NokiaHalUsbOps usb;
+    NokiaHalMediaOps media;
+    NokiaHalCameraOps camera;
+    NokiaHalMailOps mail;
 } NokiaHalDevice;
 
 /* Pure C11 lock-free keypad ring-buffer helpers (hardware-agnostic) */

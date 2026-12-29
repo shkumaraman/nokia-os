@@ -18,7 +18,8 @@ enum class SimToolkitAction {
     DIAL_NUMBER,
     OPEN_ACCESS_CODES,
     OPEN_CALL_DIVERT,
-    TOGGLE_CELL_INFO
+    TOGGLE_CELL_INFO,
+    LAUNCH_REAL_STK
 }
 
 data class SimToolkitItem(
@@ -65,97 +66,116 @@ object SimToolkitEngine {
         return null
     }
 
-    fun buildStkRootMenu(settings: S40Settings, simInfo: DeviceSimInfo): List<SimToolkitItem> {
-        val opName = simInfo.operatorLabel.ifBlank { settings.operatorName.ifBlank { "Carrier" } }
-        return listOf(
-            SimToolkitItem(
-                id = "stk_account",
-                title = "$opName Info & Alerts",
-                subtitle = "Balance, data & SIM alerts",
-                trailing = ">",
-                action = SimToolkitAction.OPEN_SUBMENU,
-                children = listOf(
+    fun buildStkRootMenu(
+        settings: S40Settings,
+        simInfo: DeviceSimInfo,
+        radioState: DeviceRadioState = DeviceRadioState()
+    ): List<SimToolkitItem> {
+        val opName = simInfo.operatorLabel.ifBlank { "No service" }
+        val netLabel = radioState.networkLabel.ifBlank { "None" }
+        val signalText = "${radioState.signalBars}/4 bars"
+        return buildList {
+            if (simInfo.hasStkApp) {
+                add(
                     SimToolkitItem(
-                        id = "stk_balance_ussd",
-                        title = "Main balance check",
-                        subtitle = "Run *121# USSD query",
-                        trailing = "*121#",
-                        action = SimToolkitAction.SHOW_INFO,
-                        payload = "$opName USSD (*121#)\nSIM: ${settings.sim1Name}\nStatus: Active SIM ready\nSMS centre: ${settings.smsCenter}"
-                    ),
-                    SimToolkitItem(
-                        id = "stk_data_info",
-                        title = "Packet data & APN",
-                        subtitle = settings.configApn,
-                        trailing = "${settings.packetDataKb} KB",
-                        action = SimToolkitAction.SHOW_INFO,
-                        payload = "APN: ${settings.configApn}\nMobile data: ${if (settings.mobileDataEnabled) "On" else "Off"}\nSession data: ${settings.packetDataKb} KB"
-                    ),
-                    SimToolkitItem(
-                        id = "stk_cell_info",
-                        title = "Cell info display",
-                        subtitle = "Network broadcast status",
-                        trailing = if (settings.flightMode) "Off" else "Ready",
-                        action = SimToolkitAction.TOGGLE_CELL_INFO
+                        id = "stk_launch_real",
+                        title = "Open carrier SIM Toolkit",
+                        subtitle = "Open SIM services",
+                        trailing = "Open",
+                        action = SimToolkitAction.LAUNCH_REAL_STK
                     )
                 )
-            ),
-            SimToolkitItem(
-                id = "stk_services",
-                title = "Service numbers",
-                subtitle = "SDN & operator helpline",
-                trailing = ">",
-                action = SimToolkitAction.OPEN_SUBMENU,
-                children = listOf(
-                    SimToolkitItem(
-                        id = "stk_sdn_care",
-                        title = "Customer care",
-                        subtitle = "Dial 198",
-                        trailing = "Call",
-                        action = SimToolkitAction.DIAL_NUMBER,
-                        payload = "198"
-                    ),
-                    SimToolkitItem(
-                        id = "stk_sdn_vm",
-                        title = "Voice mailbox",
-                        subtitle = "Dial 121",
-                        trailing = "Call",
-                        action = SimToolkitAction.DIAL_NUMBER,
-                        payload = "121"
-                    ),
-                    SimToolkitItem(
-                        id = "stk_sdn_sos",
-                        title = "Emergency (SOS)",
-                        subtitle = "Dial 112",
-                        trailing = "Call",
-                        action = SimToolkitAction.DIAL_NUMBER,
-                        payload = "112"
+            }
+            add(
+                SimToolkitItem(
+                    id = "stk_account",
+                    title = "Network & SIM status",
+                    subtitle = "$opName • $signalText",
+                    trailing = ">",
+                    action = SimToolkitAction.OPEN_SUBMENU,
+                    children = listOf(
+                        SimToolkitItem(
+                            id = "stk_cell_info",
+                            title = "Cell info display",
+                            subtitle = "Real OS signal & network",
+                            trailing = if (settings.flightMode || simInfo.isAirplaneMode) "Off" else netLabel,
+                            action = SimToolkitAction.TOGGLE_CELL_INFO
+                        ),
+                        SimToolkitItem(
+                            id = "stk_data_info",
+                            title = "Mobile data status",
+                            subtitle = if (radioState.hasCellularData) "Connected ($netLabel)" else "Not connected",
+                            trailing = if (radioState.hasCellularData) "ON" else "OFF",
+                            action = SimToolkitAction.SHOW_INFO,
+                            payload = "Operator: $opName\nMobile data: ${if (radioState.hasCellularData) "Connected" else "Disconnected"}\nWi-Fi: ${if (radioState.hasWifi) "Connected" else "Off"}\nNetwork: $netLabel\nSignal: $signalText"
+                        )
                     )
                 )
-            ),
-            SimToolkitItem(
-                id = "stk_call_divert",
-                title = "Call forwarding",
-                subtitle = if (settings.hasAnyCallDivert) "Active" else "Off",
-                trailing = ">",
-                action = SimToolkitAction.OPEN_CALL_DIVERT
-            ),
-            SimToolkitItem(
-                id = "stk_sim_security",
-                title = "SIM PIN & PUK codes",
-                subtitle = if (settings.pinRequest) "PIN lock On" else "PIN lock Off",
-                trailing = ">",
-                action = SimToolkitAction.OPEN_ACCESS_CODES
-            ),
-            SimToolkitItem(
-                id = "stk_sim_card_status",
-                title = "SIM card details",
-                subtitle = opName,
-                trailing = "Info",
-                action = SimToolkitAction.SHOW_INFO,
-                payload = "Carrier: $opName\nSlot: ${settings.sim1Name} (${settings.dualSimMode})\nPIN attempts left: ${settings.simPinRetriesLeft}/3\nPUK attempts left: ${settings.simPukRetriesLeft}/10\nFixed dialling: ${if (settings.fixedDialling) "On" else "Off"}"
             )
-        )
+            add(
+                SimToolkitItem(
+                    id = "stk_services",
+                    title = "Service numbers",
+                    subtitle = "SDN & operator helpline",
+                    trailing = ">",
+                    action = SimToolkitAction.OPEN_SUBMENU,
+                    children = listOf(
+                        SimToolkitItem(
+                            id = "stk_sdn_care",
+                            title = "Customer care",
+                            subtitle = "Dial 198",
+                            trailing = "Call",
+                            action = SimToolkitAction.DIAL_NUMBER,
+                            payload = "198"
+                        ),
+                        SimToolkitItem(
+                            id = "stk_sdn_vm",
+                            title = "Voice mailbox",
+                            subtitle = "Dial 121",
+                            trailing = "Call",
+                            action = SimToolkitAction.DIAL_NUMBER,
+                            payload = "121"
+                        ),
+                        SimToolkitItem(
+                            id = "stk_sdn_sos",
+                            title = "Emergency (SOS)",
+                            subtitle = "Dial 112",
+                            trailing = "Call",
+                            action = SimToolkitAction.DIAL_NUMBER,
+                            payload = "112"
+                        )
+                    )
+                )
+            )
+            add(
+                SimToolkitItem(
+                    id = "stk_call_divert",
+                    title = "Call forwarding",
+                    subtitle = if (settings.hasAnyCallDivert) "Active" else "Off",
+                    trailing = ">",
+                    action = SimToolkitAction.OPEN_CALL_DIVERT
+                )
+            )
+            add(
+                SimToolkitItem(
+                    id = "stk_sim_security",
+                    title = "SIM PIN & PUK codes",
+                    subtitle = if (settings.pinRequest) "PIN lock On" else "PIN lock Off",
+                    trailing = ">",
+                    action = SimToolkitAction.OPEN_ACCESS_CODES
+                )
+            )
+            add(
+                SimToolkitItem(
+                    id = "stk_sim_card_status",
+                    title = "SIM card details",
+                    subtitle = opName,
+                    trailing = "Info",
+                    action = SimToolkitAction.SHOW_INFO,
+                    payload = "SIM state: ${simInfo.status.name}\nOperator: $opName\nSignal: $signalText\nNetwork: $netLabel\nSystem STK app: ${if (simInfo.hasStkApp) "Installed" else "Not available"}"
+                )
+            )
+        }
     }
 
     fun resolveStkPath(

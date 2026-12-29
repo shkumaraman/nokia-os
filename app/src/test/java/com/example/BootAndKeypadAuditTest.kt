@@ -185,6 +185,7 @@ class BootAndKeypadAuditTest {
         vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
         shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
         vm.navigateTo(S40Screen.WebBrowserView("https://example.com"))
+        NokiaBrowserFacade.setPointerMode(false)
         NokiaBrowserFacade.updateDomFocusCandidates(
             listOf(BrowserFocusCandidate(2, "INPUT", "Search box", "", 0.1f, 0.2f, 0.6f, 0.08f, true))
         )
@@ -239,5 +240,26 @@ class BootAndKeypadAuditTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
         assertFalse(vm.settings.value.hapticFeedback)
+    }
+
+    @Test
+    fun shutdownOverlay_displaysUppercaseWithoutDots() {
+        composeRule.setContent {
+            com.example.ui.S40BootOverlay(
+                isShutdown = true,
+                style = com.example.model.S40BootStyle.CLASSIC_HANDS,
+                modelName = "Nokia 112FE",
+                skipAllowed = false,
+                onSkip = {}
+            )
+        }
+        composeRule.onNodeWithText("SHUTTING DOWN").assertIsDisplayed()
+    }
+
+    @Test
+    fun directOpen_startsDirectlyOnStandbyWithoutBootScreen() {
+        val vm = S40ViewModel(app)
+        assertEquals(S40BootState.STANDBY, vm.bootState.value)
+        assertEquals(S40Screen.Standby, vm.currentScreen.value)
     }
 }

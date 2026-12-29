@@ -10,9 +10,14 @@ enum class SandboxPermission(val id: String, val label: String, val description:
     FILE_ACCESS("file_access", "Files & media", "Read or write files on storage"),
     CAMERA("camera", "Camera", "Take photos or video"),
     MICROPHONE("microphone", "Microphone", "Record audio"),
-    CONTACTS("contacts", "Contacts", "Read contacts"),
     LOCATION("location", "Location", "Access device location"),
+    CONTACTS("contacts", "Contacts", "Read contacts"),
+    CALL_LOGS("call_logs", "Call logs", "Read call history"),
+    PHONE("phone", "Phone", "Make and manage calls"),
+    SMS("sms", "SMS & messages", "Send or read SMS messages"),
+    CALENDAR("calendar", "Calendar", "Read or add calendar events"),
     BLUETOOTH("bluetooth", "Nearby devices", "Connect via Bluetooth"),
+    SENSORS("sensors", "Sensors", "Access motion & device sensors"),
     VIBRATION("vibration", "Vibration", "Trigger handset vibration"),
     NOTIFICATIONS("notifications", "Notifications", "Show alerts and notifications"),
     MEDIA("media", "Media playback", "Play audio and media"),
@@ -24,7 +29,7 @@ enum class SandboxPermission(val id: String, val label: String, val description:
 }
 
 /**
- * Android 16-aligned permission decisions:
+ * Nokia OS (S40) sandbox permission decisions:
  * - WHILE_USING: persistent allow while the app is open
  * - ONLY_THIS_TIME: session-only allow (expires when app closes)
  * - ASK_EVERY_TIME: prompt when the app requests a declared permission
@@ -129,6 +134,86 @@ class PermissionManager(private val repository: S40Repository) {
 
     companion object {
         /**
+         * Returns true for sensitive hardware permissions that offer a one-time grant ("Only this time").
+         */
+        fun supportsOneTime(permission: SandboxPermission): Boolean =
+            permission == SandboxPermission.CAMERA ||
+                permission == SandboxPermission.MICROPHONE ||
+                permission == SandboxPermission.LOCATION
+
+        /**
+         * Nokia OS (S40) permission prompt options:
+         * - Ongoing sensitive hardware permissions (Camera, Microphone, Location) show 3 options:
+         *   While using the app / Only this time / Don't allow.
+         * - Other permissions show 2 clean options: Allow / Don't allow.
+         */
+        fun promptChoicesFor(permission: SandboxPermission): List<Pair<PermissionDecision, String>> =
+            if (supportsOneTime(permission)) {
+                listOf(
+                    PermissionDecision.WHILE_USING to "While using the app",
+                    PermissionDecision.ONLY_THIS_TIME to "Only this time",
+                    PermissionDecision.DONT_ALLOW to "Don't allow"
+                )
+            } else {
+                listOf(
+                    PermissionDecision.WHILE_USING to "Allow",
+                    PermissionDecision.DONT_ALLOW to "Don't allow"
+                )
+            }
+
+        /**
+         * Maps a single J2ME/MIDP permission token (e.g. `javax.microedition.io.Connector.http`)
+         * to a [SandboxPermission], or null if unrecognized.
+         */
+        fun mapMidpPermissionToken(rawToken: String): SandboxPermission? {
+            val t = rawToken.trim().lowercase(Locale.US)
+            if (t.isEmpty()) return null
+            return when {
+                t.contains("http") || t.contains("https") || t.contains("socket") ||
+                    t.contains("ssl") || t.contains("datagram") ||
+                    t.contains("internet") || t.contains("network") ->
+                    SandboxPermission.INTERNET
+                t.contains("connector.file") || t.contains("file.read") ||
+                    t.contains("file.write") || t.contains("file_access") ||
+                    t.contains("fileconnection") || t.contains("filesystemregistry") ->
+                    SandboxPermission.FILE_ACCESS
+                t.contains("videocontrol") || t.contains("getsnapshot") ||
+                    t.contains("capture://video") || t.contains("capture://image") || t.contains("camera") ->
+                    SandboxPermission.CAMERA
+                t.contains("recordcontrol") || t.contains("capture://audio") ||
+                    t.contains("microphone") || t.contains("audio_record") ->
+                    SandboxPermission.MICROPHONE
+                t.contains("location") || t.contains("lbs") ->
+                    SandboxPermission.LOCATION
+                t.contains("calllog") || t.contains("call_log") ||
+                    t.contains("call.history") || t.contains("callhistory") ->
+                    SandboxPermission.CALL_LOGS
+                t.contains("pim.event") || t.contains("pim.todo") || t.contains("calendar") ->
+                    SandboxPermission.CALENDAR
+                t.contains("pim.contact") || t.contains("contacts") ->
+                    SandboxPermission.CONTACTS
+                t.contains("sms") || t.contains("mms") || t.contains("messaging") ->
+                    SandboxPermission.SMS
+                t.contains("telephony") || t.contains("phone") || t.contains("dial") ||
+                    t == "call" || t.endsWith(".call") ->
+                    SandboxPermission.PHONE
+                t.contains("bluetooth") || t.contains("btspp") || t.contains("btl2cap") ->
+                    SandboxPermission.BLUETOOTH
+                t.contains("sensor") || t.contains("accelerometer") || t.contains("gyro") ->
+                    SandboxPermission.SENSORS
+                t.contains("vibrat") ->
+                    SandboxPermission.VIBRATION
+                t.contains("pushregistry") || t.contains("notification") ->
+                    SandboxPermission.NOTIFICATIONS
+                t.contains("media") || t.contains("player") ->
+                    SandboxPermission.MEDIA
+                t.contains("rms") || t.contains("app_storage") || t.contains("recordstore") ->
+                    SandboxPermission.APP_STORAGE
+                else -> null
+            }
+        }
+
+        /**
          * Strictly parse ONLY permissions declared by the app in its JAD / MANIFEST.MF
          * (`MIDlet-Permissions` and `MIDlet-Permissions-Opt`).
          * Apps that declare none return an empty list — undeclared capabilities are strictly blocked.
@@ -160,34 +245,7 @@ class PermissionManager(private val repository: S40Repository) {
 
             val mapped = linkedSetOf<SandboxPermission>()
             tokens.forEach { t ->
-                when {
-                    t.contains("http") || t.contains("https") || t.contains("socket") ||
-                        t.contains("ssl") || t.contains("internet") || t.contains("network") ->
-                        mapped.add(SandboxPermission.INTERNET)
-                    t.contains("connector.file") || t.contains("file.read") ||
-                        t.contains("file.write") || t.contains("file_access") ->
-                        mapped.add(SandboxPermission.FILE_ACCESS)
-                    t.contains("videocontrol") || t.contains("getsnapshot") ||
-                        t.contains("capture://video") || t.contains("camera") ->
-                        mapped.add(SandboxPermission.CAMERA)
-                    t.contains("recordcontrol") || t.contains("capture://audio") ||
-                        t.contains("microphone") || t.contains("audio_record") ->
-                        mapped.add(SandboxPermission.MICROPHONE)
-                    t.contains("pim.contact") || t.contains("contacts") ->
-                        mapped.add(SandboxPermission.CONTACTS)
-                    t.contains("location") || t.contains("lbs") ->
-                        mapped.add(SandboxPermission.LOCATION)
-                    t.contains("bluetooth") || t.contains("btspp") || t.contains("btl2cap") ->
-                        mapped.add(SandboxPermission.BLUETOOTH)
-                    t.contains("vibrat") ->
-                        mapped.add(SandboxPermission.VIBRATION)
-                    t.contains("pushregistry") || t.contains("notification") || t.contains("sms") ->
-                        mapped.add(SandboxPermission.NOTIFICATIONS)
-                    t.contains("media") || t.contains("player") ->
-                        mapped.add(SandboxPermission.MEDIA)
-                    t.contains("rms") || t.contains("app_storage") || t.contains("recordstore") ->
-                        mapped.add(SandboxPermission.APP_STORAGE)
-                }
+                mapMidpPermissionToken(t)?.let { mapped.add(it) }
             }
             return mapped.toList()
         }

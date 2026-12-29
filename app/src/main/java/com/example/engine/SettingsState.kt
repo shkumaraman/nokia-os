@@ -201,7 +201,10 @@ data class S40Settings(
     val a11yKeyRepeatMs: Long = 140L,
     val a11yAnnouncements: Boolean = true,
     val a11yTtsEnabled: Boolean = false,
-    val cameraGridEnabled: Boolean = false
+    val cameraGridEnabled: Boolean = false,
+    val locationEnabled: Boolean = false,
+    val locationMode: String = "High accuracy",
+    val locationServer: String = "supl.nokia.com"
 ) {
     fun profileConfig(profile: S40ProfileId): ProfileConfig =
         profileConfigs[profile] ?: ProfileConfig.defaultFor(profile)
@@ -401,7 +404,10 @@ data class S40Settings(
                 a11yKeyRepeatMs = (map["a11y_key_repeat_ms"]?.toLongOrNull() ?: 140L).coerceIn(60L, 300L),
                 a11yAnnouncements = (map["a11y_announcements"] ?: "true").toBoolean(),
                 a11yTtsEnabled = (map["a11y_tts_enabled"] ?: "false").toBoolean(),
-                cameraGridEnabled = (map["camera_grid_enabled"] ?: "false").toBoolean()
+                cameraGridEnabled = (map["camera_grid_enabled"] ?: "false").toBoolean(),
+                locationEnabled = (map["location_enabled"] ?: "false").toBoolean(),
+                locationMode = map["location_mode"] ?: "High accuracy",
+                locationServer = map["location_server"] ?: "supl.nokia.com"
             )
         }
     }

@@ -15,8 +15,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,7 +84,10 @@ import com.example.ui.theme.S40Mono
 import com.example.viewmodel.MediaUiState
 import com.example.viewmodel.S40ViewModel
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 import androidx.compose.foundation.clickable
@@ -96,9 +101,12 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
@@ -115,12 +123,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import com.example.engine.DeviceStorageVolume
 import com.example.engine.EditorTextPosition
 import com.example.engine.EditorTool
+import com.example.engine.FileBrowserEntry
 import com.example.engine.ImageEditState
 import com.example.engine.FileStorageEngine
 import com.example.engine.JarIconExtractor
 import com.example.engine.S40SystemActions
+import com.example.nativeos.NokiaNativeBridge
 import com.example.viewmodel.FileSortMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -166,7 +177,11 @@ fun GalleryHomeScreen(
     onOpenFile: (FileItemEntity) -> Unit = {}
 ) {
     val mediaItems = remember(files) {
-        files.filter { it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" }
+        files.filter {
+            it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" ||
+                FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) ||
+                it.mimeType.startsWith("image/")
+        }
     }
     val safeIdx = if (mediaItems.isEmpty()) 0 else selectedIndex.coerceIn(0, mediaItems.lastIndex)
     val gridState = rememberLazyGridState()
@@ -255,8 +270,12 @@ fun GalleryHomeScreen(
             ) {
                 gridItemsIndexed(mediaItems) { idx, item ->
                     val isSel = idx == safeIdx
-                    val isVideo = item.folder == "Videos" || item.mimeType.startsWith("video/")
-                    val thumb = if (!isVideo) rememberRealThumbnail(item.resourceKey, 240) else null
+                    val isVideo = FileStorageEngine.isVideoFile(item.name, item.mimeType, item.folder)
+                    val thumb = if (isVideo) {
+                        rememberRealVideoThumbnail(item.resourceKey, 240)
+                    } else {
+                        rememberRealThumbnail(item.resourceKey, 240)
+                    }
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
@@ -369,38 +388,85 @@ fun GalleryHomeScreen(
     }
 }
 
+sealed interface FileManagerHomeRow {
+    data class StorageDrive(
+        val storageId: String,
+        val label: String,
+        val isRemovable: Boolean
+    ) : FileManagerHomeRow
+
+    data class FolderRow(
+        val folderKey: String,
+        val label: String,
+        val isCustom: Boolean
+    ) : FileManagerHomeRow
+}
+
+fun buildFileManagerHomeRows(
+    context: android.content.Context,
+    effectiveStorage: String,
+    sdCard: DeviceStorageVolume?
+): List<FileManagerHomeRow> {
+    val drives = buildList {
+        add(FileManagerHomeRow.StorageDrive("Phone", "Phone memory", isRemovable = false))
+        if (sdCard != null) {
+            add(FileManagerHomeRow.StorageDrive("MemoryCard", sdCard.label, isRemovable = true))
+        }
+    }
+    val customFolders = FileStorageEngine.listCustomFolders(context, effectiveStorage)
+    val folderRows = listOf(
+        FileManagerHomeRow.FolderRow("Images", "Images", isCustom = false),
+        FileManagerHomeRow.FolderRow("Videos", "Videos", isCustom = false),
+        FileManagerHomeRow.FolderRow("Music", "Music files", isCustom = false),
+        FileManagerHomeRow.FolderRow("Recordings", "Recordings", isCustom = false),
+        FileManagerHomeRow.FolderRow("Apps", "Apps & games", isCustom = false),
+        FileManagerHomeRow.FolderRow("Others", "Others", isCustom = false)
+    ) + customFolders.map { name ->
+        FileManagerHomeRow.FolderRow(name, name, isCustom = true)
+    }
+    return drives + folderRows
+}
+
 /**
- * Dedicated Real File Manager root (`Phone memory` folders backed by real app-private storage).
+ * Dedicated Real File Manager root (`Phone memory` + OS-detected removable SD card selectable at top,
+ * plus direct folders including user-created custom folders on disk).
  */
 @Composable
 fun FileManagerHomeScreen(
     files: List<FileItemEntity>,
     settings: S40Settings,
     selectedIndex: Int,
+    activeStorage: String = "Phone",
+    storageRevision: Int = 0,
+    fileClipboard: NokiaNativeBridge.FileClipboardState = NokiaNativeBridge.FileClipboardState(),
+    onSelectStorage: (String) -> Unit = {},
     onSelect: (Int) -> Unit = {},
-    onOpenFolder: (String) -> Unit = {}
+    onOpenFolder: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
-    val folders = remember {
-        listOf(
-            Triple("Images", "Images", Icons.Filled.Image),
-            Triple("Videos", "Videos", Icons.Filled.Videocam),
-            Triple("Music", "Music files", Icons.Filled.MusicNote),
-            Triple("Recordings", "Recordings", Icons.Filled.Mic),
-            Triple("Apps", "Apps & .jar", Icons.Filled.Archive),
-            Triple("Others", "Others", Icons.Filled.Folder)
-        )
+    LaunchedEffect(storageRevision) {
+        withContext(Dispatchers.IO) {
+            FileStorageEngine.syncNativeStorageRoots(context)
+        }
     }
-    val safeIdx = selectedIndex.coerceIn(0, folders.lastIndex)
+    val sdCard = remember(storageRevision) { S40SystemActions.readRemovableSdCard(context) }
+    val effectiveStorage = if (activeStorage == "MemoryCard" && sdCard != null) "MemoryCard" else "Phone"
+    val rows = remember(effectiveStorage, sdCard, storageRevision) {
+        buildFileManagerHomeRows(context, effectiveStorage, sdCard)
+    }
+    val safeIdx = selectedIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
     val listState = rememberLazyListState()
-    LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
+    LaunchedEffect(safeIdx, rows.size) { listState.ensureVisibleItem(safeIdx) }
 
-    val usedKb = remember(files) {
-        val diskBytes = FileStorageEngine.totalUsedBytes(context)
+    val usedKb = remember(files, effectiveStorage, storageRevision) {
+        val diskBytes = FileStorageEngine.totalUsedBytes(context, effectiveStorage)
         val fromDisk = (diskBytes / 1024L).toInt()
-        if (fromDisk > 0) fromDisk else files.sumOf { it.sizeKb }
+        if (fromDisk > 0) fromDisk else files.filter { it.storage == effectiveStorage || (effectiveStorage == "Phone" && it.storage.isBlank()) }.sumOf { it.sizeKb }
     }
-    val deviceStats = remember { S40SystemActions.readDeviceStorageStats() }
+    val deviceStats = remember(storageRevision) { S40SystemActions.readDeviceStorageStats() }
+    val shownTotal = if (effectiveStorage == "MemoryCard" && sdCard != null) sdCard.totalBytes else deviceStats.totalBytes
+    val shownFree = if (effectiveStorage == "MemoryCard" && sdCard != null) sdCard.freeBytes else deviceStats.freeBytes
+    val shownFrac = if (effectiveStorage == "MemoryCard" && sdCard != null) sdCard.usedFraction else deviceStats.usedFraction
 
     Column(
         modifier = Modifier
@@ -411,58 +477,97 @@ fun FileManagerHomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(settings.theme.accent.copy(alpha = 0.08f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (sdCard != null) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.SdStorage,
-                        contentDescription = null,
-                        tint = settings.theme.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Phone memory",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = settings.theme.textPrimary
-                    )
+                    listOf("Phone" to "Phone", "MemoryCard" to sdCard.label).forEach { (id, label) ->
+                        val active = effectiveStorage == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) settings.theme.accent else settings.theme.dividerColor.copy(alpha = 0.35f))
+                                .testTag("file_storage_tab_${id.lowercase(Locale.US)}")
+                                .clickable { onSelectStorage(id) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) Color.White else settings.theme.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
-                Text(
-                    text = if (deviceStats.freeBytes > 0L) {
-                        "${S40SystemActions.formatBytes(deviceStats.freeBytes)} free"
-                    } else {
-                        "${FileStorageEngine.formatSize(usedKb)} used"
-                    },
-                    fontFamily = S40Mono,
-                    fontSize = 10.sp,
-                    color = settings.theme.textSecondary
-                )
             }
-            if (deviceStats.totalBytes > 0L) {
+            if (shownTotal > 0L) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
+                        .height(3.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(settings.theme.dividerColor.copy(alpha = 0.7f))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(deviceStats.usedFraction.coerceAtLeast(0.03f))
+                            .fillMaxWidth(shownFrac.coerceAtLeast(0.03f))
                             .clip(RoundedCornerShape(2.dp))
                             .background(settings.theme.accent)
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (effectiveStorage == "MemoryCard" && sdCard != null) "${sdCard.label} folders" else "Storage & folders",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = settings.theme.textSecondary
+                )
+                Text(
+                    text = if (shownFree > 0L) "${S40SystemActions.formatBytes(shownFree)} free" else "${FileStorageEngine.formatSize(usedKb)} used",
+                    fontFamily = S40Mono,
+                    fontSize = 9.5.sp,
+                    color = settings.theme.textSecondary
+                )
+            }
+        }
+        if (fileClipboard.hasItem) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(settings.theme.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (fileClipboard.op == NokiaNativeBridge.FileClipboardOp.MOVE) Icons.Filled.ContentCut else Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    tint = settings.theme.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "${if (fileClipboard.op == NokiaNativeBridge.FileClipboardOp.MOVE) "Move" else "Copy"}: ${fileClipboard.displayName} (Options > Paste)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = settings.theme.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         LazyColumn(
@@ -471,39 +576,100 @@ fun FileManagerHomeScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            itemsIndexed(folders) { idx, (key, label, icon) ->
-                val count = files.count { it.folder == key }
+            itemsIndexed(rows) { idx, row ->
                 val isSel = idx == safeIdx
-                S40ListRow(
-                    title = label,
-                    trailing = "$count",
-                    selected = isSel,
-                    theme = settings.theme,
-                    fontScale = settings.fontScale,
-                    onClick = {
-                        onSelect(idx)
-                        onOpenFolder(key)
-                    },
-                    leading = {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (isSel) Color.White.copy(alpha = 0.22f)
-                                    else settings.theme.accent.copy(alpha = 0.14f)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (isSel) Color.White else settings.theme.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
+                when (row) {
+                    is FileManagerHomeRow.StorageDrive -> {
+                        val freeLabel = if (row.storageId == "MemoryCard" && sdCard != null) {
+                            "${S40SystemActions.formatBytes(sdCard.freeBytes)} free"
+                        } else if (deviceStats.freeBytes > 0L) {
+                            "${S40SystemActions.formatBytes(deviceStats.freeBytes)} free"
+                        } else {
+                            "${FileStorageEngine.formatSize(usedKb)} used"
                         }
+                        val rootCount = remember(files, row.storageId, storageRevision) {
+                            FileStorageEngine.countItemsInFolder(context, "", row.storageId, files)
+                        }
+                        S40ListRow(
+                            title = row.label,
+                            subtitle = "$freeLabel • Open root /",
+                            trailing = "$rootCount",
+                            selected = isSel,
+                            theme = settings.theme,
+                            fontScale = settings.fontScale,
+                            modifier = Modifier.testTag("file_drive_${row.storageId.lowercase(Locale.US)}"),
+                            onClick = {
+                                onSelect(idx)
+                                onSelectStorage(row.storageId)
+                                onOpenFolder("", row.storageId)
+                            },
+                            leading = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSel) Color.White.copy(alpha = 0.24f)
+                                            else Color(0xFF0D9488).copy(alpha = 0.16f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (row.isRemovable) Icons.Filled.SdStorage else Icons.Filled.PhoneAndroid,
+                                        contentDescription = row.label,
+                                        tint = if (isSel) Color.White else Color(0xFF0D9488),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        )
                     }
-                )
+                    is FileManagerHomeRow.FolderRow -> {
+                        val count = remember(files, row.folderKey, effectiveStorage, storageRevision) {
+                            FileStorageEngine.countItemsInFolder(context, row.folderKey, effectiveStorage, files)
+                        }
+                        val icon = when (row.folderKey) {
+                            "Images" -> Icons.Filled.Image
+                            "Videos" -> Icons.Filled.Videocam
+                            "Music" -> Icons.Filled.MusicNote
+                            "Recordings" -> Icons.Filled.Mic
+                            "Apps" -> Icons.Filled.Archive
+                            else -> Icons.Filled.Folder
+                        }
+                        S40ListRow(
+                            title = row.label,
+                            subtitle = if (row.isCustom) "User folder" else null,
+                            trailing = "$count",
+                            selected = isSel,
+                            theme = settings.theme,
+                            fontScale = settings.fontScale,
+                            modifier = Modifier.testTag("file_folder_${row.folderKey.lowercase(Locale.US)}"),
+                            onClick = {
+                                onSelect(idx)
+                                onOpenFolder(row.folderKey, effectiveStorage)
+                            },
+                            leading = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSel) Color.White.copy(alpha = 0.22f)
+                                            else settings.theme.accent.copy(alpha = 0.14f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (isSel) Color.White else settings.theme.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -517,49 +683,66 @@ fun FileManagerFolderScreen(
     selectedIndex: Int,
     sortMode: FileSortMode = FileSortMode.DATE,
     searchQuery: String = "",
+    storage: String = "Phone",
+    storageRevision: Int = 0,
+    includeDirectories: Boolean = true,
+    fileClipboard: NokiaNativeBridge.FileClipboardState = NokiaNativeBridge.FileClipboardState(),
+    onSyncDirectory: (String, String) -> Unit = { _, _ -> },
     onSelect: (Int) -> Unit = {},
+    onOpenDirectory: (String, String) -> Unit = { _, _ -> },
     onOpenFile: (FileItemEntity) -> Unit = {}
 ) {
-    val list = remember(files, folder, sortMode, searchQuery) {
-        val filtered = files.filter { f ->
-            f.folder == folder &&
-                (searchQuery.isBlank() || f.name.contains(searchQuery, ignoreCase = true))
-        }
-        when (sortMode) {
-            FileSortMode.NAME -> filtered.sortedBy { it.name.lowercase(Locale.US) }
-            FileSortMode.SIZE -> filtered.sortedByDescending { it.sizeKb }
-            FileSortMode.DATE -> filtered.sortedByDescending { it.createdAt }
-        }
+    val context = LocalContext.current
+    LaunchedEffect(folder, storage, storageRevision) {
+        onSyncDirectory(folder, storage)
     }
-    val safeIdx = if (list.isEmpty()) 0 else selectedIndex.coerceIn(0, list.lastIndex)
+
+    val entries = remember(files, folder, sortMode, searchQuery, storage, storageRevision, includeDirectories) {
+        FileStorageEngine.listDirectoryEntries(
+            context = context,
+            relPath = folder,
+            storage = storage,
+            dbFiles = files,
+            sortMode = sortMode,
+            searchQuery = searchQuery,
+            includeDirectories = includeDirectories
+        )
+    }
+    val safeIdx = if (entries.isEmpty()) 0 else selectedIndex.coerceIn(0, entries.lastIndex)
     val listState = rememberLazyListState()
-    LaunchedEffect(safeIdx, list.size) {
-        if (list.isNotEmpty()) listState.ensureVisibleItem(safeIdx)
+    LaunchedEffect(safeIdx, entries.size) {
+        if (entries.isNotEmpty()) listState.ensureVisibleItem(safeIdx)
     }
+
+    val normPath = remember(folder) { FileStorageEngine.sanitizeFolderPath(folder) }
+    val rootPrefix = if (storage == "MemoryCard") "SD" else "Phone"
+    val breadcrumb = if (normPath.isEmpty()) "$rootPrefix /" else "$rootPrefix / $normPath"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
     ) {
-        // Classic Nokia sort & filter status strip
+        // Real filesystem path & sort strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(settings.theme.dividerColor.copy(alpha = 0.35f))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (searchQuery.isNotBlank()) "Filter: \"$searchQuery\"" else "${list.size} items",
-                fontSize = 10.sp,
+                text = if (searchQuery.isNotBlank()) "Filter: \"$searchQuery\" (${entries.size})" else "$breadcrumb (${entries.size})",
+                fontFamily = S40Mono,
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = settings.theme.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = "Sort: ${sortMode.label}",
                 fontFamily = S40Mono,
@@ -567,7 +750,32 @@ fun FileManagerFolderScreen(
                 color = settings.theme.accent
             )
         }
-        if (list.isEmpty()) {
+        if (fileClipboard.hasItem) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(settings.theme.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = if (fileClipboard.op == NokiaNativeBridge.FileClipboardOp.MOVE) Icons.Filled.ContentCut else Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    tint = settings.theme.accent,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "${if (fileClipboard.op == NokiaNativeBridge.FileClipboardOp.MOVE) "Cut" else "Copy"}: ${fileClipboard.displayName} • Options > Paste",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = settings.theme.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (entries.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -580,13 +788,13 @@ fun FileManagerFolderScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (folder == "Apps") Icons.Filled.Coffee else Icons.Filled.Folder,
+                        imageVector = if (normPath == "Apps") Icons.Filled.Coffee else Icons.Filled.Folder,
                         contentDescription = null,
                         tint = settings.theme.textSecondary.copy(alpha = 0.45f),
                         modifier = Modifier.size(36.dp)
                     )
                     Text(
-                        text = if (searchQuery.isNotBlank()) "No matching files" else "Empty",
+                        text = if (searchQuery.isNotBlank()) "No matching files" else "Empty folder",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = settings.theme.textPrimary
@@ -600,87 +808,160 @@ fun FileManagerFolderScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                itemsIndexed(list) { idx, f ->
+                itemsIndexed(entries) { idx, entry ->
                     val isSel = idx == safeIdx
-                    val isJar = f.name.endsWith(".jar", ignoreCase = true)
-                    val isJad = f.name.endsWith(".jad", ignoreCase = true)
-                    val isJava = isJar || isJad
-                    val isImg = f.folder == "Images" || f.folder == "Graphics" || f.mimeType.startsWith("image/")
-                    val jarIcon = if (isJar) rememberJarIcon(f.resourceKey) else null
-                    val imgThumb = if (isImg) rememberRealThumbnail(f.resourceKey, 96) else null
-                    val dateStr = remember(f.createdAt) {
-                        SimpleDateFormat("dd MMM", Locale.US).format(Date(f.createdAt))
-                    }
-                    S40ListRow(
-                        title = f.name,
-                        subtitle = "${FileStorageEngine.formatSize(f.sizeKb)} • $dateStr",
-                        trailing = when {
-                            isJar -> "JAR"
-                            isJad -> "JAD"
-                            else -> ""
-                        },
-                        selected = isSel,
-                        theme = settings.theme,
-                        fontScale = settings.fontScale,
-                        onClick = {
-                            onSelect(idx)
-                            onOpenFile(f)
-                        },
-                        leading = {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            jarIcon != null || imgThumb != null -> Color.Black.copy(alpha = 0.08f)
-                                            isSel -> Color.White.copy(alpha = 0.22f)
-                                            isJava -> Color(0xFFD97706).copy(alpha = 0.16f)
-                                            f.folder == "Music" -> Color(0xFF8B5CF6).copy(alpha = 0.15f)
-                                            f.folder == "Videos" -> Color(0xFFEC4899).copy(alpha = 0.15f)
-                                            f.folder == "Recordings" -> Color(0xFFEF4444).copy(alpha = 0.15f)
-                                            else -> settings.theme.accent.copy(alpha = 0.14f)
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when {
-                                    jarIcon != null -> Image(
-                                        bitmap = jarIcon,
-                                        contentDescription = f.name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(6.dp))
-                                    )
-                                    imgThumb != null -> Image(
-                                        bitmap = imgThumb,
-                                        contentDescription = f.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    else -> Icon(
-                                        imageVector = when {
-                                            isJava -> Icons.Filled.Coffee
-                                            isImg -> Icons.Filled.Image
-                                            f.folder == "Videos" -> Icons.Filled.Videocam
-                                            f.folder == "Music" -> Icons.Filled.MusicNote
-                                            f.folder == "Recordings" -> Icons.Filled.Mic
-                                            else -> Icons.Filled.InsertDriveFile
-                                        },
-                                        contentDescription = null,
-                                        tint = when {
-                                            isSel -> Color.White
-                                            isJava -> Color(0xFFD97706)
-                                            f.folder == "Music" -> Color(0xFF7C3AED)
-                                            f.folder == "Videos" -> Color(0xFFDB2777)
-                                            f.folder == "Recordings" -> Color(0xFFDC2626)
-                                            else -> settings.theme.accent
-                                        },
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
+                    when (entry) {
+                        is FileBrowserEntry.Directory -> {
+                            val dirIcon = when (entry.relPath) {
+                                "Images" -> Icons.Filled.Image
+                                "Videos" -> Icons.Filled.Videocam
+                                "Music" -> Icons.Filled.MusicNote
+                                "Recordings" -> Icons.Filled.Mic
+                                "Apps" -> Icons.Filled.Archive
+                                else -> Icons.Filled.Folder
                             }
+                            S40ListRow(
+                                title = entry.name,
+                                subtitle = "${entry.childCount} items",
+                                trailing = if (entry.isBuiltIn) "SYS" else "DIR",
+                                selected = isSel,
+                                theme = settings.theme,
+                                fontScale = settings.fontScale,
+                                modifier = Modifier.testTag("file_dir_${entry.name.lowercase(Locale.US)}"),
+                                onClick = {
+                                    onSelect(idx)
+                                    onOpenDirectory(entry.relPath, entry.storage)
+                                },
+                                leading = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (isSel) Color.White.copy(alpha = 0.22f)
+                                                else Color(0xFFF59E0B).copy(alpha = 0.16f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = dirIcon,
+                                            contentDescription = entry.name,
+                                            tint = if (isSel) Color.White else Color(0xFFD97706),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            )
                         }
-                    )
+                        is FileBrowserEntry.FileItem -> {
+                            val f = entry.entity
+                            val isJar = f.name.endsWith(".jar", ignoreCase = true)
+                            val isJad = f.name.endsWith(".jad", ignoreCase = true)
+                            val isJava = isJar || isJad
+                            val isImg = f.folder == "Images" || f.folder == "Graphics" || f.mimeType.startsWith("image/")
+                            val isVideo = FileStorageEngine.isVideoFile(f.name, f.mimeType, f.folder)
+                            val isAudio = FileStorageEngine.isAudioFile(f.name, f.mimeType, f.folder)
+                            val jarIcon = if (isJar) rememberJarIcon(f.resourceKey) else null
+                            val imgThumb = when {
+                                isVideo -> rememberRealVideoThumbnail(f.resourceKey, 96)
+                                isImg -> rememberRealThumbnail(f.resourceKey, 96)
+                                else -> null
+                            }
+                            val dateStr = remember(f.createdAt) {
+                                SimpleDateFormat("dd MMM", Locale.US).format(Date(f.createdAt))
+                            }
+                            S40ListRow(
+                                title = f.name,
+                                subtitle = "${FileStorageEngine.formatSize(f.sizeKb)} • $dateStr",
+                                trailing = when {
+                                    isJar -> "APP"
+                                    isJad -> "INFO"
+                                    isVideo -> "VID"
+                                    else -> ""
+                                },
+                                selected = isSel,
+                                theme = settings.theme,
+                                fontScale = settings.fontScale,
+                                modifier = Modifier.testTag("file_item_${f.name.lowercase(Locale.US)}"),
+                                onClick = {
+                                    onSelect(idx)
+                                    onOpenFile(f)
+                                },
+                                leading = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                when {
+                                                    jarIcon != null || imgThumb != null -> Color.Black.copy(alpha = 0.08f)
+                                                    isSel -> Color.White.copy(alpha = 0.22f)
+                                                    isJava -> Color(0xFFD97706).copy(alpha = 0.16f)
+                                                    isAudio && f.folder == "Recordings" -> Color(0xFFEF4444).copy(alpha = 0.15f)
+                                                    isAudio -> Color(0xFF8B5CF6).copy(alpha = 0.15f)
+                                                    isVideo -> Color(0xFFEC4899).copy(alpha = 0.15f)
+                                                    else -> settings.theme.accent.copy(alpha = 0.14f)
+                                                }
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when {
+                                            jarIcon != null -> Image(
+                                                bitmap = jarIcon,
+                                                contentDescription = f.name,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(6.dp))
+                                            )
+                                            imgThumb != null -> Image(
+                                                bitmap = imgThumb,
+                                                contentDescription = f.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            else -> Icon(
+                                                imageVector = when {
+                                                    isJava -> Icons.Filled.Coffee
+                                                    isImg -> Icons.Filled.Image
+                                                    isVideo -> Icons.Filled.Videocam
+                                                    isAudio && f.folder == "Recordings" -> Icons.Filled.Mic
+                                                    isAudio -> Icons.Filled.MusicNote
+                                                    else -> Icons.Filled.InsertDriveFile
+                                                },
+                                                contentDescription = null,
+                                                tint = when {
+                                                    isSel -> Color.White
+                                                    isJava -> Color(0xFFD97706)
+                                                    isAudio && f.folder == "Recordings" -> Color(0xFFDC2626)
+                                                    isAudio -> Color(0xFF7C3AED)
+                                                    isVideo -> Color(0xFFDB2777)
+                                                    else -> settings.theme.accent
+                                                },
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        if (isVideo && imgThumb != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(2.dp)
+                                                    .size(13.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.72f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Play video",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(9.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -705,6 +986,8 @@ fun GalleryFolderScreen(
         selectedIndex = selectedIndex,
         sortMode = sortMode,
         searchQuery = searchQuery,
+        storage = "All",
+        includeDirectories = false,
         onSelect = onSelect,
         onOpenFile = onOpenFile
     )
@@ -1033,8 +1316,8 @@ fun ImageEditorScreen(
             )
         }
 
-        // Live preview canvas (outer Box flips in screen space, inner Image rotates — matches Matrix order!)
-        Box(
+        // Live preview canvas (scales dynamically on arbitrary rotation so 90°/270°/±15° never clip!)
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -1043,6 +1326,27 @@ fun ImageEditorScreen(
                 .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
+            val rad = editState.rotationDeg.toDouble() * PI / 180.0
+            val absCos = abs(cos(rad)).toFloat()
+            val absSin = abs(sin(rad)).toFloat()
+            val boxW = maxWidth.value.coerceAtLeast(1f)
+            val boxH = maxHeight.value.coerceAtLeast(1f)
+            val srcAspect = if (realBmp != null && realBmp.height > 0) {
+                realBmp.width.toFloat() / realBmp.height.toFloat()
+            } else 1f
+            val baseScaleFit = if (boxW / boxH > srcAspect) {
+                val h = boxH
+                val w = h * srcAspect
+                w to h
+            } else {
+                val w = boxW
+                val h = w / srcAspect
+                w to h
+            }
+            val rotW = baseScaleFit.first * absCos + baseScaleFit.second * absSin
+            val rotH = baseScaleFit.first * absSin + baseScaleFit.second * absCos
+            val fitScale = min(boxW / rotW.coerceAtLeast(1f), boxH / rotH.coerceAtLeast(1f)).coerceAtMost(1f)
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1055,6 +1359,8 @@ fun ImageEditorScreen(
                 val imgModifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        scaleX = fitScale
+                        scaleY = fitScale
                         rotationZ = editState.rotationDeg.toFloat()
                     }
                 when {
@@ -1441,23 +1747,53 @@ fun MusicPlayerScreen(
     musicFiles: List<FileItemEntity>,
     settings: S40Settings
 ) {
-    val curTrack = musicFiles.getOrNull(media.trackIdx)?.name ?: "No tracks in Music"
+    val activeFile = remember(musicFiles, media.trackIdx, media.activeMusicFileId) {
+        musicFiles.firstOrNull { it.id == media.activeMusicFileId }
+            ?: musicFiles.getOrNull(media.trackIdx.coerceIn(0, (musicFiles.size - 1).coerceAtLeast(0)))
+    }
+    val curTrack = when {
+        activeFile != null -> activeFile.name
+        media.currentTrackName.isNotBlank() -> media.currentTrackName
+        else -> "No audio files"
+    }
+    val hasTrack = activeFile != null || media.currentTrackName.isNotBlank()
     val inf = rememberInfiniteTransition(label = "eq")
     val phase by inf.animateFloat(0f, 6.28f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    val progressFraction = if (media.musicDurationMs > 0) {
+        (media.musicPositionMs.toFloat() / media.musicDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF141822), Color(0xFF0A0D14))))
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("music_player_screen"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Text("Music player • ${media.equalizerPreset}", fontSize = 11.5.sp, color = settings.theme.accent)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "EQ: ${media.equalizerPreset}",
+                fontSize = 10.5.sp,
+                color = settings.theme.accent
+            )
+            Text(
+                text = if (settings.isSilent) "SILENT" else "Vol ${media.musicVolumePercent}%",
+                fontFamily = S40Mono,
+                fontSize = 10.5.sp,
+                color = if (settings.isSilent) Color(0xFFFFAB91) else Color.White.copy(alpha = 0.85f)
+            )
+        }
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(74.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.6f))
                 .padding(6.dp)
@@ -1465,36 +1801,120 @@ fun MusicPlayerScreen(
             val bars = 14
             val w = size.width / bars
             for (i in 0 until bars) {
-                val amp = if (media.isPlaying) (0.25f + 0.7f * abs(sin(phase + i * 0.55f))) else 0.12f
+                val amp = if (media.isPlaying) (0.22f + 0.72f * abs(sin(phase + i * 0.55f))) else 0.10f
                 val h = size.height * amp
                 drawRect(
-                    color = Color(0xFF42A5F5),
+                    color = if (media.isPlaying) Color(0xFF42A5F5) else Color(0xFF42A5F5).copy(alpha = 0.4f),
                     topLeft = Offset(i * w + 2f, size.height - h),
                     size = Size(w - 4f, h)
                 )
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(curTrack, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
             Text(
-                text = if (musicFiles.isEmpty()) "Synth preview ready" else "Track ${media.trackIdx + 1}/${musicFiles.size}",
-                fontSize = 11.sp,
-                color = Color.LightGray
+                text = curTrack,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            when {
+                !media.musicError.isNullOrBlank() -> Text(
+                    text = media.musicError,
+                    fontSize = 10.5.sp,
+                    color = Color(0xFFFF8A80),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                !hasTrack -> Text(
+                    text = "Options → Import audio",
+                    fontSize = 10.5.sp,
+                    color = Color.LightGray
+                )
+                else -> {
+                    val idxText = if (musicFiles.isNotEmpty() && activeFile != null) {
+                        val idx = musicFiles.indexOfFirst { it.id == activeFile.id }.coerceAtLeast(0)
+                        "Track ${idx + 1}/${musicFiles.size}"
+                    } else "Playing"
+                    val stateTag = when {
+                        media.isPlaying -> "Playing"
+                        media.musicPaused -> "Paused"
+                        else -> "Stopped"
+                    }
+                    Text(
+                        text = "$idxText • $stateTag",
+                        fontSize = 10.5.sp,
+                        color = if (media.isPlaying) Color(0xFF80F5FF) else Color.LightGray
+                    )
+                }
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(24.dp))
+
+        // Real seek progress bar & elapsed/duration timestamps
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
             Box(
-                modifier = Modifier.size(40.dp).clip(CircleShape).background(settings.theme.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.2f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(if (hasTrack) progressFraction.coerceAtLeast(0.01f) else 0f)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(settings.theme.accent)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = S40ViewModel.formatDuration(media.musicPositionMs / 1000),
+                    fontFamily = S40Mono,
+                    fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = "◄► Track  ▲▼ Vol  4/6 ±5s",
+                    fontFamily = S40Mono,
+                    fontSize = 8.5.sp,
+                    color = Color.White.copy(alpha = 0.55f)
+                )
+                Text(
+                    text = S40ViewModel.formatDuration(media.musicDurationMs / 1000),
+                    fontFamily = S40Mono,
+                    fontSize = 10.sp,
+                    color = Color.LightGray
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+            Box(
+                modifier = Modifier.size(38.dp).clip(CircleShape).background(settings.theme.accent),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(if (media.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play/Pause", tint = Color.White)
             }
-            Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(24.dp))
+            Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
         }
         Text(
             text = "Rpt: ${if (media.repeatOn) "ON" else "OFF"} • Shf: ${if (media.shuffleOn) "ON" else "OFF"}",
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             color = Color.LightGray
         )
     }
@@ -1566,8 +1986,90 @@ fun FmRadioScreen(
 fun CameraViewfinderScreen(
     isVideo: Boolean,
     media: MediaUiState,
-    showGrid: Boolean = false
+    showGrid: Boolean = false,
+    hasCameraPermission: Boolean = true,
+    hasHardwareCamera: Boolean = true,
+    useFrontCamera: Boolean = false,
+    torchEnabled: Boolean = false,
+    captureTrigger: Int = 0,
+    videoToggleTrigger: Int = 0,
+    onRecordingStateChanged: (Boolean) -> Unit = {},
+    onPhotoCaptured: (java.io.File) -> Unit = {},
+    onVideoSaved: (java.io.File) -> Unit = {},
+    onCameraError: (String) -> Unit = {},
+    onRequestCameraPermission: () -> Unit = {},
+    onLaunchCapture: () -> Unit = {},
+    onCameraClosed: () -> Unit = {}
 ) {
+    if (!hasHardwareCamera) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0A0E14))
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "No camera hardware detected on this device",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+    if (!hasCameraPermission) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0A0E14))
+                .padding(20.dp)
+                .testTag("camera_permission_prompt"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.CameraAlt,
+                contentDescription = "Camera permission required",
+                tint = Color(0xFF64B5F6),
+                modifier = Modifier.size(40.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Camera permission needed",
+                color = Color.White,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Allow camera access to use the viewfinder.",
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 11.5.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF1976D2))
+                    .clickable { onRequestCameraPermission() }
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .testTag("grant_camera_permission_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Allow camera",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        return
+    }
+
     val flashAlpha = remember { Animatable(0f) }
     LaunchedEffect(media.cameraFlashTick) {
         if (media.cameraFlashTick > 0) {
@@ -1586,13 +2088,26 @@ fun CameraViewfinderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = if (media.cameraNightMode) listOf(Color(0xFF101A14), Color(0xFF020403))
-                    else listOf(Color(0xFF0F1216), Color(0xFF020304))
-                )
-            )
+            .clickable { onLaunchCapture() }
+            .background(Color.Black)
     ) {
+        NokiaOsCameraPreview(
+            isVideo = isVideo,
+            useFrontCamera = useFrontCamera,
+            zoomRatio = media.cameraZoom,
+            torchEnabled = torchEnabled,
+            nightMode = media.cameraNightMode,
+            cameraQuality = media.cameraQuality,
+            cameraFilter = media.cameraFilter,
+            captureTrigger = captureTrigger,
+            videoToggleTrigger = videoToggleTrigger,
+            onRecordingStateChanged = onRecordingStateChanged,
+            onPhotoCaptured = onPhotoCaptured,
+            onVideoSaved = onVideoSaved,
+            onCameraError = onCameraError,
+            onCameraClosed = onCameraClosed,
+            modifier = Modifier.fillMaxSize()
+        )
         // Subtle color-effect tint
         if (effectTint != Color.Transparent) {
             Box(Modifier.fillMaxSize().background(effectTint))
@@ -1671,6 +2186,15 @@ fun CameraViewfinderScreen(
                     fontWeight = FontWeight.Bold,
                     color = if (media.videoRecording) Color(0xFFFF5252) else Color.White
                 )
+                if (useFrontCamera) {
+                    Text(
+                        text = "FRONT",
+                        fontFamily = S40Mono,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF80CBC4)
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!isVideo && media.cameraFilter != "Normal") {

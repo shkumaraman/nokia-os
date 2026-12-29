@@ -1,10 +1,14 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.browser.BrowserAddressEditorState
@@ -114,6 +118,7 @@ data class MediaUiState(
     val recordingVoice: Boolean = false,
     val recordingSeconds: Int = 0,
     val cameraFlash: Boolean = false,
+    val cameraFrontLens: Boolean = false,
     val cameraFilter: String = "Normal",
     val cameraZoom: Float = 1.0f,
     val cameraQuality: String = "High",
@@ -129,7 +134,19 @@ data class MediaUiState(
     val viewerPanX: Float = 0f,
     val viewerPanY: Float = 0f,
     val videoRecording: Boolean = false,
-    val videoSeconds: Int = 0
+    val videoSeconds: Int = 0,
+    val currentTrackName: String = "",
+    val activeMusicFileId: Long? = null,
+    val musicPaused: Boolean = false,
+    val musicPositionMs: Int = 0,
+    val musicDurationMs: Int = 0,
+    val musicVolumePercent: Int = 80,
+    val musicError: String? = null,
+    val videoPlaying: Boolean = false,
+    val videoPositionMs: Int = 0,
+    val videoDurationMs: Int = 0,
+    val videoVolumePercent: Int = 80,
+    val videoMuted: Boolean = false
 )
 
 data class SlideshowState(
@@ -178,12 +195,17 @@ data class OrganizerUiState(
     val calcPrev: Double? = null,
     val calcOp: String? = null,
     val calcFresh: Boolean = true,
+    val calcMemory: Double? = null,
+    val calcLastExpr: String = "",
+    val calcHistory: List<String> = emptyList(),
     val swRunning: Boolean = false,
     val swMillis: Long = 0L,
     val swLaps: List<Long> = emptyList(),
     val timerRunning: Boolean = false,
     val timerSecondsLeft: Int = 60,
     val timerInitialSeconds: Int = 60,
+    val selectedCalYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+    val selectedCalMonth: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH),
     val selectedCalDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
 )
 
@@ -235,7 +257,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val bootState: StateFlow<S40BootState> = _bootState.asStateFlow()
     private val _bootIsFast = MutableStateFlow(false)
     val bootIsFast: StateFlow<Boolean> = _bootIsFast.asStateFlow()
-    private val _bootStatusText = MutableStateFlow("Starting Nokia OS...")
+    private val _bootStatusText = MutableStateFlow("STARTING NOKIA OS")
     val bootStatusText: StateFlow<String> = _bootStatusText.asStateFlow()
     private val _recoverySelectedIdx = MutableStateFlow(0)
     val recoverySelectedIdx: StateFlow<Int> = _recoverySelectedIdx.asStateFlow()
@@ -280,11 +302,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val dialog: StateFlow<S40Dialog?> = _dialog.asStateFlow()
     private val _dialogInput = MutableStateFlow("")
     val dialogInput: StateFlow<String> = _dialogInput.asStateFlow()
+    private val _dialogTimeAmPm = MutableStateFlow("AM")
+    val dialogTimeAmPm: StateFlow<String> = _dialogTimeAmPm.asStateFlow()
+    private val _storageRevision = MutableStateFlow(0)
+    val storageRevision: StateFlow<Int> = _storageRevision.asStateFlow()
 
     private val _pendingPermission = MutableStateFlow<PendingPermissionRequest?>(null)
     val pendingPermission: StateFlow<PendingPermissionRequest?> = _pendingPermission.asStateFlow()
     private val _selectedPermissionIdx = MutableStateFlow(0)
     val selectedPermissionIdx: StateFlow<Int> = _selectedPermissionIdx.asStateFlow()
+
+    private val _shareSheetRequest = MutableStateFlow<com.example.platform.ShareRequest?>(null)
+    val shareSheetRequest: StateFlow<com.example.platform.ShareRequest?> = _shareSheetRequest.asStateFlow()
+    private val _shareSheetPickingContact = MutableStateFlow(false)
+    val shareSheetPickingContact: StateFlow<Boolean> = _shareSheetPickingContact.asStateFlow()
+    private val _shareSheetIdx = MutableStateFlow(0)
+    val shareSheetIdx: StateFlow<Int> = _shareSheetIdx.asStateFlow()
 
     private val _progressOverlay = MutableStateFlow<ProgressOverlayState?>(null)
     val progressOverlay: StateFlow<ProgressOverlayState?> = _progressOverlay.asStateFlow()
@@ -303,6 +336,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _simInfo = MutableStateFlow(com.example.engine.S40SystemActions.readDeviceSimInfo(application))
     val simInfo: StateFlow<com.example.engine.DeviceSimInfo> = _simInfo.asStateFlow()
+
+    private val _usbState = MutableStateFlow(com.example.engine.S40SystemActions.readDeviceUsbState(application))
+    val usbState: StateFlow<com.example.engine.DeviceUsbState> = _usbState.asStateFlow()
+
+    private val _usbPromptVisible = MutableStateFlow(false)
+    val usbPromptVisible: StateFlow<Boolean> = _usbPromptVisible.asStateFlow()
+
+    private val _usbSessionMode = MutableStateFlow("")
+    val usbSessionMode: StateFlow<String> = _usbSessionMode.asStateFlow()
+
+    private var lastUsbConnected: Boolean = _usbState.value.isConnected
+    private var usbReceiverRegistered: Boolean = false
+    private val usbEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshSimState()
+        }
+    }
+
+    private val _radioState = MutableStateFlow(
+        com.example.engine.S40SystemActions.readDeviceRadioState(application, _simInfo.value)
+    )
+    val radioState: StateFlow<com.example.engine.DeviceRadioState> = _radioState.asStateFlow()
 
     private val _stkPath = MutableStateFlow<List<String>>(emptyList())
     val stkPath: StateFlow<List<String>> = _stkPath.asStateFlow()
@@ -374,11 +429,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _t9CandidateIdx = MutableStateFlow(0)
     val t9CandidateIdx: StateFlow<Int> = _t9CandidateIdx.asStateFlow()
 
-    // File Manager sort & filter state
+    // File Manager sort, filter & OS clipboard state
     private val _fileSortMode = MutableStateFlow(FileSortMode.DATE)
     val fileSortMode: StateFlow<FileSortMode> = _fileSortMode.asStateFlow()
     private val _fileSearchQuery = MutableStateFlow("")
     val fileSearchQuery: StateFlow<String> = _fileSearchQuery.asStateFlow()
+    private val _fileClipboard = MutableStateFlow(NokiaNativeBridge.FileClipboardState())
+    val fileClipboard: StateFlow<NokiaNativeBridge.FileClipboardState> = _fileClipboard.asStateFlow()
+    private var virtualClipboardEntity: FileItemEntity? = null
 
     // Media & Organizer
     private val _mediaState = MutableStateFlow(MediaUiState())
@@ -457,8 +515,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     init {
         NokiaNativeBridge.initialize()
+        soundEngine.setMusicInterruptedListener {
+            val cur = _mediaState.value
+            if (cur.isPlaying || cur.musicPaused) {
+                _mediaState.value = cur.copy(isPlaying = false, musicPaused = false)
+            }
+        }
         NokiaClipboard.installAndroidBackend(application)
-        NokiaShare.installAndroidProvider(application)
+        NokiaShare.installNokiaOsProvider { req -> openShareSheet(req) }
         NokiaAccessibility.installAndroidProvider(application)
         NokiaClipboard.onClipboardEvent = { msg ->
             NokiaAccessibility.announceClipboardAction(msg)
@@ -471,20 +535,46 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 NokiaAccessibility.updateConfig(a11yCfg)
                 NokiaNativeBridge.syncAccessibilityConfig(a11yCfg)
                 NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
+                soundEngine.setMusicVolume(_mediaState.value.musicVolumePercent, silent = updated.isSilent)
             }
         }
         viewModelScope.launch { repository.cleanupLegacyBuiltInApps() }
+        registerUsbReceiver()
         startClockAndTimers()
-        startBootSequence()
+        startBootSequence(directOpen = true)
+    }
+
+    private fun registerUsbReceiver() {
+        if (usbReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(com.example.engine.S40SystemActions.ACTION_USB_STATE)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                getApplication(),
+                usbEventReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            usbReceiverRegistered = true
+        }
     }
 
     private fun startClockAndTimers() {
         viewModelScope.launch {
+            var tickCount = 0
             while (true) {
                 delay(1000L)
+                tickCount++
                 val st = settings.value
                 val effectiveNow = System.currentTimeMillis() + if (st.autoTimeUpdate) 0L else st.clockOffsetMinutes * 60_000L
                 _nowMillis.value = effectiveNow
+
+                if (tickCount % 5 == 0) {
+                    refreshSimState()
+                }
 
                 // In-call & conference participant duration timers
                 _inCall.value?.let { call ->
@@ -565,6 +655,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     _ringingAlarm.value == null &&
                     _dialog.value == null &&
                     _pendingPermission.value == null &&
+                    !_usbPromptVisible.value &&
+                    _shareSheetRequest.value == null &&
                     _installOverlay.value == null &&
                     _contextMenu.value.isEmpty()
                 if (isIdleStandby && idleMs >= timeoutMs) {
@@ -607,7 +699,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun startBootSequence(
         forceRecovery: Boolean = false,
         ignoreCrashOnce: Boolean = false,
-        forceFastBoot: Boolean? = null
+        forceFastBoot: Boolean? = null,
+        directOpen: Boolean = false
     ) {
         bootJob?.cancel()
         callSessionJob?.cancel()
@@ -655,22 +748,30 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             "FAST_BOOT" -> {
                 _bootIsFast.value = true
-                _bootStatusText.value = "Fast Boot • Loading OS Core..."
-                _bootState.value = S40BootState.BOOTING
-                bootJob = viewModelScope.launch {
-                    delay(420L)
+                if (directOpen) {
                     finishBootFromVideo()
+                } else {
+                    _bootStatusText.value = "FAST BOOT • LOADING OS CORE"
+                    _bootState.value = S40BootState.BOOTING
+                    bootJob = viewModelScope.launch {
+                        delay(420L)
+                        finishBootFromVideo()
+                    }
                 }
             }
             else -> {
                 _bootIsFast.value = false
-                _bootStatusText.value = "Starting Nokia OS..."
-                _bootState.value = S40BootState.BOOTING
-                bootJob = viewModelScope.launch {
-                    delay(180L)
-                    soundEngine.playBootChime(settings.value.bootSoundEnabled)
-                    delay(3180L)
+                if (directOpen) {
                     finishBootFromVideo()
+                } else {
+                    _bootStatusText.value = "STARTING NOKIA OS"
+                    _bootState.value = S40BootState.BOOTING
+                    bootJob = viewModelScope.launch {
+                        delay(180L)
+                        soundEngine.playBootChime(settings.value.bootSoundEnabled)
+                        delay(3180L)
+                        finishBootFromVideo()
+                    }
                 }
             }
         }
@@ -1226,7 +1327,59 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun refreshSimState() {
-        _simInfo.value = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        val info = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
+        _simInfo.value = info
+        _radioState.value = com.example.engine.S40SystemActions.readDeviceRadioState(getApplication(), info)
+        refreshUsbState()
+    }
+
+    fun refreshUsbState() {
+        val state = com.example.engine.S40SystemActions.readDeviceUsbState(getApplication())
+        val wasConnected = lastUsbConnected
+        _usbState.value = state
+        if (!state.isConnected) {
+            lastUsbConnected = false
+            _usbPromptVisible.value = false
+            _usbSessionMode.value = ""
+            return
+        }
+        if (!wasConnected && _bootState.value == S40BootState.STANDBY) {
+            lastUsbConnected = true
+            when (settings.value.usbMode) {
+                "File storage", "File transfer" -> {
+                    _usbSessionMode.value = "File storage"
+                    showToast("USB: File storage active")
+                }
+                "Charging only" -> {
+                    _usbSessionMode.value = "Charging only"
+                    showToast("USB: Charge only")
+                }
+                else -> {
+                    _usbPromptVisible.value = true
+                }
+            }
+        } else if (wasConnected && state.isMtpActive) {
+            _usbSessionMode.value = "File storage"
+        }
+    }
+
+    fun openUsbModePrompt() {
+        _usbPromptVisible.value = true
+    }
+
+    fun dismissUsbPrompt() {
+        _usbPromptVisible.value = false
+    }
+
+    fun respondUsbPrompt(fileStorage: Boolean) {
+        _usbPromptVisible.value = false
+        if (fileStorage) {
+            _usbSessionMode.value = "File storage"
+            showToast("USB: File storage active")
+        } else {
+            _usbSessionMode.value = "Charging only"
+            showToast("USB: Charge only")
+        }
     }
 
     fun finishBootFromVideo() {
@@ -1268,6 +1421,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         bootJob?.cancel()
         j2meJob?.cancel()
         soundEngine.stopMelody()
+        closeCameraSession()
         setFlashlight(enabled = false, silent = true)
         BootCrashManager.markCleanShutdown(getApplication())
         _bootState.value = S40BootState.SHUTTING_DOWN
@@ -1328,10 +1482,21 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
             _browserUrl.value = normalized
             NokiaBrowserFacade.clearFocus()
-            NokiaBrowserFacade.setPointerMode(false)
+            if (screen.isMailApp) {
+                NokiaBrowserFacade.openMailApp(normalized)
+            } else {
+                NokiaBrowserFacade.setAppProfile(false)
+            }
+            NokiaBrowserFacade.setPointerMode(true)
             NokiaBrowserFacade.updateSelectionAndCaretState(false, "", false)
-            NokiaBrowserFacade.onNavigationUpdate(url = normalized, isLoading = true)
-            logHistory(normalized)
+            NokiaBrowserFacade.onNavigationUpdate(
+                url = normalized,
+                title = if (screen.isMailApp) "Gmail" else null,
+                isLoading = true
+            )
+            if (!screen.isMailApp) {
+                logHistory(normalized)
+            }
         } else if (screen is S40Screen.BrowserAddressBar) {
             browserInputAdapter.resetTap()
             _browserAddressEditor.value = BrowserAddressEditorState(text = screen.initialUrl)
@@ -1398,6 +1563,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val stack = _backstack.value
         _backstack.value = if (stack.isNotEmpty()) stack.dropLast(1) + screen else listOf(screen)
         if (screen is S40Screen.FileDetail) resetViewer()
+        if (screen is S40Screen.WebBrowserView) {
+            NokiaBrowserFacade.setAppProfile(screen.isMailApp)
+            NokiaBrowserFacade.setPointerMode(true)
+        }
+    }
+
+    fun replaceCurrentScreen(screen: S40Screen) {
+        val stack = _backstack.value
+        if (stack.isNotEmpty()) {
+            _backstack.value = stack.dropLast(1) + screen
+        }
     }
 
     fun navigateBack() {
@@ -1575,7 +1751,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 val snap = editor.snapshot()
                 val text = if (snap.hasSelection) snap.selectedText else snap.text
                 val res = NokiaShare.shareText(text, title = "Share")
-                showToast(res.message, 1000L)
+                if (!res.isSuccess) showToast(res.message, 1000L)
             }
             else -> Unit
         }
@@ -1585,8 +1761,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         NokiaBrowserFacade.updateSelectionAndCaretState(hasSelection, selectedText, isEditable, linkHref)
     }
 
-    fun onBrowserPointerHoverResult(tag: String, label: String, href: String, isEditable: Boolean) {
-        NokiaBrowserFacade.updatePointerHoverFromDom(tag, label, href, isEditable)
+    fun onBrowserPointerHoverResult(
+        tag: String,
+        label: String,
+        href: String,
+        isEditable: Boolean,
+        rectX: Float = 0f,
+        rectY: Float = 0f,
+        rectW: Float = 0f,
+        rectH: Float = 0f,
+        isInteractive: Boolean = false
+    ) {
+        NokiaBrowserFacade.updatePointerHoverFromDom(
+            tag = tag,
+            label = label,
+            href = href,
+            isEditable = isEditable,
+            rectX = rectX,
+            rectY = rectY,
+            rectW = rectW,
+            rectH = rectH,
+            isInteractive = isInteractive
+        )
     }
 
     fun onBrowserSelectionReadResult(selectedText: String) {
@@ -1612,11 +1808,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun requestBrowserShareSelectedText() {
         val cached = NokiaBrowserFacade.selectionState.value.selectedText
         if (cached.isNotEmpty()) {
-            showToast(NokiaShare.shareText(cached, title = "Selected text").message, 1000L)
+            val res = NokiaShare.shareText(cached, title = "Selected text")
+            if (!res.isSuccess) showToast(res.message, 1000L)
             return
         }
         pendingSelectionAction = { live ->
-            showToast(NokiaShare.shareText(live, title = "Selected text").message, 1000L)
+            val res = NokiaShare.shareText(live, title = "Selected text")
+            if (!res.isSuccess) showToast(res.message, 1000L)
         }
         _browserReadSelectionEvent.value += 1
     }
@@ -1628,7 +1826,141 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun requestBrowserShareUrl(url: String = _browserUrl.value, title: String = "Link") {
         val res = NokiaShare.shareUrl(url, title = title)
-        showToast(res.message, 1000L)
+        if (!res.isSuccess) showToast(res.message, 1000L)
+    }
+
+    fun openShareSheet(request: com.example.platform.ShareRequest) {
+        wakeScreen()
+        _shareSheetPickingContact.value = false
+        _shareSheetIdx.value = 0
+        _shareSheetRequest.value = request
+    }
+
+    fun closeShareSheet() {
+        _shareSheetPickingContact.value = false
+        _shareSheetIdx.value = 0
+        _shareSheetRequest.value = null
+    }
+
+    fun backShareSheetToTargets() {
+        _shareSheetPickingContact.value = false
+        _shareSheetIdx.value = 0
+    }
+
+    fun setShareSheetIdx(idx: Int) {
+        _shareSheetIdx.value = idx
+    }
+
+    fun executeShareTarget(target: com.example.platform.ShareTarget) {
+        val req = _shareSheetRequest.value ?: return
+        val payload = req.toPlainPayload().trim()
+        when (target) {
+            com.example.platform.ShareTarget.MESSAGE_SMS -> {
+                closeShareSheet()
+                if (req.filePath.isNotBlank() && FileStorageEngine.isRealFilePath(req.filePath)) {
+                    navigateTo(
+                        S40Screen.MessageCompose(
+                            type = "MMS",
+                            initialBody = payload.ifBlank { req.fileName },
+                            initialSubject = req.title.ifBlank { req.fileName },
+                            initialAttachmentPath = req.filePath,
+                            initialAttachmentName = req.fileName,
+                            initialAttachmentMime = req.mimeType,
+                            initialAttachmentSizeKb = req.fileSizeKb
+                        )
+                    )
+                } else {
+                    navigateTo(S40Screen.MessageCompose(type = "SMS", initialBody = payload))
+                }
+            }
+            com.example.platform.ShareTarget.CONTACT_SMS -> {
+                if (contacts.value.isEmpty()) {
+                    showToast("No contacts saved")
+                    return
+                }
+                _shareSheetPickingContact.value = true
+                _shareSheetIdx.value = 0
+            }
+            com.example.platform.ShareTarget.EMAIL -> {
+                closeShareSheet()
+                val st = settings.value
+                val hasAttachment = req.filePath.isNotBlank() && FileStorageEngine.isRealFilePath(req.filePath)
+                if (st.mobileDataEnabled && !st.flightMode && !hasAttachment) {
+                    openGmailCompose(
+                        to = "",
+                        subject = req.title.ifBlank { "Shared from Nokia 112FE" },
+                        body = payload
+                    )
+                } else {
+                    navigateTo(
+                        S40Screen.MessageCompose(
+                            type = "EMAIL",
+                            initialSubject = req.title.ifBlank { "Shared" },
+                            initialBody = payload,
+                            initialAttachmentPath = if (hasAttachment) req.filePath else "",
+                            initialAttachmentName = req.fileName,
+                            initialAttachmentMime = req.mimeType,
+                            initialAttachmentSizeKb = req.fileSizeKb
+                        )
+                    )
+                }
+            }
+            com.example.platform.ShareTarget.NOTES -> {
+                closeShareSheet()
+                val noteBody = payload.ifBlank { req.title }
+                saveNote(
+                    NoteEntity(
+                        title = req.title.ifBlank { "Shared note" }.take(40),
+                        body = noteBody,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Saved to Notes")
+            }
+            com.example.platform.ShareTarget.COPY -> {
+                closeShareSheet()
+                val toCopy = payload.ifBlank { req.title }
+                val res = NokiaClipboard.copyText(toCopy, label = req.title.ifBlank { "Share" })
+                showToast(if (res.isSuccess) "Copied" else res.message, 1000L)
+            }
+            com.example.platform.ShareTarget.BLUETOOTH -> {
+                closeShareSheet()
+                if (!settings.value.bluetoothOn) {
+                    showToast("Turn on Bluetooth to send")
+                } else {
+                    showToast("Ready to send: ${req.title.ifBlank { req.fileName.ifBlank { "Item" } }}")
+                }
+                navigateTo(S40Screen.BluetoothManager)
+            }
+        }
+    }
+
+    fun shareToContact(contact: ContactEntity) {
+        val req = _shareSheetRequest.value ?: return
+        val payload = req.toPlainPayload().trim()
+        closeShareSheet()
+        if (req.filePath.isNotBlank() && FileStorageEngine.isRealFilePath(req.filePath)) {
+            navigateTo(
+                S40Screen.MessageCompose(
+                    type = "MMS",
+                    initialRecipient = contact.phone,
+                    initialBody = payload.ifBlank { req.fileName },
+                    initialSubject = req.title.ifBlank { req.fileName },
+                    initialAttachmentPath = req.filePath,
+                    initialAttachmentName = req.fileName,
+                    initialAttachmentMime = req.mimeType,
+                    initialAttachmentSizeKb = req.fileSizeKb
+                )
+            )
+        } else {
+            navigateTo(
+                S40Screen.MessageCompose(
+                    type = "SMS",
+                    initialRecipient = contact.phone,
+                    initialBody = payload
+                )
+            )
+        }
     }
 
     fun requestBrowserPasteIntoPage() {
@@ -1680,8 +2012,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _contextMenuIdx.value = 0
     }
     fun closeContextMenu() { _contextMenu.value = emptyList() }
+    fun setDialogTimeAmPm(period: String) {
+        wakeScreen()
+        _dialogTimeAmPm.value = if (period.equals("PM", ignoreCase = true)) "PM" else "AM"
+    }
+    fun toggleDialogTimeAmPm() {
+        wakeScreen()
+        _dialogTimeAmPm.value = if (_dialogTimeAmPm.value.equals("AM", ignoreCase = true)) "PM" else "AM"
+    }
     fun showDialog(dialog: S40Dialog) {
-        _dialogInput.value = dialog.inputInitial
+        if (dialog.isTimeInput) {
+            val (formatted, period) = split24hToDialogTime(dialog.inputInitial, dialog.is24hTime)
+            _dialogInput.value = formatted
+            _dialogTimeAmPm.value = period
+        } else {
+            _dialogInput.value = dialog.inputInitial
+        }
         _dialog.value = dialog
     }
     fun dismissDialog() {
@@ -1692,6 +2038,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun confirmDialog() {
         val d = _dialog.value ?: return
         val inputVal = _dialogInput.value
+        if (d.isTimeInput) {
+            val normalized = normalizeTimeInputTo24h(inputVal, d.is24hTime, _dialogTimeAmPm.value)
+            if (normalized == null) {
+                showToast(if (d.is24hTime) "Use HH:mm (00:00–23:59)" else "Use hh:mm (01:00–12:59)")
+                return
+            }
+            _dialog.value = null
+            d.onConfirmText?.invoke(normalized)
+            return
+        }
         _dialog.value = null
         if (d.isInput) d.onConfirmText?.invoke(inputVal) else d.onConfirm?.invoke()
     }
@@ -1778,38 +2134,113 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Permission dialog overlay (Android 16 style: 3 choices)
-        if (_pendingPermission.value != null) {
-            val decisions = listOf(
-                PermissionDecision.WHILE_USING,
-                PermissionDecision.ONLY_THIS_TIME,
-                PermissionDecision.DONT_ALLOW
-            )
+        // Permission bottom sheet (Left softkey = Allow, Center OK = Only this time for Camera/Mic/Location, Right softkey = Deny)
+        val activePerm = _pendingPermission.value
+        if (activePerm != null) {
             when (key) {
-                S40Key.DPAD_UP -> _selectedPermissionIdx.value = (_selectedPermissionIdx.value - 1 + decisions.size) % decisions.size
-                S40Key.DPAD_DOWN -> _selectedPermissionIdx.value = (_selectedPermissionIdx.value + 1) % decisions.size
+                S40Key.SOFT_LEFT -> {
+                    _selectedPermissionIdx.value = 0
+                    respondPermission(PermissionDecision.WHILE_USING)
+                }
+                S40Key.SELECT -> {
+                    _selectedPermissionIdx.value = 0
+                    val chosen = if (PermissionManager.supportsOneTime(activePerm.permission)) {
+                        PermissionDecision.ONLY_THIS_TIME
+                    } else {
+                        PermissionDecision.WHILE_USING
+                    }
+                    respondPermission(chosen)
+                }
                 S40Key.SOFT_RIGHT, S40Key.END_POWER -> {
                     _selectedPermissionIdx.value = 0
                     respondPermission(PermissionDecision.DONT_ALLOW)
-                }
-                S40Key.SOFT_LEFT, S40Key.SELECT -> {
-                    val chosen = decisions[_selectedPermissionIdx.value.coerceIn(0, decisions.lastIndex)]
-                    _selectedPermissionIdx.value = 0
-                    respondPermission(chosen)
                 }
                 else -> Unit
             }
             return
         }
 
-        // Modal dialog overlay (with full physical keypad input support for isInput prompts)
+        // USB connection bottom sheet (Left softkey / OK = File storage, Right softkey = Charge only)
+        if (_usbPromptVisible.value) {
+            when (key) {
+                S40Key.SOFT_LEFT, S40Key.SELECT -> respondUsbPrompt(fileStorage = true)
+                S40Key.SOFT_RIGHT, S40Key.END_POWER -> respondUsbPrompt(fileStorage = false)
+                else -> Unit
+            }
+            return
+        }
+
+        // Native Nokia S40 OS Share Sheet (targets & contact picker)
+        if (_shareSheetRequest.value != null) {
+            val picking = _shareSheetPickingContact.value
+            val maxSize = if (picking) contacts.value.size else com.example.platform.ShareTarget.entries.size
+            when (key) {
+                S40Key.DPAD_UP -> if (maxSize > 0) {
+                    _shareSheetIdx.value = (_shareSheetIdx.value - 1 + maxSize) % maxSize
+                }
+                S40Key.DPAD_DOWN -> if (maxSize > 0) {
+                    _shareSheetIdx.value = (_shareSheetIdx.value + 1) % maxSize
+                }
+                S40Key.SOFT_LEFT, S40Key.SELECT -> {
+                    if (picking) {
+                        val c = contacts.value.getOrNull(_shareSheetIdx.value.coerceIn(0, (contacts.value.size - 1).coerceAtLeast(0)))
+                        if (c != null) shareToContact(c)
+                    } else {
+                        val targets = com.example.platform.ShareTarget.entries
+                        val t = targets.getOrNull(_shareSheetIdx.value.coerceIn(0, targets.lastIndex))
+                        if (t != null) executeShareTarget(t)
+                    }
+                }
+                S40Key.SOFT_RIGHT, S40Key.END_POWER -> {
+                    if (picking) backShareSheetToTargets() else closeShareSheet()
+                }
+                else -> Unit
+            }
+            return
+        }
+
+        // Modal dialog overlay (with full physical keypad input support for isInput / isTimeInput prompts)
         val activeDialog = _dialog.value
         if (activeDialog != null) {
-            if (activeDialog.isInput) {
+            if (activeDialog.isTimeInput) {
+                when (key) {
+                    S40Key.SOFT_LEFT, S40Key.SELECT, S40Key.CALL -> confirmDialog()
+                    S40Key.END_POWER -> dismissDialog()
+                    S40Key.SOFT_RIGHT -> {
+                        val cur = _dialogInput.value
+                        if (cur.isEmpty()) {
+                            dismissDialog()
+                        } else if (cur.endsWith(":")) {
+                            _dialogInput.value = cur.dropLast(2)
+                        } else {
+                            _dialogInput.value = cur.dropLast(1)
+                        }
+                    }
+                    S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                    S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
+                        val digits = (_dialogInput.value.filter { it.isDigit() } + key.label).take(4)
+                        _dialogInput.value = if (digits.length > 2) {
+                            "${digits.substring(0, 2)}:${digits.substring(2)}"
+                        } else {
+                            digits
+                        }
+                    }
+                    S40Key.DPAD_UP -> {
+                        if (!activeDialog.is24hTime) setDialogTimeAmPm("AM")
+                    }
+                    S40Key.DPAD_DOWN -> {
+                        if (!activeDialog.is24hTime) setDialogTimeAmPm("PM")
+                    }
+                    S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT -> {
+                        if (!activeDialog.is24hTime) toggleDialogTimeAmPm()
+                    }
+                    else -> Unit
+                }
+            } else if (activeDialog.isInput) {
                 val lbl = activeDialog.inputLabel.lowercase(Locale.US)
                 val isNumericDialog = activeDialog.isNumeric ||
                     lbl.contains("number") || lbl.contains("phone") || lbl.contains("pin") ||
-                    lbl.contains("code") || lbl.contains("hh:mm")
+                    lbl.contains("code") || lbl.contains("hh:mm") || lbl.contains("time")
                 when (key) {
                     S40Key.SOFT_LEFT, S40Key.SELECT, S40Key.CALL -> confirmDialog()
                     S40Key.END_POWER -> dismissDialog()
@@ -1830,7 +2261,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         }
                     }
                     S40Key.STAR -> {
-                        _dialogInput.value += if (lbl.contains("hh:mm")) ":" else if (isNumericDialog) "+" else "."
+                        _dialogInput.value += if (lbl.contains("hh:mm") || lbl.contains("time")) ":" else if (isNumericDialog) "+" else "."
                     }
                     S40Key.HASH -> {
                         if (isNumericDialog) {
@@ -2353,12 +2784,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Nokia 112 Camera viewfinder controls
-        if (screen is S40Screen.CameraApp) {
+        // Nokia Camera / Video viewfinder controls — driven by Nokia S40 OS C++20 CameraService
+        if (screen is S40Screen.CameraApp || screen is S40Screen.VideoRecorder) {
             when (key) {
-                S40Key.DPAD_UP -> adjustCameraZoom(0.5f)
-                S40Key.DPAD_DOWN -> adjustCameraZoom(-0.5f)
-                S40Key.SELECT -> triggerCameraCapture()
                 S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
                 S40Key.SOFT_RIGHT -> {
                     if (_mediaState.value.cameraCountdown > 0) {
@@ -2366,31 +2794,78 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         _mediaState.value = _mediaState.value.copy(cameraCountdown = 0)
                         showToast("Timer cancelled", 900L)
                     } else {
+                        closeCameraSession()
                         navigateBack()
                     }
+                }
+                else -> handleCameraKey(key)
+            }
+            return
+        }
+
+        // Real Video Player keypad controls
+        if (screen is S40Screen.VideoPlayer) {
+            when (key) {
+                S40Key.SELECT -> activeScreenPrimaryAction?.invoke(false)
+                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
+                S40Key.SOFT_RIGHT -> navigateBack()
+                S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT, S40Key.STAR, S40Key.HASH -> {
+                    activeScreenDirectionAction?.invoke(key)
+                }
+                S40Key.DPAD_UP -> adjustVideoVolume(+10)
+                S40Key.DPAD_DOWN -> adjustVideoVolume(-10)
+                S40Key.NUM_4 -> activeScreenDirectionAction?.invoke(S40Key.DPAD_LEFT)
+                S40Key.NUM_6 -> activeScreenDirectionAction?.invoke(S40Key.DPAD_RIGHT)
+                else -> Unit
+            }
+            return
+        }
+
+        // Real Music Player keypad controls
+        if (screen is S40Screen.MusicPlayer) {
+            when (key) {
+                S40Key.SELECT -> toggleMusicPlay()
+                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
+                S40Key.SOFT_RIGHT -> navigateBack()
+                S40Key.DPAD_LEFT -> nextMusicTrack(-1)
+                S40Key.DPAD_RIGHT -> nextMusicTrack(+1)
+                S40Key.DPAD_UP -> adjustMusicVolume(+10)
+                S40Key.DPAD_DOWN -> adjustMusicVolume(-10)
+                S40Key.NUM_4 -> seekMusicBy(-5000)
+                S40Key.NUM_6 -> seekMusicBy(+5000)
+                S40Key.STAR -> {
+                    toggleRepeat()
+                    showToast("Repeat ${if (_mediaState.value.repeatOn) "ON" else "OFF"}", 800L)
+                }
+                S40Key.HASH -> {
+                    toggleShuffle()
+                    showToast("Shuffle ${if (_mediaState.value.shuffleOn) "ON" else "OFF"}", 800L)
                 }
                 else -> Unit
             }
             return
         }
 
-        // Nokia 112 Photo Viewer zoom / pan / rotate / prev-next
+        // Nokia 112 Photo Viewer: 3/1 zoom in/out, 4-way D-pad pan when zoomed, Left/Right prev-next at 1x
         if (screen is S40Screen.FileDetail) {
+            val isZoomed = _mediaState.value.viewerZoom > 1.0f
             when (key) {
-                S40Key.DPAD_UP, S40Key.STAR -> zoomViewerStep(true)
-                S40Key.DPAD_DOWN, S40Key.HASH -> zoomViewerStep(false)
+                S40Key.NUM_3, S40Key.STAR -> zoomViewerStep(true)
+                S40Key.NUM_1, S40Key.HASH -> zoomViewerStep(false)
+                S40Key.DPAD_UP -> if (isZoomed) panViewer(0f, 100f)
+                S40Key.DPAD_DOWN -> if (isZoomed) panViewer(0f, -100f)
                 S40Key.DPAD_LEFT -> {
-                    if (_mediaState.value.viewerZoom > 1.0f) panViewer(60f, 0f)
+                    if (isZoomed) panViewer(100f, 0f)
                     else activeScreenDirectionAction?.invoke(key)
                 }
                 S40Key.DPAD_RIGHT -> {
-                    if (_mediaState.value.viewerZoom > 1.0f) panViewer(-60f, 0f)
+                    if (isZoomed) panViewer(-100f, 0f)
                     else activeScreenDirectionAction?.invoke(key)
                 }
                 S40Key.SELECT -> cycleViewerZoom()
                 S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
                 S40Key.SOFT_RIGHT -> {
-                    if (_mediaState.value.viewerZoom > 1.0f) resetViewer()
+                    if (isZoomed) resetViewer()
                     else navigateBack()
                 }
                 else -> Unit
@@ -2563,10 +3038,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 S40Key.CALL -> navigateTo(S40Screen.CallLogList("ALL"))
                 S40Key.DPAD_UP -> {
-                    if (!isRepeat && !torchHoldLocked) {
+                    if (!torchHoldLocked) {
                         torchHoldLocked = true
                         lastTorchLongPressMs = System.currentTimeMillis()
-                        toggleFlashlight()
+                        if (!handleStandbyKeyInOsCore(S40Key.DPAD_UP, isLongPress = true)) {
+                            toggleFlashlight()
+                        }
                     }
                 }
                 else -> Unit
@@ -2890,7 +3367,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     )
                     return true
                 }
-                val op = sim.operatorLabel.ifBlank { st.operatorName.ifBlank { "Carrier" } }
+                val op = sim.operatorLabel.ifBlank { "No service" }
                 val body = when (cmd.code) {
                     "*121#", "*123#", "*198#" -> "$op USSD (${cmd.code})\nSIM: ${st.sim1Name} active\nAPN: ${st.configApn}\nData used: ${st.packetDataKb} KB"
                     else -> "$op response for ${cmd.code}:\nRequest completed."
@@ -3365,7 +3842,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     // SIM Toolkit (STK) Services App helpers
     fun currentStkMenu(): Pair<String, List<SimToolkitItem>> {
-        val root = SimToolkitEngine.buildStkRootMenu(settings.value, _simInfo.value)
+        val root = SimToolkitEngine.buildStkRootMenu(settings.value, _simInfo.value, _radioState.value)
         return SimToolkitEngine.resolveStkPath(root, _stkPath.value)
     }
 
@@ -3393,13 +3870,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             SimToolkitAction.OPEN_ACCESS_CODES -> {
                 navigateTo(S40Screen.AccessCodesSettings)
             }
+            SimToolkitAction.LAUNCH_REAL_STK -> {
+                val ok = com.example.engine.S40SystemActions.openRealSimToolkit(getApplication())
+                if (!ok) {
+                    showToast("System SIM Toolkit unavailable")
+                }
+            }
             SimToolkitAction.TOGGLE_CELL_INFO -> {
-                val st = settings.value
+                refreshSimState()
                 val sim = _simInfo.value
+                val radio = _radioState.value
                 showDialog(
                     S40Dialog(
                         title = "Cell info",
-                        message = "Operator: ${sim.operatorLabel.ifBlank { st.operatorName }}\nMode: ${st.dualSimMode}\nSignal: ${st.signalBars}/4 bars\nAPN: ${st.configApn}"
+                        message = "SIM: ${sim.status.name}\nOperator: ${sim.operatorLabel.ifBlank { "No service" }}\nNetwork: ${radio.networkLabel.ifBlank { "None" }}\nSignal: ${radio.signalBars}/4 bars\nBattery: ${if (radio.batteryPercent >= 0) "${radio.batteryPercent}%" else "Unknown"}"
                     )
                 )
             }
@@ -4306,17 +4790,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun showDeviceStorageInfo() {
+        val ctx = getApplication<Application>()
         val stats = com.example.engine.S40SystemActions.readDeviceStorageStats()
-        val appUsed = com.example.engine.FileStorageEngine.totalUsedBytes(getApplication())
+        val sdCard = com.example.engine.S40SystemActions.readRemovableSdCard(ctx)
+        val appUsed = com.example.engine.FileStorageEngine.totalUsedBytes(ctx)
         val appStr = com.example.engine.S40SystemActions.formatBytes(appUsed)
+        val sdLine = if (sdCard != null) {
+            "\n${sdCard.label}: ${com.example.engine.S40SystemActions.formatBytes(sdCard.freeBytes)} free / ${com.example.engine.S40SystemActions.formatBytes(sdCard.totalBytes)}"
+        } else {
+            "\nSD card: Not inserted"
+        }
         val body = if (stats.totalBytes > 0L) {
             val freeStr = com.example.engine.S40SystemActions.formatBytes(stats.freeBytes)
             val totalStr = com.example.engine.S40SystemActions.formatBytes(stats.totalBytes)
-            "Nokia data: $appStr\nDevice free: $freeStr\nTotal: $totalStr"
+            "Nokia data: $appStr\nPhone free: $freeStr\nPhone total: $totalStr$sdLine"
         } else {
-            "Nokia data: $appStr"
+            "Nokia data: $appStr$sdLine"
         }
-        showDialog(S40Dialog(title = "Memory status", message = body))
+        showDialog(S40Dialog(title = "Memory details", message = body))
     }
 
     fun cycleHotspotSecurity() {
@@ -4416,10 +4907,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         when (cmd.type) {
             BrowserCommandType.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
             BrowserCommandType.GO_BACK -> {
-                if (ptr.isVisible) {
-                    NokiaBrowserFacade.setPointerMode(false)
-                    showToast("Scroll mode", 800L)
-                } else if (NokiaBrowserFacade.pageInfo.value.isLoading) {
+                if (NokiaBrowserFacade.pageInfo.value.isLoading) {
                     triggerBrowserStop()
                     showToast("Stopped loading", 900L)
                 } else if (NokiaBrowserFacade.pageInfo.value.canGoBack) {
@@ -4449,7 +4937,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
             }
             BrowserCommandType.SCROLL_BY -> {
-                if ((key == S40Key.DPAD_UP || key == S40Key.NUM_2) &&
+                val inMailApp = (currentScreen.value as? S40Screen.WebBrowserView)?.isMailApp == true
+                if (!inMailApp &&
+                    (key == S40Key.DPAD_UP || key == S40Key.NUM_2) &&
                     !isLongPress &&
                     NokiaBrowserFacade.shouldFocusUrlBarOnUp(
                         scrollY = browserScrollY,
@@ -4465,7 +4955,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             BrowserCommandType.SCROLL_TOP -> triggerBrowserScrollEdge(false)
             BrowserCommandType.SCROLL_BOTTOM -> triggerBrowserScrollEdge(true)
-            BrowserCommandType.OPEN_URL_BAR -> openBrowserAddressBar(_browserUrl.value)
+            BrowserCommandType.OPEN_URL_BAR -> {
+                val inMailApp = (currentScreen.value as? S40Screen.WebBrowserView)?.isMailApp == true
+                if (!inMailApp) {
+                    openBrowserAddressBar(_browserUrl.value)
+                }
+            }
             BrowserCommandType.OPEN_HOME -> setBrowserUrl(settings.value.browserHome)
             BrowserCommandType.OPEN_BOOKMARKS -> navigateTo(S40Screen.BookmarksList("Bookmarks"))
             BrowserCommandType.ZOOM_IN -> adjustBrowserZoom(+15)
@@ -4560,19 +5055,51 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to text
     }
 
-    fun openBrowserEditableInputDialog(fieldLabel: String = "") {
+    fun openBrowserEditableInputDialog(fieldLabel: String = "", initialValue: String = "") {
+        if (_dialog.value?.isInput == true) return
+        val isPasswordField = fieldLabel.contains("password", ignoreCase = true) ||
+            fieldLabel.contains("passcode", ignoreCase = true) ||
+            fieldLabel.contains("pin", ignoreCase = true)
         showDialog(
             S40Dialog(
                 title = fieldLabel.ifBlank { "Enter text" },
                 message = "Type using Nokia keypad:",
                 isInput = true,
-                inputLabel = "Text",
-                inputInitial = "",
+                isPassword = isPasswordField,
+                inputLabel = if (isPasswordField) "Password" else "Text",
+                inputInitial = if (isPasswordField) "" else initialValue,
                 onConfirmText = { typed ->
                     injectBrowserText(typed)
                 }
             )
         )
+    }
+
+    fun openGmailInbox() {
+        navigateTo(S40Screen.WebBrowserView(NokiaNativeBridge.GMAIL_INBOX_URL, isMailApp = true))
+    }
+
+    fun openGmailCompose(to: String = "", subject: String = "", body: String = "") {
+        val url = NokiaNativeBridge.composeGmailUrl(to, subject, body)
+        navigateTo(S40Screen.WebBrowserView(url, isMailApp = true))
+    }
+
+    fun openGoogleAccount() {
+        navigateTo(S40Screen.WebBrowserView(NokiaNativeBridge.GOOGLE_ACCOUNT_URL, isMailApp = true))
+    }
+
+    fun hasGoogleLoginSession(): Boolean {
+        return runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            val cookies = buildString {
+                append(cm.getCookie("https://mail.google.com").orEmpty())
+                append(';')
+                append(cm.getCookie("https://accounts.google.com").orEmpty())
+                append(';')
+                append(cm.getCookie("https://www.google.com").orEmpty())
+            }
+            NokiaNativeBridge.hasGoogleSessionCookie(cookies)
+        }.getOrDefault(false)
     }
 
     fun clearBrowserAddressEditor() {
@@ -4668,7 +5195,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val resolvedMime = body.contentType()?.toString()?.substringBefore(';') ?: safeMime
                     val folder = FileStorageEngine.inferFolder(safeName, resolvedMime)
                     val dir = FileStorageEngine.folderDir(ctx, folder)
-                    val dest = java.io.File(dir, safeName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+                    val dest = FileStorageEngine.uniqueFile(dir, safeName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
                     val maxBytes = 25L * 1024L * 1024L
                     var written = 0L
                     body.byteStream().use { input ->
@@ -4707,17 +5234,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val (savedFile, folder, finalMime) = result
         val actualBytes = savedFile.length().coerceAtLeast(0L)
         val kb = ((actualBytes + 1023L) / 1024L).toInt().coerceAtLeast(1)
-        repository.addFile(
-            FileItemEntity(
-                name = savedFile.name,
-                folder = folder,
-                storage = "Phone",
-                mimeType = finalMime,
-                sizeKb = kb,
-                resourceKey = savedFile.absolutePath,
-                contentText = ""
-            )
+        val entity = FileItemEntity(
+            name = savedFile.name,
+            folder = folder,
+            storage = "Phone",
+            mimeType = finalMime,
+            sizeKb = kb,
+            resourceKey = savedFile.absolutePath,
+            contentText = ""
         )
+        repository.addFile(entity)
         repository.insertBrowserDownload(
             BrowserDownloadEntity(
                 fileName = savedFile.name,
@@ -4727,7 +5253,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 status = "Completed"
             )
         )
-        showToast("Downloaded ${savedFile.name}")
+        when {
+            savedFile.name.endsWith(".jar", ignoreCase = true) -> installJarFile(entity)
+            savedFile.name.endsWith(".jad", ignoreCase = true) -> installJadFile(entity)
+            else -> showToast("Downloaded ${savedFile.name}")
+        }
     }
 
     fun deleteBrowserDownload(item: BrowserDownloadEntity) = viewModelScope.launch {
@@ -4750,13 +5280,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun setManualClockTime(hhmm: String) {
-        val parts = hhmm.trim().split(':', '.')
-        val h = parts.getOrNull(0)?.toIntOrNull()
-        val m = parts.getOrNull(1)?.toIntOrNull()
-        if (h == null || m == null || h !in 0..23 || m !in 0..59) {
+        val normalized = normalizeTimeInputTo24h(hhmm, is24h = true, amPm = "AM")
+        if (normalized == null) {
             showToast("Use HH:mm format")
             return
         }
+        val parts = normalized.split(':')
+        val h = parts[0].toInt()
+        val m = parts[1].toInt()
         val tz = runCatching { java.util.TimeZone.getTimeZone(settings.value.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
         val cal = java.util.Calendar.getInstance(tz)
         val sysMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
@@ -4764,7 +5295,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val diff = (targetMin - sysMin).toLong()
         setSetting("auto_time_update", "false")
         setSetting("clock_offset_min", diff.toString())
-        showToast("Time updated to ${String.format(java.util.Locale.US, "%02d:%02d", h, m)}")
+        showToast("Time updated to ${formatTimeForDisplay(normalized, settings.value.time24h)}")
     }
 
     fun clearBrowserCache() {
@@ -4843,7 +5374,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             FileStorageEngine.importFromUri(ctx, uri, preferredFolder)
         }
         if (imported == null) {
-            showToast("Import failed")
+            showToast("Import failed or file too large")
             return@launch
         }
         val entity = FileItemEntity(
@@ -4862,100 +5393,487 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (autoInstallJar && isJar) {
             installJarFile(entity)
         } else if (autoInstallJar && isJad) {
-            val jadText = withContext(Dispatchers.IO) { runCatching { imported.file.readText() }.getOrDefault("") }
-            installCustomJad(imported.file.nameWithoutExtension, "Unknown", "1.0", jadText)
+            installJadFile(entity)
         } else if (onImported == null) {
             showToast("Imported ${imported.displayName}")
         }
     }
 
+    private fun storageMatches(itemStorage: String, targetStorage: String): Boolean {
+        val effTarget = targetStorage.ifBlank { "Phone" }
+        val effItem = itemStorage.ifBlank { "Phone" }
+        return effItem == effTarget
+    }
+
+    fun syncDirectoryFiles(relPath: String, storage: String = "Phone") = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val effStorage = if (storage == "MemoryCard" && FileStorageEngine.sdCardRootDir(ctx) != null) "MemoryCard" else "Phone"
+        val normDir = FileStorageEngine.sanitizeFolderPath(relPath)
+        val missing = withContext(Dispatchers.IO) {
+            FileStorageEngine.syncNativeStorageRoots(ctx)
+            FileStorageEngine.findUntrackedDiskFiles(ctx, normDir, effStorage, files.value)
+        }
+        if (missing.isNotEmpty()) {
+            missing.forEach { entity ->
+                val alreadyInDb = files.value.any {
+                    FileStorageEngine.isRealFilePath(it.resourceKey) &&
+                        runCatching { File(it.resourceKey.removePrefix("file://")).canonicalPath }.getOrNull() ==
+                        runCatching { File(entity.resourceKey.removePrefix("file://")).canonicalPath }.getOrNull()
+                }
+                if (!alreadyInDb) {
+                    repository.addFile(entity)
+                }
+            }
+            _storageRevision.value++
+        }
+    }
+
+    fun createFolder(name: String, storage: String = "Phone", parentRelPath: String = "") = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val clean = FileStorageEngine.sanitizeFolderName(name)
+        if (clean.isBlank()) {
+            showToast("Enter a folder name")
+            return@launch
+        }
+        val created = withContext(Dispatchers.IO) {
+            FileStorageEngine.createFolderOnDisk(ctx, clean, storage, parentRelPath)
+        }
+        if (created == null) {
+            showToast("Unable to create folder")
+            return@launch
+        }
+        _storageRevision.value++
+        showToast("Folder '${created.name}' created")
+    }
+
+    fun renameFolder(oldRelPath: String, newName: String, storage: String = "Phone", onRenamedRelPath: ((String) -> Unit)? = null) = viewModelScope.launch {
+        val normOld = FileStorageEngine.sanitizeFolderPath(oldRelPath)
+        if (normOld.isBlank() || FileStorageEngine.isBuiltInFolder(normOld)) {
+            showToast("System folder cannot be renamed")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        val oldRootDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, normOld, storage) }
+        val renamed = withContext(Dispatchers.IO) {
+            FileStorageEngine.renameFolderOnDisk(ctx, normOld, newName, storage)
+        }
+        if (renamed == null) {
+            showToast("Invalid or existing folder name")
+            return@launch
+        }
+        val parentRel = if (normOld.contains('/')) normOld.substringBeforeLast('/') else ""
+        val newRelPath = if (parentRel.isEmpty()) renamed.name else "$parentRel/${renamed.name}"
+        val oldPrefix = oldRootDir.absolutePath
+        val newPrefix = renamed.absolutePath
+
+        val affected = files.value.filter { f ->
+            val fFolder = FileStorageEngine.sanitizeFolderPath(f.folder)
+            storageMatches(f.storage, storage) &&
+                (fFolder == normOld || fFolder.startsWith("$normOld/"))
+        }
+        var currentWallpaper = settings.value.customWallpaperPath
+        affected.forEach { f ->
+            val fFolder = FileStorageEngine.sanitizeFolderPath(f.folder)
+            val updatedFolder = if (fFolder == normOld) newRelPath else newRelPath + fFolder.removePrefix(normOld)
+            val updatedPath = if (FileStorageEngine.isRealFilePath(f.resourceKey)) {
+                val raw = f.resourceKey.removePrefix("file://")
+                if (raw.startsWith(oldPrefix)) {
+                    newPrefix + raw.removePrefix(oldPrefix)
+                } else {
+                    File(renamed, File(raw).name).absolutePath
+                }
+            } else f.resourceKey
+            if (currentWallpaper.isNotBlank() && currentWallpaper == f.resourceKey) {
+                currentWallpaper = updatedPath
+                setSetting("custom_wallpaper_path", updatedPath)
+            }
+            repository.updateFile(f.copy(folder = updatedFolder, resourceKey = updatedPath))
+        }
+        val clip = _fileClipboard.value
+        if (clip.hasItem && clip.storage == storage && (clip.relPath == normOld || clip.relPath.startsWith("$normOld/"))) {
+            clearFileClipboard()
+        }
+        _storageRevision.value++
+        onRenamedRelPath?.invoke(newRelPath)
+        showToast("Renamed to '${renamed.name}'")
+    }
+
+    fun deleteFolder(folderRelPath: String, storage: String = "Phone") = viewModelScope.launch {
+        val norm = FileStorageEngine.sanitizeFolderPath(folderRelPath)
+        if (norm.isBlank() || FileStorageEngine.isBuiltInFolder(norm)) {
+            showToast("System folder cannot be deleted")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        val affected = files.value.filter { f ->
+            val fFolder = FileStorageEngine.sanitizeFolderPath(f.folder)
+            storageMatches(f.storage, storage) &&
+                (fFolder == norm || fFolder.startsWith("$norm/"))
+        }
+        affected.forEach { f ->
+            if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == f.resourceKey) {
+                setSetting("custom_wallpaper_path", "")
+            }
+            if (_mediaState.value.activeMusicFileId == f.id) {
+                stopMusic()
+            }
+            repository.deleteFile(f)
+        }
+        val ok = withContext(Dispatchers.IO) {
+            FileStorageEngine.deleteFolderOnDisk(ctx, norm, storage)
+        }
+        val clip = _fileClipboard.value
+        if (clip.hasItem && clip.storage == storage && (clip.relPath == norm || clip.relPath.startsWith("$norm/"))) {
+            clearFileClipboard()
+        }
+        _storageRevision.value++
+        showToast(if (ok) "Folder deleted" else "Could not delete folder")
+    }
+
     fun createGalleryFolderFile(name: String, folder: String, storage: String = "Phone", content: String = "") =
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val safeName = if (name.contains('.')) name else "$name.txt"
+            val safeBase = FileStorageEngine.sanitizeFileName(name)
+            val safeName = if (safeBase.contains('.')) safeBase else "$safeBase.txt"
+            val normFolder = FileStorageEngine.sanitizeFolderPath(folder)
             val diskFile = withContext(Dispatchers.IO) {
-                FileStorageEngine.writeTextFile(ctx, folder, safeName, content)
+                FileStorageEngine.writeTextFile(ctx, normFolder, safeName, content, storage)
             }
             val kb = ((diskFile.length() + 1023L) / 1024L).toInt().coerceAtLeast(1)
             repository.addFile(
                 FileItemEntity(
                     name = diskFile.name,
-                    folder = folder,
+                    folder = normFolder,
                     storage = storage,
-                    mimeType = "text/plain",
+                    mimeType = FileStorageEngine.guessMimeFromName(diskFile.name) ?: "text/plain",
                     sizeKb = kb,
                     resourceKey = diskFile.absolutePath,
                     contentText = content
                 )
             )
+            _storageRevision.value++
             showToast("Saved ${diskFile.name}")
         }
 
     fun renameFile(file: FileItemEntity, newName: String) = viewModelScope.launch {
-        val updatedPath = if (FileStorageEngine.isRealFilePath(file.resourceKey)) {
-            withContext(Dispatchers.IO) { FileStorageEngine.renameFileOnDisk(file.resourceKey, newName)?.absolutePath }
+        val cleanName = FileStorageEngine.sanitizeFileName(newName)
+        if (cleanName.isBlank()) {
+            showToast("Enter a valid name")
+            return@launch
+        }
+        val isDiskFile = FileStorageEngine.isRealFilePath(file.resourceKey)
+        val renamedFile = if (isDiskFile) {
+            withContext(Dispatchers.IO) { FileStorageEngine.renameFileOnDisk(file.resourceKey, cleanName) }
         } else null
-        repository.updateFile(
-            file.copy(
-                name = if (updatedPath != null) File(updatedPath).name else newName,
-                resourceKey = updatedPath ?: file.resourceKey
-            )
+        if (isDiskFile && renamedFile == null) {
+            showToast("Name already exists or invalid")
+            return@launch
+        }
+        val finalName = renamedFile?.name ?: cleanName
+        val finalPath = renamedFile?.absolutePath ?: file.resourceKey
+        val finalMime = FileStorageEngine.guessMimeFromName(finalName) ?: file.mimeType
+        if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == file.resourceKey) {
+            setSetting("custom_wallpaper_path", finalPath)
+        }
+        val updated = file.copy(
+            name = finalName,
+            mimeType = finalMime,
+            resourceKey = finalPath
         )
-        showToast("Renamed")
+        if (file.id > 0L) {
+            repository.updateFile(updated)
+        } else {
+            repository.addFile(updated.copy(id = 0L))
+        }
+        _storageRevision.value++
+        showToast("Renamed to $finalName")
     }
 
-    fun moveFileToFolder(file: FileItemEntity, targetFolder: String) = viewModelScope.launch {
-        if (targetFolder !in FileStorageEngine.FOLDERS) return@launch
-        if (file.folder == targetFolder) {
-            showToast("Already in ${FileStorageEngine.folderDisplayName(targetFolder)}")
+    fun moveFileToFolder(
+        file: FileItemEntity,
+        targetFolder: String,
+        targetStorage: String = file.storage.ifBlank { "Phone" }
+    ) = viewModelScope.launch {
+        val normFolder = FileStorageEngine.sanitizeFolderPath(targetFolder)
+        val srcStorage = file.storage.ifBlank { "Phone" }
+        val dstStorage = if (targetStorage == "MemoryCard") "MemoryCard" else "Phone"
+        val curFolder = FileStorageEngine.sanitizeFolderPath(file.folder)
+        if (curFolder == normFolder && srcStorage == dstStorage) {
+            showToast("Already in ${if (normFolder.isEmpty()) "root" else FileStorageEngine.folderDisplayName(normFolder)}")
             return@launch
         }
         val ctx = getApplication<Application>()
-        val movedPath = if (FileStorageEngine.isRealFilePath(file.resourceKey)) {
+        val isDisk = FileStorageEngine.isRealFilePath(file.resourceKey)
+        val movedFile = if (isDisk) {
             withContext(Dispatchers.IO) {
-                FileStorageEngine.moveFileOnDisk(ctx, file.resourceKey, targetFolder, file.name)?.absolutePath
+                FileStorageEngine.moveFileOnDisk(ctx, file.resourceKey, normFolder, file.name, dstStorage)
             }
         } else null
-        repository.updateFile(
-            file.copy(
-                folder = targetFolder,
-                name = if (movedPath != null) File(movedPath).name else file.name,
-                resourceKey = movedPath ?: file.resourceKey
-            )
+        if (isDisk && movedFile == null) {
+            showToast("Could not move file")
+            return@launch
+        }
+        val finalPath = movedFile?.absolutePath ?: file.resourceKey
+        if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == file.resourceKey) {
+            setSetting("custom_wallpaper_path", finalPath)
+        }
+        val updated = file.copy(
+            folder = normFolder,
+            storage = dstStorage,
+            name = movedFile?.name ?: file.name,
+            resourceKey = finalPath
         )
-        showToast("Moved to ${FileStorageEngine.folderDisplayName(targetFolder)}")
+        if (file.id > 0L) {
+            repository.updateFile(updated)
+        } else {
+            repository.addFile(updated.copy(id = 0L))
+        }
+        _storageRevision.value++
+        val destLabel = if (normFolder.isEmpty()) (if (dstStorage == "MemoryCard") "SD card" else "Phone memory") else FileStorageEngine.folderDisplayName(normFolder)
+        showToast("Moved to $destLabel")
     }
 
     fun shareFile(file: FileItemEntity) {
-        if (!FileStorageEngine.isRealFilePath(file.resourceKey)) {
-            val res = NokiaShare.shareText(
-                file.contentText.ifBlank { file.name },
-                title = file.name
-            )
-            if (!res.isSuccess) showToast(res.message)
-            return
+        val diskPath = if (FileStorageEngine.isRealFilePath(file.resourceKey)) {
+            file.resourceKey.removePrefix("file://")
+        } else {
+            ""
         }
-        val diskFile = File(file.resourceKey.removePrefix("file://"))
-        val ok = com.example.engine.S40SystemActions.shareLocalFile(getApplication(), diskFile, file.mimeType)
-        if (!ok) showToast("Unable to share file")
+        val res = NokiaShare.shareFile(
+            filePath = diskPath,
+            fileName = file.name,
+            mimeType = file.mimeType,
+            fileSizeKb = file.sizeKb,
+            title = file.name,
+            fallbackText = file.contentText.ifBlank { file.name }
+        )
+        if (!res.isSuccess) showToast(res.message)
     }
 
-    fun copyFile(file: FileItemEntity) = viewModelScope.launch {
+    fun copyFile(
+        file: FileItemEntity,
+        targetFolder: String? = null,
+        targetStorage: String? = null
+    ) = viewModelScope.launch {
         val ctx = getApplication<Application>()
-        val copied = if (FileStorageEngine.isRealFilePath(file.resourceKey)) {
+        val srcStorage = file.storage.ifBlank { "Phone" }
+        val dstStorage = (targetStorage ?: srcStorage).ifBlank { "Phone" }
+        val dstFolder = FileStorageEngine.sanitizeFolderPath(targetFolder ?: file.folder)
+        val samePlace = targetFolder == null && targetStorage == null
+        val requestedName = if (samePlace) "Copy_${file.name}" else file.name
+        val isDisk = FileStorageEngine.isRealFilePath(file.resourceKey)
+        val copied = if (isDisk) {
             withContext(Dispatchers.IO) {
-                FileStorageEngine.copyFileOnDisk(ctx, file.resourceKey, file.folder, "Copy_${file.name}")
+                FileStorageEngine.copyFileOnDisk(ctx, file.resourceKey, dstFolder, requestedName, dstStorage)
             }
         } else null
+        if (isDisk && copied == null) {
+            showToast("Copy failed")
+            return@launch
+        }
         repository.addFile(
             file.copy(
                 id = 0,
-                name = copied?.name ?: "Copy_${file.name}",
+                name = copied?.name ?: requestedName,
+                folder = dstFolder,
+                storage = dstStorage,
                 resourceKey = copied?.absolutePath ?: file.resourceKey,
                 createdAt = System.currentTimeMillis()
             )
         )
-        showToast("Copied")
+        _storageRevision.value++
+        val destLabel = if (dstFolder.isEmpty()) (if (dstStorage == "MemoryCard") "SD card" else "Phone memory") else FileStorageEngine.folderDisplayName(dstFolder)
+        showToast(if (samePlace) "Copied" else "Copied to $destLabel")
+    }
+
+    fun copyFolderTo(
+        srcRelPath: String,
+        srcStorage: String,
+        dstParentRelPath: String,
+        dstStorage: String
+    ) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val newRel = withContext(Dispatchers.IO) {
+            FileStorageEngine.syncNativeStorageRoots(ctx)
+            NokiaNativeBridge.fsCopyEntry(srcStorage, srcRelPath, dstStorage, dstParentRelPath, "")
+        }
+        if (newRel == null) {
+            showToast("Cannot copy folder here")
+            return@launch
+        }
+        syncDirectoryFiles(newRel, dstStorage)
+        _storageRevision.value++
+        showToast("Copied folder to ${newRel.substringAfterLast('/')}")
+    }
+
+    fun moveFolderTo(
+        srcRelPath: String,
+        srcStorage: String,
+        dstParentRelPath: String,
+        dstStorage: String
+    ) = viewModelScope.launch {
+        val normSrc = FileStorageEngine.sanitizeFolderPath(srcRelPath)
+        if (normSrc.isBlank() || FileStorageEngine.isBuiltInFolder(normSrc)) {
+            showToast("System folder cannot be moved")
+            return@launch
+        }
+        val ctx = getApplication<Application>()
+        val oldDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, normSrc, srcStorage) }
+        val newRel = withContext(Dispatchers.IO) {
+            FileStorageEngine.syncNativeStorageRoots(ctx)
+            NokiaNativeBridge.fsMoveEntry(srcStorage, normSrc, dstStorage, dstParentRelPath)
+        }
+        if (newRel == null) {
+            showToast("Cannot move folder here")
+            return@launch
+        }
+        val newDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, newRel, dstStorage) }
+        val oldPrefix = oldDir.absolutePath
+        val newPrefix = newDir.absolutePath
+        val affected = files.value.filter { f ->
+            val fFolder = FileStorageEngine.sanitizeFolderPath(f.folder)
+            storageMatches(f.storage, srcStorage) &&
+                (fFolder == normSrc || fFolder.startsWith("$normSrc/"))
+        }
+        affected.forEach { f ->
+            val fFolder = FileStorageEngine.sanitizeFolderPath(f.folder)
+            val updatedFolder = if (fFolder == normSrc) newRel else newRel + fFolder.removePrefix(normSrc)
+            val updatedPath = if (FileStorageEngine.isRealFilePath(f.resourceKey)) {
+                val raw = f.resourceKey.removePrefix("file://")
+                if (raw.startsWith(oldPrefix)) newPrefix + raw.removePrefix(oldPrefix)
+                else File(newDir, File(raw).name).absolutePath
+            } else f.resourceKey
+            if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == f.resourceKey) {
+                setSetting("custom_wallpaper_path", updatedPath)
+            }
+            repository.updateFile(f.copy(folder = updatedFolder, storage = dstStorage, resourceKey = updatedPath))
+        }
+        _storageRevision.value++
+        showToast("Moved folder to ${if (newRel.contains('/')) newRel.substringBeforeLast('/') else (if (dstStorage == "MemoryCard") "SD card" else "Phone")}")
+    }
+
+    fun setFileClipboardForFile(file: FileItemEntity, isCut: Boolean) {
+        val ctx = getApplication<Application>()
+        val effStorage = file.storage.ifBlank {
+            FileStorageEngine.detectStorageForPath(ctx, file.resourceKey, "Phone")
+        }
+        val normFolder = FileStorageEngine.sanitizeFolderPath(file.folder)
+        val diskRel = FileStorageEngine.relPathForDiskFile(ctx, file.resourceKey, effStorage)
+        val relPath = diskRel ?: if (normFolder.isEmpty()) file.name else "$normFolder/${file.name}"
+        FileStorageEngine.syncNativeStorageRoots(ctx)
+        val op = if (isCut) NokiaNativeBridge.FileClipboardOp.MOVE else NokiaNativeBridge.FileClipboardOp.COPY
+        virtualClipboardEntity = file
+        NokiaNativeBridge.fsSetClipboard(op, effStorage, relPath, file.name, false)
+        _fileClipboard.value = NokiaNativeBridge.fsClipboard()
+        showToast(if (isCut) "Cut: ${file.name} (navigate & Paste)" else "Copied: ${file.name} (navigate & Paste)")
+    }
+
+    fun setFileClipboardForFolder(relPath: String, storage: String, isCut: Boolean) {
+        val norm = FileStorageEngine.sanitizeFolderPath(relPath)
+        if (norm.isBlank()) return
+        if (isCut && FileStorageEngine.isBuiltInFolder(norm)) {
+            showToast("System folder cannot be moved")
+            return
+        }
+        val ctx = getApplication<Application>()
+        FileStorageEngine.syncNativeStorageRoots(ctx)
+        val effStorage = if (storage == "MemoryCard") "MemoryCard" else "Phone"
+        val op = if (isCut) NokiaNativeBridge.FileClipboardOp.MOVE else NokiaNativeBridge.FileClipboardOp.COPY
+        virtualClipboardEntity = null
+        NokiaNativeBridge.fsSetClipboard(op, effStorage, norm, norm.substringAfterLast('/'), true)
+        _fileClipboard.value = NokiaNativeBridge.fsClipboard()
+        showToast(if (isCut) "Cut folder: ${norm.substringAfterLast('/')}" else "Copied folder: ${norm.substringAfterLast('/')}")
+    }
+
+    fun clearFileClipboard() {
+        virtualClipboardEntity = null
+        NokiaNativeBridge.fsClearClipboard()
+        _fileClipboard.value = NokiaNativeBridge.FileClipboardState()
+    }
+
+    fun pasteClipboard(dstStorage: String, dstParentRelPath: String) = viewModelScope.launch {
+        val clip = _fileClipboard.value
+        if (!clip.hasItem) return@launch
+        val normDst = FileStorageEngine.sanitizeFolderPath(dstParentRelPath)
+        val effDstStorage = if (dstStorage == "MemoryCard") "MemoryCard" else "Phone"
+
+        val vFile = virtualClipboardEntity
+        if (vFile != null && !FileStorageEngine.isRealFilePath(vFile.resourceKey) && !clip.isDirectory) {
+            if (clip.op == NokiaNativeBridge.FileClipboardOp.MOVE) {
+                moveFileToFolder(vFile, normDst, effDstStorage)
+                clearFileClipboard()
+            } else {
+                copyFile(vFile, normDst, effDstStorage)
+            }
+            return@launch
+        }
+
+        if (clip.isDirectory) {
+            if (clip.op == NokiaNativeBridge.FileClipboardOp.MOVE) {
+                moveFolderTo(clip.relPath, clip.storage, normDst, effDstStorage)
+                clearFileClipboard()
+            } else {
+                copyFolderTo(clip.relPath, clip.storage, normDst, effDstStorage)
+            }
+            return@launch
+        }
+
+        val ctx = getApplication<Application>()
+        val resultRel = withContext(Dispatchers.IO) {
+            FileStorageEngine.syncNativeStorageRoots(ctx)
+            NokiaNativeBridge.fsPasteClipboard(effDstStorage, normDst)
+        }
+        if (resultRel == null) {
+            showToast("Cannot paste here")
+            return@launch
+        }
+        val dstFile = withContext(Dispatchers.IO) {
+            File(FileStorageEngine.rootDirForStorage(ctx, effDstStorage), resultRel)
+        }
+        val srcFile = files.value.find { f ->
+            val fStorage = f.storage.ifBlank { "Phone" }
+            val fNorm = FileStorageEngine.sanitizeFolderPath(f.folder)
+            val fRel = FileStorageEngine.relPathForDiskFile(ctx, f.resourceKey, fStorage)
+                ?: if (fNorm.isEmpty()) f.name else "$fNorm/${f.name}"
+            fStorage == clip.storage && fRel == clip.relPath
+        }
+        if (clip.op == NokiaNativeBridge.FileClipboardOp.MOVE) {
+            if (srcFile != null) {
+                if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == srcFile.resourceKey) {
+                    setSetting("custom_wallpaper_path", dstFile.absolutePath)
+                }
+                repository.updateFile(
+                    srcFile.copy(
+                        name = dstFile.name,
+                        folder = normDst,
+                        storage = effDstStorage,
+                        resourceKey = dstFile.absolutePath
+                    )
+                )
+            } else {
+                syncDirectoryFiles(normDst, effDstStorage)
+            }
+            virtualClipboardEntity = null
+            _fileClipboard.value = NokiaNativeBridge.fsClipboard()
+        } else {
+            val kb = ((dstFile.length() + 1023L) / 1024L).coerceAtLeast(1L).toInt()
+            val mime = srcFile?.mimeType ?: FileStorageEngine.guessMimeFromName(dstFile.name) ?: "application/octet-stream"
+            repository.addFile(
+                FileItemEntity(
+                    name = dstFile.name,
+                    folder = normDst,
+                    storage = effDstStorage,
+                    mimeType = mime,
+                    sizeKb = kb,
+                    resourceKey = dstFile.absolutePath,
+                    contentText = srcFile?.contentText.orEmpty(),
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+        }
+        _storageRevision.value++
+        val destLabel = if (normDst.isEmpty()) (if (effDstStorage == "MemoryCard") "SD card" else "Phone") else FileStorageEngine.folderDisplayName(normDst)
+        showToast("Pasted to $destLabel")
     }
 
     fun applyPresetWallpaper(wallpaper: S40Wallpaper) {
@@ -4978,34 +5896,256 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == file.resourceKey) {
             setSetting("custom_wallpaper_path", "")
         }
+        if (_mediaState.value.activeMusicFileId == file.id) {
+            stopMusic()
+        }
         withContext(Dispatchers.IO) {
             FileStorageEngine.deleteFileOnDisk(file.resourceKey)
         }
-        repository.deleteFile(file)
+        if (file.id > 0L) {
+            repository.deleteFile(file)
+        }
+        _storageRevision.value++
         showToast("Deleted")
     }
 
-    // Media
-    fun toggleMusicPlay() {
-        val m = _mediaState.value
-        val musicFiles = files.value.filter { it.folder == "Music" }
-        if (m.isPlaying) {
-            soundEngine.stopMelody()
-            _mediaState.value = m.copy(isPlaying = false)
-        } else {
-            val key = musicFiles.getOrNull(m.trackIdx)?.resourceKey ?: "synth_beat"
-            soundEngine.playMusicPreview(key)
-            _mediaState.value = m.copy(isPlaying = true, fmPlaying = false)
+    // Media helpers
+    fun audioLibraryFiles(): List<FileItemEntity> =
+        files.value.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
+
+    fun videoLibraryFiles(): List<FileItemEntity> =
+        files.value.filter { FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) }
+
+    fun openMediaFile(file: FileItemEntity) {
+        if (file.id <= 0L) {
+            viewModelScope.launch {
+                val insertedId = repository.addFile(file.copy(id = 0L))
+                openMediaFile(file.copy(id = insertedId))
+            }
+            return
+        }
+        when {
+            file.name.endsWith(".jar", true) -> installJarFile(file)
+            file.name.endsWith(".jad", true) -> installJadFile(file)
+            FileStorageEngine.isVideoFile(file.name, file.mimeType, file.folder) -> {
+                if (_mediaState.value.isPlaying || _mediaState.value.fmPlaying) {
+                    stopMusic()
+                }
+                _mediaState.value = _mediaState.value.copy(
+                    videoPlaying = true,
+                    videoPositionMs = 0,
+                    videoDurationMs = 0
+                )
+                navigateTo(S40Screen.VideoPlayer(file.id))
+            }
+            FileStorageEngine.isAudioFile(file.name, file.mimeType, file.folder) -> {
+                playSpecificAudioFile(file)
+                navigateTo(S40Screen.MusicPlayer)
+            }
+            else -> navigateTo(S40Screen.FileDetail(file.id))
         }
     }
-    fun nextMusicTrack(delta: Int = 1) {
-        val musicFiles = files.value.filter { it.folder == "Music" }
-        if (musicFiles.isEmpty()) return
+
+    private fun startAudioEntity(file: FileItemEntity, indexInList: Int) {
+        if (!FileStorageEngine.isRealFilePath(file.resourceKey)) {
+            soundEngine.stopMelody()
+            _mediaState.value = _mediaState.value.copy(
+                isPlaying = false,
+                musicPaused = false,
+                activeMusicFileId = file.id,
+                currentTrackName = file.name,
+                trackIdx = indexInList.coerceAtLeast(0),
+                musicPositionMs = 0,
+                musicDurationMs = 0,
+                musicError = "File has no local audio data"
+            )
+            return
+        }
         val m = _mediaState.value
-        val next = (m.trackIdx + delta + musicFiles.size) % musicFiles.size
-        _mediaState.value = m.copy(trackIdx = next)
-        if (m.isPlaying) soundEngine.playMusicPreview(musicFiles[next].resourceKey)
+        _mediaState.value = m.copy(
+            isPlaying = false,
+            musicPaused = false,
+            fmPlaying = false,
+            activeMusicFileId = file.id,
+            currentTrackName = file.name,
+            trackIdx = indexInList.coerceAtLeast(0),
+            musicPositionMs = 0,
+            musicDurationMs = 0,
+            musicError = null
+        )
+        soundEngine.playMusicFile(
+            path = file.resourceKey,
+            volumePercent = m.musicVolumePercent,
+            silent = settings.value.isSilent,
+            onPrepared = { dur ->
+                _mediaState.value = _mediaState.value.copy(
+                    isPlaying = true,
+                    musicPaused = false,
+                    musicDurationMs = dur,
+                    musicPositionMs = 0,
+                    musicError = null
+                )
+            },
+            onProgress = { pos, dur ->
+                _mediaState.value = _mediaState.value.copy(
+                    musicPositionMs = pos,
+                    musicDurationMs = if (dur > 0) dur else _mediaState.value.musicDurationMs
+                )
+            },
+            onCompleted = {
+                handleMusicTrackCompleted()
+            },
+            onError = { err ->
+                _mediaState.value = _mediaState.value.copy(
+                    isPlaying = false,
+                    musicPaused = false,
+                    musicPositionMs = 0,
+                    musicError = err
+                )
+                showToast(err, 1800L)
+            }
+        )
     }
+
+    private fun handleMusicTrackCompleted() {
+        val list = audioLibraryFiles()
+        val m = _mediaState.value
+        if (list.isEmpty()) {
+            _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
+            return
+        }
+        val curIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
+            ?: m.trackIdx.coerceIn(0, list.lastIndex)
+        when {
+            m.shuffleOn && list.size > 1 -> {
+                val candidates = list.indices.filter { it != curIdx }
+                val nextIdx = candidates.random()
+                startAudioEntity(list[nextIdx], nextIdx)
+            }
+            curIdx < list.lastIndex -> {
+                val nextIdx = curIdx + 1
+                startAudioEntity(list[nextIdx], nextIdx)
+            }
+            m.repeatOn -> {
+                startAudioEntity(list[0], 0)
+            }
+            else -> {
+                _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
+            }
+        }
+    }
+
+    fun playSpecificAudioFile(file: FileItemEntity) {
+        val list = audioLibraryFiles()
+        val idx = list.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
+        startAudioEntity(file, idx)
+    }
+
+    fun toggleMusicPlay() {
+        val m = _mediaState.value
+        val list = audioLibraryFiles()
+        if (m.isPlaying) {
+            val pausedPos = soundEngine.pauseMusic() ?: m.musicPositionMs
+            _mediaState.value = m.copy(isPlaying = false, musicPaused = true, musicPositionMs = pausedPos)
+            return
+        }
+        if (m.musicPaused && soundEngine.isMusicSessionActive()) {
+            val resumed = soundEngine.resumeMusic { pos, dur ->
+                _mediaState.value = _mediaState.value.copy(
+                    musicPositionMs = pos,
+                    musicDurationMs = if (dur > 0) dur else _mediaState.value.musicDurationMs
+                )
+            }
+            if (resumed) {
+                _mediaState.value = m.copy(isPlaying = true, musicPaused = false, fmPlaying = false, musicError = null)
+                return
+            }
+        }
+        if (list.isEmpty()) {
+            _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicError = null)
+            showToast("No audio files. Options → Import audio", 1800L)
+            return
+        }
+        val targetIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
+            ?: m.trackIdx.coerceIn(0, list.lastIndex)
+        startAudioEntity(list[targetIdx], targetIdx)
+    }
+
+    fun stopMusic() {
+        soundEngine.stopMelody()
+        _mediaState.value = _mediaState.value.copy(
+            isPlaying = false,
+            musicPaused = false,
+            fmPlaying = false,
+            musicPositionMs = 0,
+            musicError = null
+        )
+    }
+
+    fun nextMusicTrack(delta: Int = 1) {
+        val list = audioLibraryFiles()
+        if (list.isEmpty()) {
+            showToast("No audio files", 1000L)
+            return
+        }
+        val m = _mediaState.value
+        val curIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
+            ?: m.trackIdx.coerceIn(0, list.lastIndex)
+        val next = (curIdx + delta + list.size) % list.size
+        if (m.isPlaying || m.musicPaused) {
+            startAudioEntity(list[next], next)
+        } else {
+            _mediaState.value = m.copy(
+                trackIdx = next,
+                activeMusicFileId = list[next].id,
+                currentTrackName = list[next].name,
+                musicPositionMs = 0,
+                musicDurationMs = 0,
+                musicError = null
+            )
+        }
+    }
+
+    fun seekMusicBy(deltaMs: Int) {
+        val res = soundEngine.seekMusicBy(deltaMs) ?: return
+        _mediaState.value = _mediaState.value.copy(
+            musicPositionMs = res.first,
+            musicDurationMs = res.second
+        )
+    }
+
+    fun adjustMusicVolume(deltaPercent: Int) {
+        val next = (_mediaState.value.musicVolumePercent + deltaPercent).coerceIn(0, 100)
+        _mediaState.value = _mediaState.value.copy(musicVolumePercent = next)
+        soundEngine.setMusicVolume(next, silent = settings.value.isSilent)
+        showToast("Volume $next%", 600L)
+    }
+
+    fun adjustVideoVolume(deltaPercent: Int) {
+        val next = (_mediaState.value.videoVolumePercent + deltaPercent).coerceIn(0, 100)
+        _mediaState.value = _mediaState.value.copy(
+            videoVolumePercent = next,
+            videoMuted = if (next > 0) false else _mediaState.value.videoMuted
+        )
+        showToast("Volume $next%", 600L)
+    }
+
+    fun toggleVideoMute() {
+        val next = !_mediaState.value.videoMuted
+        _mediaState.value = _mediaState.value.copy(videoMuted = next)
+        showToast(if (next) "Muted" else "Unmuted", 700L)
+    }
+
+    fun updateVideoPlaybackState(playing: Boolean, positionMs: Int, durationMs: Int) {
+        val cur = _mediaState.value
+        if (cur.videoPlaying == playing && cur.videoPositionMs == positionMs && cur.videoDurationMs == durationMs) return
+        _mediaState.value = cur.copy(
+            videoPlaying = playing,
+            videoPositionMs = positionMs,
+            videoDurationMs = durationMs
+        )
+    }
+
     fun toggleRepeat() { _mediaState.value = _mediaState.value.copy(repeatOn = !_mediaState.value.repeatOn) }
     fun toggleShuffle() { _mediaState.value = _mediaState.value.copy(shuffleOn = !_mediaState.value.shuffleOn) }
     fun setEqualizer(preset: String) {
@@ -5024,7 +6164,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _mediaState.value = m.copy(fmPlaying = false)
         } else {
             soundEngine.playMusicPreview("synth_nordic")
-            _mediaState.value = m.copy(fmPlaying = true, isPlaying = false)
+            _mediaState.value = m.copy(fmPlaying = true, isPlaying = false, musicPaused = false, musicPositionMs = 0)
         }
     }
     fun tuneFm(delta: Float) {
@@ -5052,10 +6192,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast(if (next) "Loudspeaker on" else "Headset audio")
     }
     fun toggleFlashlight() {
-        setFlashlight(enabled = !_torchEnabled.value, silent = false)
+        val enabled = NokiaNativeBridge.toggleTorch()
+        applyTorchHardware(enabled, silent = false)
+    }
+    fun handleStandbyKeyInOsCore(key: S40Key, isLongPress: Boolean): Boolean {
+        val handled = NokiaNativeBridge.handleStandbyKey(key, isLongPress)
+        if (handled) {
+            val enabled = NokiaNativeBridge.isTorchOn()
+            applyTorchHardware(enabled, silent = false)
+        }
+        return handled
     }
     fun setFlashlight(enabled: Boolean, silent: Boolean = false) {
         NokiaNativeBridge.setTorch(enabled)
+        applyTorchHardware(enabled, silent)
+    }
+    private fun applyTorchHardware(enabled: Boolean, silent: Boolean) {
         _torchEnabled.value = enabled
         val ctx = getApplication<Application>()
         runCatching {
@@ -5077,53 +6229,169 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast(if (enabled) "Flashlight ON" else "Flashlight OFF", 1100L)
         }
     }
+    private fun syncCameraFromNativeOs(): NokiaNativeBridge.NokiaCameraOsState {
+        val os = NokiaNativeBridge.cameraState()
+        _mediaState.value = _mediaState.value.copy(
+            cameraFrontLens = os.frontLens,
+            cameraZoom = os.zoomRatio,
+            cameraFilter = os.filterName,
+            cameraQuality = os.qualityName,
+            cameraSize = os.sizeName,
+            cameraWhiteBalance = os.whiteBalanceName,
+            cameraTimerSec = os.timerSec,
+            cameraNightMode = os.nightMode,
+            cameraSounds = os.soundsEnabled,
+            cameraFlash = os.flashEnabled,
+            videoRecording = os.recording
+        )
+        return os
+    }
+
+    fun openCameraSession(isVideo: Boolean, frontLens: Boolean = _mediaState.value.cameraFrontLens) {
+        NokiaNativeBridge.cameraSetGrid(settings.value.cameraGridEnabled)
+        NokiaNativeBridge.cameraSetFlash(_torchEnabled.value)
+        NokiaNativeBridge.cameraOpen(frontLens = frontLens, isVideo = isVideo)
+        syncCameraFromNativeOs()
+    }
+
+    fun closeCameraSession() {
+        cameraTimerJob?.cancel()
+        NokiaNativeBridge.cameraClose()
+        _mediaState.value = _mediaState.value.copy(
+            cameraCountdown = 0,
+            videoRecording = false
+        )
+    }
+
+    fun toggleCameraLens() {
+        val next = !_mediaState.value.cameraFrontLens
+        if (NokiaNativeBridge.cameraSwitchLens(next)) {
+            syncCameraFromNativeOs()
+            showToast(if (next) "Camera: Front" else "Camera: Back", 900L)
+        }
+    }
+
+    fun handleCameraKey(key: S40Key) {
+        when (NokiaNativeBridge.cameraHandleKey(key)) {
+            NokiaNativeBridge.CameraKeyAction.ZOOM_CHANGED -> {
+                syncCameraFromNativeOs()
+            }
+            NokiaNativeBridge.CameraKeyAction.LENS_SWITCHED -> {
+                val st = syncCameraFromNativeOs()
+                showToast(if (st.frontLens) "Camera: Front" else "Camera: Back", 900L)
+            }
+            NokiaNativeBridge.CameraKeyAction.NIGHT_MODE_TOGGLED -> {
+                val st = syncCameraFromNativeOs()
+                showToast(if (st.nightMode) "Night mode: On" else "Night mode: Off", 900L)
+            }
+            NokiaNativeBridge.CameraKeyAction.FILTER_CHANGED -> {
+                val st = syncCameraFromNativeOs()
+                showToast("Effect: ${st.filterName}", 900L)
+            }
+            NokiaNativeBridge.CameraKeyAction.GRID_TOGGLED -> {
+                val st = syncCameraFromNativeOs()
+                setSetting("camera_grid_enabled", st.gridEnabled.toString())
+                showToast(if (st.gridEnabled) "Camera grid: On" else "Camera grid: Off", 900L)
+            }
+            NokiaNativeBridge.CameraKeyAction.TRIGGER_SHUTTER,
+            NokiaNativeBridge.CameraKeyAction.TRIGGER_VIDEO_TOGGLE -> {
+                activeScreenPrimaryAction?.invoke(false)
+            }
+            NokiaNativeBridge.CameraKeyAction.NONE -> Unit
+        }
+    }
+
     fun adjustCameraZoom(delta: Float) {
-        val next = (_mediaState.value.cameraZoom + delta).coerceIn(1.0f, 4.0f)
-        _mediaState.value = _mediaState.value.copy(cameraZoom = next)
+        NokiaNativeBridge.cameraAdjustZoom(delta)
+        syncCameraFromNativeOs()
     }
 
     fun cycleCameraQuality() {
-        val opts = listOf("High", "Normal", "Basic")
-        val cur = _mediaState.value.cameraQuality
-        _mediaState.value = _mediaState.value.copy(cameraQuality = opts[(opts.indexOf(cur) + 1) % opts.size])
+        NokiaNativeBridge.cameraCycleQuality()
+        syncCameraFromNativeOs()
     }
 
     fun cycleCameraSize() {
-        val opts = listOf("VGA 640×480", "QVGA 320×240", "QQVGA 160×120")
-        val cur = _mediaState.value.cameraSize
-        _mediaState.value = _mediaState.value.copy(cameraSize = opts[(opts.indexOf(cur) + 1) % opts.size])
+        NokiaNativeBridge.cameraCycleSize()
+        syncCameraFromNativeOs()
     }
 
     fun cycleCameraFilter() {
-        val opts = listOf("Normal", "Greyscale", "Sepia", "Negative")
-        val cur = _mediaState.value.cameraFilter
-        _mediaState.value = _mediaState.value.copy(cameraFilter = opts[(opts.indexOf(cur) + 1) % opts.size])
+        NokiaNativeBridge.cameraCycleFilter()
+        syncCameraFromNativeOs()
     }
 
     fun cycleCameraTimer() {
-        val opts = listOf(0, 3, 5, 10)
-        val cur = _mediaState.value.cameraTimerSec
-        _mediaState.value = _mediaState.value.copy(cameraTimerSec = opts[(opts.indexOf(cur) + 1) % opts.size])
+        NokiaNativeBridge.cameraCycleTimer()
+        syncCameraFromNativeOs()
     }
 
     fun cycleCameraWhiteBalance() {
-        val opts = listOf("Auto", "Daylight", "Tungsten", "Fluorescent")
-        val cur = _mediaState.value.cameraWhiteBalance
-        _mediaState.value = _mediaState.value.copy(cameraWhiteBalance = opts[(opts.indexOf(cur) + 1) % opts.size])
+        NokiaNativeBridge.cameraCycleWhiteBalance()
+        syncCameraFromNativeOs()
     }
 
     fun toggleCameraNightMode() {
-        _mediaState.value = _mediaState.value.copy(cameraNightMode = !_mediaState.value.cameraNightMode)
+        NokiaNativeBridge.cameraToggleNightMode()
+        syncCameraFromNativeOs()
     }
 
     fun toggleCameraSounds() {
-        _mediaState.value = _mediaState.value.copy(cameraSounds = !_mediaState.value.cameraSounds)
+        NokiaNativeBridge.cameraToggleSounds()
+        syncCameraFromNativeOs()
     }
 
     fun toggleCameraGrid() {
         val next = !settings.value.cameraGridEnabled
+        NokiaNativeBridge.cameraSetGrid(next)
         setSetting("camera_grid_enabled", next.toString())
         showToast(if (next) "Camera grid: On" else "Camera grid: Off")
+    }
+
+    fun triggerCameraShutterWithOptionalTimer(onShoot: () -> Unit) {
+        val sec = _mediaState.value.cameraTimerSec
+        if (sec <= 0) {
+            notifyCameraShutterFeedback()
+            onShoot()
+            return
+        }
+        if (_mediaState.value.cameraCountdown > 0) return
+        cameraTimerJob?.cancel()
+        cameraTimerJob = viewModelScope.launch {
+            for (i in sec downTo 1) {
+                _mediaState.value = _mediaState.value.copy(cameraCountdown = i)
+                if (_mediaState.value.cameraSounds) {
+                    soundEngine.playGameBeep(880.0, 55, settings.value.isSilent)
+                }
+                delay(1000L)
+            }
+            _mediaState.value = _mediaState.value.copy(cameraCountdown = 0)
+            notifyCameraShutterFeedback()
+            onShoot()
+        }
+    }
+
+    fun notifyCameraShutterFeedback() {
+        val m = _mediaState.value
+        if (m.cameraSounds) {
+            soundEngine.playGameBeep(1350.0, 50, settings.value.isSilent)
+        }
+        _mediaState.value = m.copy(cameraFlashTick = m.cameraFlashTick + 1)
+    }
+
+    fun setCameraRecordingState(recording: Boolean, outPath: String = "nokia_vid.mp4") {
+        if (recording) {
+            NokiaNativeBridge.cameraStartRecording(outPath)
+        } else {
+            NokiaNativeBridge.cameraStopRecording()
+        }
+        val cur = _mediaState.value
+        if (cur.videoRecording != recording) {
+            _mediaState.value = cur.copy(
+                videoRecording = recording,
+                videoSeconds = if (recording) 0 else cur.videoSeconds
+            )
+        }
     }
 
     fun triggerCameraCapture() {
@@ -5181,6 +6449,39 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
+    fun registerCapturedMediaFile(
+        file: java.io.File,
+        folder: String,
+        mimeType: String,
+        contentText: String
+    ) {
+        if (!file.exists() || file.length() <= 0L) {
+            showToast("Capture cancelled")
+            return
+        }
+        if (folder == "Images") {
+            NokiaNativeBridge.cameraCapturePhoto(file.absolutePath)
+        } else if (folder == "Videos") {
+            NokiaNativeBridge.cameraStopRecording()
+        }
+        val kb = ((file.length() + 1023L) / 1024L).toInt().coerceAtLeast(1)
+        viewModelScope.launch {
+            repository.addFile(
+                FileItemEntity(
+                    name = file.name,
+                    folder = folder,
+                    storage = "Phone",
+                    mimeType = mimeType,
+                    sizeKb = kb,
+                    resourceKey = file.absolutePath,
+                    contentText = contentText
+                )
+            )
+            _storageRevision.value += 1
+            showToast("Saved ${file.name}")
+        }
+    }
+
     // Photo viewer zoom / pan / rotate
     fun resetViewer() {
         _mediaState.value = _mediaState.value.copy(
@@ -5197,10 +6498,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val idx = steps.indexOfFirst { it >= cur - 0.01f }.coerceAtLeast(0)
         val nextIdx = (if (zoomIn) idx + 1 else idx - 1).coerceIn(0, steps.lastIndex)
         val next = steps[nextIdx]
+        val nextMaxPan = (next - 1.0f) * 320f
         _mediaState.value = _mediaState.value.copy(
             viewerZoom = next,
-            viewerPanX = if (next == 1.0f) 0f else _mediaState.value.viewerPanX,
-            viewerPanY = if (next == 1.0f) 0f else _mediaState.value.viewerPanY
+            viewerPanX = if (next == 1.0f) 0f else _mediaState.value.viewerPanX.coerceIn(-nextMaxPan, nextMaxPan),
+            viewerPanY = if (next == 1.0f) 0f else _mediaState.value.viewerPanY.coerceIn(-nextMaxPan, nextMaxPan)
         )
     }
 
@@ -5210,7 +6512,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun panViewer(dx: Float, dy: Float) {
-        val maxPan = (_mediaState.value.viewerZoom - 1.0f) * 140f
+        val maxPan = (_mediaState.value.viewerZoom - 1.0f) * 320f
         _mediaState.value = _mediaState.value.copy(
             viewerPanX = (_mediaState.value.viewerPanX + dx).coerceIn(-maxPan, maxPan),
             viewerPanY = (_mediaState.value.viewerPanY + dy).coerceIn(-maxPan, maxPan)
@@ -5438,12 +6740,89 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.deleteNote(note)
         showToast("Note deleted")
     }
-    fun selectCalDay(day: Int) {
-        _organizerState.value = _organizerState.value.copy(selectedCalDay = day.coerceIn(1, 31))
+    fun daysInCalendarMonth(
+        year: Int = _organizerState.value.selectedCalYear,
+        monthZeroIndexed: Int = _organizerState.value.selectedCalMonth
+    ): Int {
+        val cal = java.util.Calendar.getInstance()
+        cal.clear()
+        cal.set(year.coerceIn(1970, 2099), monthZeroIndexed.coerceIn(0, 11), 1)
+        return cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
     }
+
+    fun selectCalDay(day: Int) {
+        val maxDay = daysInCalendarMonth()
+        _organizerState.value = _organizerState.value.copy(selectedCalDay = day.coerceIn(1, maxDay))
+    }
+
+    fun shiftCalMonth(delta: Int) {
+        val cur = _organizerState.value
+        val cal = java.util.Calendar.getInstance()
+        cal.clear()
+        cal.set(cur.selectedCalYear, cur.selectedCalMonth, 1)
+        cal.add(java.util.Calendar.MONTH, delta)
+        val newYear = cal.get(java.util.Calendar.YEAR).coerceIn(1970, 2099)
+        val newMonth = cal.get(java.util.Calendar.MONTH)
+        val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+        _organizerState.value = cur.copy(
+            selectedCalYear = newYear,
+            selectedCalMonth = newMonth,
+            selectedCalDay = cur.selectedCalDay.coerceIn(1, maxDay)
+        )
+    }
+
+    fun jumpToCalDate(year: Int, monthZeroIndexed: Int, day: Int) {
+        val safeYear = year.coerceIn(1970, 2099)
+        val safeMonth = monthZeroIndexed.coerceIn(0, 11)
+        val maxDay = daysInCalendarMonth(safeYear, safeMonth)
+        _organizerState.value = _organizerState.value.copy(
+            selectedCalYear = safeYear,
+            selectedCalMonth = safeMonth,
+            selectedCalDay = day.coerceIn(1, maxDay)
+        )
+    }
+
+    fun jumpToToday() {
+        val today = java.util.Calendar.getInstance()
+        jumpToCalDate(
+            today.get(java.util.Calendar.YEAR),
+            today.get(java.util.Calendar.MONTH),
+            today.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    /**
+     * Parses DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, DDMMYYYY, or YYYY-MM-DD and jumps Calendar there.
+     */
+    fun parseAndJumpToDate(raw: String): Boolean {
+        val cleaned = raw.trim()
+        val dmy = Regex("""^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$""").matchEntire(cleaned)
+        val ymd = Regex("""^(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})$""").matchEntire(cleaned)
+        val compact = Regex("""^(\d{2})(\d{2})(\d{4})$""").matchEntire(cleaned)
+        val parsed = when {
+            dmy != null -> Triple(dmy.groupValues[3].toInt(), dmy.groupValues[2].toInt(), dmy.groupValues[1].toInt())
+            ymd != null -> Triple(ymd.groupValues[1].toInt(), ymd.groupValues[2].toInt(), ymd.groupValues[3].toInt())
+            compact != null -> Triple(compact.groupValues[3].toInt(), compact.groupValues[2].toInt(), compact.groupValues[1].toInt())
+            else -> return false
+        }
+        val (year, monthOneBased, day) = parsed
+        if (year !in 1970..2099 || monthOneBased !in 1..12) return false
+        val maxDay = daysInCalendarMonth(year, monthOneBased - 1)
+        if (day !in 1..maxDay) return false
+        jumpToCalDate(year, monthOneBased - 1, day)
+        return true
+    }
+
     fun formatCalendarDateIso(day: Int = _organizerState.value.selectedCalDay): String {
-        val ym = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
-        return "$ym-${day.coerceIn(1, 31).toString().padStart(2, '0')}"
+        val cur = _organizerState.value
+        val maxDay = daysInCalendarMonth(cur.selectedCalYear, cur.selectedCalMonth)
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            cur.selectedCalYear,
+            cur.selectedCalMonth + 1,
+            day.coerceIn(1, maxDay)
+        )
     }
     fun setUssdCode(code: String) {
         _ussdCode.value = code.take(32)
@@ -5479,7 +6858,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val org = _organizerState.value
         when {
             digit != null -> {
-                val base = if (org.calcFresh || org.calcDisplay == "0") "" else org.calcDisplay
+                val base = if (org.calcFresh || org.calcDisplay == "0" || org.calcDisplay == "Error") "" else org.calcDisplay
                 if (digit == "." && "." in base) return
                 _organizerState.value = org.copy(
                     calcDisplay = (if (base.isEmpty() && digit == ".") "0." else base + digit).take(12),
@@ -5489,39 +6868,213 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             key == S40Key.DPAD_UP -> setCalcOp("+")
             key == S40Key.DPAD_DOWN -> setCalcOp("-")
             key == S40Key.DPAD_RIGHT -> setCalcOp("×")
-            S40Key.DPAD_LEFT == key -> setCalcOp("÷")
-            key == S40Key.SELECT -> evalCalc()
-            key == S40Key.SOFT_RIGHT -> _organizerState.value = org.copy(calcDisplay = "0", calcPrev = null, calcOp = null, calcFresh = true)
-            key == S40Key.SOFT_LEFT -> setContextMenu(
-                listOf("+", "-", "×", "÷").map { op ->
-                    ContextOption("op_$op", "Operator ($op)") { setCalcOp(op) }
-                } + ContextOption("clear", "Clear all") {
-                    _organizerState.value = org.copy(calcDisplay = "0", calcPrev = null, calcOp = null, calcFresh = true)
-                }
-            )
-            key == S40Key.HASH -> evalCalc()
+            key == S40Key.DPAD_LEFT -> setCalcOp("÷")
+            key == S40Key.SELECT || key == S40Key.HASH -> evalCalc()
+            key == S40Key.SOFT_RIGHT -> clearOrBackspaceCalc()
+            key == S40Key.SOFT_LEFT -> openCalculatorOptions()
         }
+    }
+
+    fun openCalculatorOptions() {
+        val org = _organizerState.value
+        setContextMenu(
+            buildList {
+                add(ContextOption("pct", "Percentage (%)") { applyCalcPercent() })
+                add(ContextOption("sqrt", "Square root (√x)") { applyCalcUnary("√") })
+                add(ContextOption("sq", "Square (x²)") { applyCalcUnary("x²") })
+                add(ContextOption("pow", "Power (xʸ)") { setCalcOp("^") })
+                add(ContextOption("inv", "Reciprocal (1/x)") { applyCalcUnary("1/x") })
+                add(ContextOption("sign", "Change sign (+/−)") { applyCalcUnary("+/−") })
+                add(ContextOption("mplus", "Memory add (M+)") { applyCalcMemory("M+") })
+                add(ContextOption("mminus", "Memory subtract (M−)") { applyCalcMemory("M-") })
+                if (org.calcMemory != null) {
+                    add(ContextOption("mr", "Memory recall (${formatCalcNumber(org.calcMemory)})") { applyCalcMemory("MR") })
+                    add(ContextOption("mc", "Memory clear (MC)") { applyCalcMemory("MC") })
+                }
+                add(ContextOption("pi", "Insert π (3.14159)") { insertCalcConstant(Math.PI) })
+                add(ContextOption("history", "History (${org.calcHistory.size})") { showCalcHistory() })
+                add(ContextOption("copy", "Copy result") {
+                    val res = com.example.platform.NokiaClipboard.copyText(org.calcDisplay, label = "Calculator")
+                    showToast(if (res.isSuccess) "Copied ${org.calcDisplay}" else res.message)
+                })
+                add(ContextOption("clear", "Clear all (AC)") { clearAllCalc() })
+            }
+        )
+    }
+
+    fun clearOrBackspaceCalc() {
+        val org = _organizerState.value
+        if (!org.calcFresh && org.calcDisplay != "Error" && org.calcDisplay != "0") {
+            val next = org.calcDisplay.dropLast(1)
+            _organizerState.value = org.copy(
+                calcDisplay = if (next.isEmpty() || next == "-") "0" else next,
+                calcFresh = next.isEmpty() || next == "-"
+            )
+        } else {
+            clearAllCalc()
+        }
+    }
+
+    fun clearAllCalc() {
+        val org = _organizerState.value
+        _organizerState.value = org.copy(
+            calcDisplay = "0",
+            calcPrev = null,
+            calcOp = null,
+            calcFresh = true,
+            calcLastExpr = ""
+        )
     }
 
     fun setCalcOp(op: String) {
         val org = _organizerState.value
+        if (org.calcDisplay == "Error") {
+            _organizerState.value = org.copy(calcDisplay = "0", calcPrev = null, calcOp = op, calcFresh = true)
+            return
+        }
         val curVal = org.calcDisplay.toDoubleOrNull() ?: 0.0
-        _organizerState.value = org.copy(calcPrev = curVal, calcOp = op, calcFresh = true)
+        if (org.calcPrev != null && org.calcOp != null && !org.calcFresh) {
+            val intermediate = computeCalcBinary(org.calcPrev, curVal, org.calcOp)
+            if (intermediate.isNaN() || intermediate.isInfinite()) {
+                _organizerState.value = org.copy(calcDisplay = "Error", calcPrev = null, calcOp = null, calcFresh = true)
+                return
+            }
+            val fmt = formatCalcNumber(intermediate)
+            val expr = "${formatCalcNumber(org.calcPrev)} ${calcOpLabel(org.calcOp)} ${formatCalcNumber(curVal)} = $fmt"
+            _organizerState.value = org.copy(
+                calcDisplay = fmt,
+                calcPrev = intermediate,
+                calcOp = op,
+                calcFresh = true,
+                calcLastExpr = expr,
+                calcHistory = (listOf(expr) + org.calcHistory).take(10)
+            )
+        } else {
+            _organizerState.value = org.copy(calcPrev = curVal, calcOp = op, calcFresh = true)
+        }
     }
 
     fun evalCalc() {
         val org = _organizerState.value
         val a = org.calcPrev ?: return
+        val op = org.calcOp ?: return
         val b = org.calcDisplay.toDoubleOrNull() ?: 0.0
-        val res = when (org.calcOp) {
-            "+" -> a + b
-            "-" -> a - b
-            "×" -> a * b
-            "÷" -> if (b == 0.0) Double.NaN else a / b
-            else -> b
+        val res = computeCalcBinary(a, b, op)
+        val formatted = formatCalcNumber(res)
+        val expr = if (formatted == "Error") {
+            ""
+        } else {
+            "${formatCalcNumber(a)} ${calcOpLabel(op)} ${formatCalcNumber(b)} = $formatted"
         }
-        val formatted = if (res.isNaN()) "Error" else if (res % 1.0 == 0.0) res.toLong().toString() else String.format(Locale.US, "%.4f", res).trimEnd('0').trimEnd('.')
-        _organizerState.value = org.copy(calcDisplay = formatted, calcPrev = null, calcOp = null, calcFresh = true)
+        _organizerState.value = org.copy(
+            calcDisplay = formatted,
+            calcPrev = null,
+            calcOp = null,
+            calcFresh = true,
+            calcLastExpr = expr,
+            calcHistory = if (expr.isNotEmpty()) (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
+        )
+    }
+
+    fun applyCalcPercent() {
+        val org = _organizerState.value
+        val cur = org.calcDisplay.toDoubleOrNull() ?: return
+        val pctVal = if (org.calcPrev != null && (org.calcOp == "+" || org.calcOp == "-")) {
+            org.calcPrev * (cur / 100.0)
+        } else {
+            cur / 100.0
+        }
+        val fmt = formatCalcNumber(pctVal)
+        val expr = if (org.calcPrev == null) "${formatCalcNumber(cur)}% = $fmt" else org.calcLastExpr
+        _organizerState.value = org.copy(
+            calcDisplay = fmt,
+            calcFresh = org.calcPrev == null,
+            calcLastExpr = expr,
+            calcHistory = if (org.calcPrev == null && fmt != "Error") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
+        )
+    }
+
+    fun applyCalcUnary(fn: String) {
+        val org = _organizerState.value
+        val cur = org.calcDisplay.toDoubleOrNull() ?: return
+        val res = when (fn) {
+            "√" -> if (cur < 0.0) Double.NaN else kotlin.math.sqrt(cur)
+            "x²" -> cur * cur
+            "1/x" -> if (cur == 0.0) Double.NaN else 1.0 / cur
+            "+/−" -> -cur
+            else -> cur
+        }
+        val fmt = formatCalcNumber(res)
+        val expr = when {
+            fmt == "Error" || fn == "+/−" -> org.calcLastExpr
+            fn == "√" -> "√(${formatCalcNumber(cur)}) = $fmt"
+            fn == "x²" -> "(${formatCalcNumber(cur)})² = $fmt"
+            fn == "1/x" -> "1/(${formatCalcNumber(cur)}) = $fmt"
+            else -> org.calcLastExpr
+        }
+        _organizerState.value = org.copy(
+            calcDisplay = fmt,
+            calcFresh = if (fn == "+/−") org.calcFresh else true,
+            calcLastExpr = expr,
+            calcHistory = if (fmt != "Error" && fn != "+/−") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
+        )
+    }
+
+    fun applyCalcMemory(action: String) {
+        val org = _organizerState.value
+        val cur = org.calcDisplay.toDoubleOrNull() ?: 0.0
+        when (action) {
+            "M+" -> {
+                val next = (org.calcMemory ?: 0.0) + cur
+                _organizerState.value = org.copy(calcMemory = next, calcFresh = true)
+                showToast("M = ${formatCalcNumber(next)}", 1100L)
+            }
+            "M-" -> {
+                val next = (org.calcMemory ?: 0.0) - cur
+                _organizerState.value = org.copy(calcMemory = next, calcFresh = true)
+                showToast("M = ${formatCalcNumber(next)}", 1100L)
+            }
+            "MR" -> {
+                val mem = org.calcMemory ?: return
+                _organizerState.value = org.copy(calcDisplay = formatCalcNumber(mem), calcFresh = false)
+            }
+            "MC" -> {
+                _organizerState.value = org.copy(calcMemory = null)
+                showToast("Memory cleared", 1000L)
+            }
+        }
+    }
+
+    private fun insertCalcConstant(value: Double) {
+        val org = _organizerState.value
+        _organizerState.value = org.copy(
+            calcDisplay = formatCalcNumber(value),
+            calcFresh = false
+        )
+    }
+
+    private fun showCalcHistory() {
+        val hist = _organizerState.value.calcHistory
+        if (hist.isEmpty()) {
+            showToast("No calculation history yet")
+        } else {
+            showDialog(
+                S40Dialog(
+                    title = "History",
+                    message = hist.take(6).joinToString("\n"),
+                    leftSoftLabel = "OK"
+                )
+            )
+        }
+    }
+
+    private fun computeCalcBinary(a: Double, b: Double, op: String): Double = when (op) {
+        "+" -> a + b
+        "-", "−" -> a - b
+        "×" -> a * b
+        "÷" -> if (b == 0.0) Double.NaN else a / b
+        "^" -> Math.pow(a, b)
+        else -> b
     }
 
     // Stopwatch & Timer
@@ -5620,7 +7173,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    fun installCustomJad(name: String, vendor: String, version: String, jadText: String) = viewModelScope.launch {
+    fun installCustomJad(
+        name: String,
+        vendor: String,
+        version: String,
+        jadText: String,
+        sourceDir: File? = null,
+        sourceFileBaseName: String? = null
+    ) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
         val parsed = J2meRuntime.parseJadMetadata(jadText)
         val finalName = parsed["MIDlet-Name"]?.takeIf { it.isNotBlank() } ?: name.ifBlank { "New App" }
         val finalVer = parsed["MIDlet-Version"]?.takeIf { it.isNotBlank() } ?: version.ifBlank { "1.0.0" }
@@ -5629,31 +7190,103 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val rawManifest = jadText.ifBlank {
             "MIDlet-Name: $finalName\nMIDlet-Vendor: $finalVendor\nMIDlet-Version: $finalVer\nMicroEdition-Profile: $profile"
         }
-        val declaredPerms = PermissionManager.declaredPermissionsFromManifest(rawManifest)
-        val sizeKb = ((rawManifest.toByteArray().size + 1023) / 1024).coerceAtLeast(1)
+        val baseSizeKb = ((rawManifest.toByteArray().size + 1023) / 1024).coerceAtLeast(1)
         val lower = finalName.lowercase(Locale.US)
-        val isGame = listOf("game", "bounce", "snake", "race", "bloxx", "impact", "chess", "run", "arcade", "rally", "puzzle")
+        val isGameHint = listOf("game", "bounce", "snake", "race", "bloxx", "impact", "chess", "run", "arcade", "rally", "puzzle")
             .any { lower.contains(it) }
-        val category = if (isGame) "Games" else "Collection"
 
         _installOverlay.value = InstallOverlayState(
             stage = InstallStage.INSTALLING,
             name = finalName,
             vendor = finalVendor,
             version = finalVer,
-            category = category,
+            category = if (isGameHint) "Games" else "Collection",
             profile = profile,
-            sizeKb = sizeKb,
-            declaredPermissions = declaredPerms,
+            sizeKb = baseSizeKb,
+            declaredPermissions = PermissionManager.declaredPermissionsFromManifest(rawManifest),
             progress = 0.25f,
-            statusText = "Installing..."
+            statusText = "Checking JAD & JAR..."
         )
-        delay(360L)
+
+        val resolvedJar = withContext(Dispatchers.IO) {
+            resolveOrFetchJadJar(ctx, parsed, sourceDir, sourceFileBaseName)
+        }
+
+        if (resolvedJar != null && resolvedJar.exists()) {
+            _installOverlay.value = _installOverlay.value?.copy(
+                progress = 0.62f,
+                statusText = "Verifying MIDlet JAR..."
+            )
+            val jarInfo = withContext(Dispatchers.IO) { FileStorageEngine.parseJarFile(resolvedJar) }
+            if (!jarInfo.isValid) {
+                _installOverlay.value = _installOverlay.value?.copy(
+                    stage = InstallStage.ERROR,
+                    name = jarInfo.name,
+                    sizeKb = jarInfo.sizeKb,
+                    statusText = jarInfo.errorReason ?: "Corrupted or invalid JAR archive"
+                )
+                return@launch
+            }
+            val storedJar = withContext(Dispatchers.IO) {
+                if (resolvedJar.parentFile?.name != "Apps") {
+                    FileStorageEngine.copyFileOnDisk(ctx, resolvedJar.absolutePath, "Apps", resolvedJar.name) ?: resolvedJar
+                } else resolvedJar
+            }
+            val combinedManifest = buildString {
+                append(rawManifest.trim())
+                if (jarInfo.rawManifest.isNotBlank()) {
+                    append('\n')
+                    append(jarInfo.rawManifest.trim())
+                }
+            }
+            val combinedPerms = PermissionManager.declaredPermissionsFromManifest(combinedManifest)
+            val category = if (jarInfo.category == "Games" || isGameHint) "Games" else "Collection"
+            val appName = parsed["MIDlet-Name"]?.takeIf { it.isNotBlank() } ?: jarInfo.name
+            val appVendor = parsed["MIDlet-Vendor"]?.takeIf { it.isNotBlank() } ?: jarInfo.vendor
+            val appVersion = parsed["MIDlet-Version"]?.takeIf { it.isNotBlank() } ?: jarInfo.version
+            delay(280L)
+            val id = "jar_${System.currentTimeMillis()}"
+            val entity = J2meAppEntity(
+                id = id,
+                name = appName,
+                vendor = appVendor,
+                version = appVersion,
+                jarName = storedJar.name,
+                jadMeta = combinedManifest,
+                sizeKb = jarInfo.sizeKb,
+                description = "${jarInfo.profile} / ${jarInfo.config} • ${jarInfo.entryCount} entries",
+                midletClass = storedJar.absolutePath,
+                category = category,
+                isBuiltIn = false
+            )
+            repository.installJ2meApp(entity)
+            _installOverlay.value = _installOverlay.value?.copy(
+                stage = InstallStage.DONE,
+                name = appName,
+                vendor = appVendor,
+                version = appVersion,
+                category = category,
+                profile = jarInfo.profile,
+                sizeKb = jarInfo.sizeKb,
+                entryCount = jarInfo.entryCount,
+                jarPath = storedJar.absolutePath,
+                declaredPermissions = combinedPerms,
+                progress = 1f,
+                statusText = "Ready in ${if (category == "Games") "Games" else "Apps"}",
+                installedApp = entity
+            )
+            soundEngine.playSmsAlert(settings.value.isSilent, false)
+            return@launch
+        }
+
+        val category = if (isGameHint) "Games" else "Collection"
+        val declaredPerms = PermissionManager.declaredPermissionsFromManifest(rawManifest)
+        delay(320L)
         _installOverlay.value = _installOverlay.value?.copy(
             progress = 0.68f,
-            statusText = "Saving to ${if (isGame) "Games" else "Apps"}..."
+            statusText = "Saving descriptor..."
         )
-        delay(380L)
+        delay(280L)
         val id = "app_${System.currentTimeMillis()}"
         val entity = J2meAppEntity(
             id = id,
@@ -5662,8 +7295,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             version = finalVer,
             jarName = "${finalName.replace(" ", "")}.jad",
             jadMeta = rawManifest,
-            sizeKb = sizeKb,
-            description = "Installed Java package.",
+            sizeKb = baseSizeKb,
+            description = "JAD descriptor (attach matching .jar to execute).",
             midletClass = "CustomMidlet",
             category = category,
             isBuiltIn = false
@@ -5672,10 +7305,102 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _installOverlay.value = _installOverlay.value?.copy(
             stage = InstallStage.DONE,
             progress = 1f,
-            statusText = "Ready in ${if (isGame) "Games" else "Apps"}",
+            statusText = "Saved descriptor (attach .jar to run)",
             installedApp = entity
         )
         soundEngine.playSmsAlert(settings.value.isSilent, false)
+    }
+
+    private fun resolveOrFetchJadJar(
+        ctx: Application,
+        jadMeta: Map<String, String>,
+        sourceDir: File?,
+        sourceFileBaseName: String?
+    ): File? {
+        val rawUrl = jadMeta["MIDlet-Jar-URL"]?.trim().orEmpty()
+        val urlFileName = rawUrl
+            .takeIf { it.isNotBlank() }
+            ?.substringBefore('?')
+            ?.substringAfterLast('/')
+            ?.takeIf { it.endsWith(".jar", ignoreCase = true) }
+        val fallbackName = sourceFileBaseName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "$it.jar" }
+        val candidateNames = listOfNotNull(urlFileName, fallbackName).distinct()
+
+        // 1. Check sibling folder, Phone/MemoryCard Apps & Others, and tracked Files list
+        val candidateDirs = buildList {
+            if (sourceDir != null && sourceDir.exists()) add(sourceDir)
+            add(FileStorageEngine.folderDir(ctx, "Apps", "Phone"))
+            add(FileStorageEngine.folderDir(ctx, "Others", "Phone"))
+            FileStorageEngine.sdCardRootDir(ctx)?.let { sd ->
+                add(File(sd, "Apps"))
+                add(File(sd, "Others"))
+            }
+        }
+        for (dir in candidateDirs) {
+            for (name in candidateNames) {
+                val f = File(dir, name)
+                if (f.exists() && f.isFile && f.length() > 0L) return f
+                dir.listFiles()?.firstOrNull { it.isFile && it.name.equals(name, ignoreCase = true) && it.length() > 0L }
+                    ?.let { return it }
+            }
+        }
+        for (name in candidateNames) {
+            val tracked = files.value.firstOrNull {
+                FileStorageEngine.isRealFilePath(it.resourceKey) &&
+                    it.name.equals(name, ignoreCase = true)
+            }
+            if (tracked != null) {
+                val f = File(tracked.resourceKey.removePrefix("file://"))
+                if (f.exists() && f.isFile && f.length() > 0L) return f
+            }
+        }
+
+        // 2. If MIDlet-Jar-URL is a web URL and internet is enabled, download the linked .jar
+        val cleanRemoteUrl = when {
+            rawUrl.startsWith("https://", ignoreCase = true) -> rawUrl
+            rawUrl.startsWith("http://", ignoreCase = true) && !settings.value.configTlsRequired -> rawUrl
+            rawUrl.startsWith("http://", ignoreCase = true) -> "https://" + rawUrl.removePrefix("http://")
+            else -> ""
+        }
+        if (cleanRemoteUrl.isNotBlank() && !settings.value.flightMode && settings.value.mobileDataEnabled) {
+            return runCatching {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .followRedirects(true)
+                    .followSslRedirects(false)
+                    .build()
+                val req = okhttp3.Request.Builder().url(cleanRemoteUrl).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body ?: return@use null
+                    val outName = (urlFileName ?: fallbackName ?: "midlet_${System.currentTimeMillis()}.jar")
+                        .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val appsDir = FileStorageEngine.folderDir(ctx, "Apps")
+                    val dest = FileStorageEngine.uniqueFile(appsDir, outName)
+                    val maxBytes = 25L * 1024L * 1024L
+                    var written = 0L
+                    body.byteStream().use { input ->
+                        java.io.FileOutputStream(dest).use { output ->
+                            val buf = ByteArray(8192)
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                written += r
+                                if (written > maxBytes) {
+                                    output.flush()
+                                    dest.delete()
+                                    return@use null
+                                }
+                                output.write(buf, 0, r)
+                            }
+                        }
+                    }
+                    if (written > 0L) dest else null
+                }
+            }.getOrNull()
+        }
+        return null
     }
 
     /**
@@ -5712,6 +7437,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             statusText = "Installing..."
         )
         val info = withContext(Dispatchers.IO) { FileStorageEngine.parseJarFile(jarFile) }
+        if (!info.isValid) {
+            _installOverlay.value = InstallOverlayState(
+                stage = InstallStage.ERROR,
+                name = info.name,
+                vendor = "Unknown",
+                version = "-",
+                category = "Collection",
+                profile = "",
+                sizeKb = info.sizeKb,
+                statusText = info.errorReason ?: "Corrupted or invalid JAR archive"
+            )
+            return@launch
+        }
         val declaredPerms = PermissionManager.declaredPermissionsFromManifest(info.rawManifest)
 
         _installOverlay.value = InstallOverlayState(
@@ -5770,7 +7508,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     /**
-     * Install a `.jad` descriptor directly from File Manager just like `.jar`.
+     * Install a `.jad` descriptor directly from File Manager, resolving or downloading its paired `.jar`.
      */
     fun installJadFile(file: FileItemEntity) = viewModelScope.launch {
         val realPath = file.resourceKey.removePrefix("file://")
@@ -5793,7 +7531,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             )
             return@launch
         }
-        installCustomJad(file.name.substringBeforeLast('.'), "Unknown", "1.0", jadText)
+        installCustomJad(
+            name = file.name.substringBeforeLast('.'),
+            vendor = "Unknown",
+            version = "1.0",
+            jadText = jadText,
+            sourceDir = jadFile.parentFile,
+            sourceFileBaseName = file.name.substringBeforeLast('.')
+        )
     }
 
     fun uninstallApp(app: J2meAppEntity) = viewModelScope.launch {
@@ -5832,9 +7577,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             PermissionDecision.WHILE_USING, PermissionDecision.ONLY_THIS_TIME -> onResult(true)
             PermissionDecision.DONT_ALLOW -> onResult(false)
             PermissionDecision.ASK_EVERY_TIME -> {
+                if (_pendingPermission.value != null) {
+                    onResult(false)
+                    return
+                }
                 _selectedPermissionIdx.value = 0
                 _pendingPermission.value = PendingPermissionRequest(appId, appName, permission, reason, onResult)
             }
+        }
+    }
+
+    override fun checkPermissionStatus(appId: String, permission: SandboxPermission): Int {
+        val app = j2meApps.value.find { it.id == appId } ?: return 0
+        val declared = PermissionManager.declaredPermissionsFromManifest(app.jadMeta)
+        if (permission !in declared) return 0
+        return when (permissionManager.checkCurrentDecision(appId, permission, permissionRecords.value)) {
+            PermissionDecision.WHILE_USING, PermissionDecision.ONLY_THIS_TIME -> 1
+            PermissionDecision.DONT_ALLOW -> 0
+            PermissionDecision.ASK_EVERY_TIME -> -1
         }
     }
 
@@ -5887,7 +7647,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     override fun onCleared() {
         super.onCleared()
+        if (usbReceiverRegistered) {
+            runCatching { getApplication<Application>().unregisterReceiver(usbEventReceiver) }
+            usbReceiverRegistered = false
+        }
         soundEngine.stopMelody()
+        closeCameraSession()
         if (_torchEnabled.value) {
             setFlashlight(enabled = false, silent = true)
         }
@@ -5905,6 +7670,85 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val secs = totalSec % 60
             val tenths = (ms % 1000) / 100
             return String.format(Locale.US, "%02d:%02d.%d", mins, secs, tenths)
+        }
+        fun calcOpLabel(op: String): String = when (op) {
+            "-" -> "−"
+            else -> op
+        }
+        fun formatCalcNumber(value: Double): String {
+            if (value.isNaN() || value.isInfinite()) return "Error"
+            val clean = if (value == 0.0) 0.0 else value
+            val abs = kotlin.math.abs(clean)
+            if (abs != 0.0 && (abs >= 1e10 || abs < 1e-6)) {
+                return String.format(Locale.US, "%.4e", clean)
+            }
+            if (clean % 1.0 == 0.0 && abs < Long.MAX_VALUE.toDouble()) {
+                return clean.toLong().toString()
+            }
+            return String.format(Locale.US, "%.8f", clean).trimEnd('0').trimEnd('.')
+        }
+
+        fun split24hToDialogTime(raw24h: String, is24h: Boolean): Pair<String, String> {
+            val parts = raw24h.trim().split(':', '.')
+            val h24 = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 7
+            val m = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+            val period = if (h24 >= 12) "PM" else "AM"
+            val displayHour = if (is24h) h24 else when {
+                h24 == 0 -> 12
+                h24 > 12 -> h24 - 12
+                else -> h24
+            }
+            return String.format(Locale.US, "%02d:%02d", displayHour, m) to period
+        }
+
+        fun normalizeTimeInputTo24h(rawInput: String, is24h: Boolean, amPm: String): String? {
+            val trimmed = rawInput.trim()
+            val (h, m) = if (trimmed.contains(':') || trimmed.contains('.')) {
+                val parts = trimmed.split(':', '.')
+                if (parts.size != 2) return null
+                val hh = parts[0].toIntOrNull() ?: return null
+                val mm = parts[1].toIntOrNull() ?: return null
+                hh to mm
+            } else {
+                val digits = trimmed.filter { it.isDigit() }
+                when (digits.length) {
+                    3 -> (digits.substring(0, 1).toIntOrNull() ?: return null) to (digits.substring(1, 3).toIntOrNull() ?: return null)
+                    4 -> (digits.substring(0, 2).toIntOrNull() ?: return null) to (digits.substring(2, 4).toIntOrNull() ?: return null)
+                    else -> return null
+                }
+            }
+            if (m !in 0..59) return null
+            val h24 = if (is24h) {
+                if (h !in 0..23) return null
+                h
+            } else {
+                if (h !in 1..12) return null
+                val isPm = amPm.equals("PM", ignoreCase = true)
+                when {
+                    isPm && h < 12 -> h + 12
+                    !isPm && h == 12 -> 0
+                    else -> h
+                }
+            }
+            return String.format(Locale.US, "%02d:%02d", h24, m)
+        }
+
+        fun formatTimeForDisplay(timeHm24: String, time24h: Boolean): String {
+            val parts = timeHm24.trim().split(':', '.')
+            val h24 = parts.getOrNull(0)?.toIntOrNull() ?: return timeHm24
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: return timeHm24
+            if (h24 !in 0..23 || m !in 0..59) return timeHm24
+            return if (time24h) {
+                String.format(Locale.US, "%02d:%02d", h24, m)
+            } else {
+                val period = if (h24 >= 12) "PM" else "AM"
+                val h12 = when {
+                    h24 == 0 -> 12
+                    h24 > 12 -> h24 - 12
+                    else -> h24
+                }
+                String.format(Locale.US, "%02d:%02d %s", h12, m, period)
+            }
         }
     }
 }

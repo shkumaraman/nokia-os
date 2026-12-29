@@ -17,6 +17,7 @@ object ClassFileParser {
         dis.readUnsignedShort() // major version
 
         val cpCount = dis.readUnsignedShort()
+        require(cpCount in 1..bytes.size.coerceAtLeast(1) + 16) { "Invalid constant pool count: $cpCount" }
         val cp = Array<ConstantPoolEntry>(cpCount) { ConstantPoolEntry.Empty }
         var idx = 1
         while (idx < cpCount) {
@@ -60,9 +61,11 @@ object ClassFileParser {
         val superName = if (superIdx == 0) null else clsName(superIdx)
 
         val ifCount = dis.readUnsignedShort()
+        require(ifCount <= bytes.size) { "Invalid interface count: $ifCount" }
         val interfaces = List(ifCount) { clsName(dis.readUnsignedShort()) }
 
         val fieldCount = dis.readUnsignedShort()
+        require(fieldCount <= bytes.size) { "Invalid field count: $fieldCount" }
         val fields = MutableList(fieldCount) {
             val fFlags = dis.readUnsignedShort()
             val fName = utf8(dis.readUnsignedShort())
@@ -72,6 +75,7 @@ object ClassFileParser {
             repeat(attrCount) {
                 val aName = utf8(dis.readUnsignedShort())
                 val aLen = dis.readInt()
+                require(aLen in 0..bytes.size) { "Invalid field attribute length: $aLen" }
                 val aBytes = ByteArray(aLen)
                 dis.readFully(aBytes)
                 if (aName == "ConstantValue" && aLen == 2) {
@@ -90,6 +94,7 @@ object ClassFileParser {
         }
 
         val methodCount = dis.readUnsignedShort()
+        require(methodCount <= bytes.size) { "Invalid method count: $methodCount" }
         val methods = MutableList(methodCount) {
             val mFlags = dis.readUnsignedShort()
             val mName = utf8(dis.readUnsignedShort())
@@ -99,6 +104,7 @@ object ClassFileParser {
             repeat(attrCount) {
                 val aName = utf8(dis.readUnsignedShort())
                 val aLen = dis.readInt()
+                require(aLen in 0..bytes.size) { "Invalid method attribute length: $aLen" }
                 val aBytes = ByteArray(aLen)
                 dis.readFully(aBytes)
                 if (aName == "Code") {
@@ -124,12 +130,14 @@ object ClassFileParser {
         resolveClass: (Int) -> String
     ): CodeAttribute {
         val dis = DataInputStream(ByteArrayInputStream(bytes))
-        val maxStack = dis.readUnsignedShort()
-        val maxLocals = dis.readUnsignedShort()
+        val maxStack = dis.readUnsignedShort().coerceAtMost(4096)
+        val maxLocals = dis.readUnsignedShort().coerceAtMost(4096)
         val codeLen = dis.readInt()
+        require(codeLen in 0..bytes.size) { "Invalid bytecode length: $codeLen" }
         val code = ByteArray(codeLen)
         dis.readFully(code)
         val exLen = dis.readUnsignedShort()
+        require(exLen <= bytes.size) { "Invalid exception table length: $exLen" }
         val exceptions = List(exLen) {
             val startPc = dis.readUnsignedShort()
             val endPc = dis.readUnsignedShort()

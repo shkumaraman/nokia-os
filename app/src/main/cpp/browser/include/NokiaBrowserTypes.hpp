@@ -130,6 +130,18 @@ enum class BrowserInteractionMode : int32_t {
     TEXT_SELECTION = 3
 };
 
+enum class BrowserAppProfile : int32_t {
+    STANDARD_WEB = 0,
+    GMAIL_MAIL_APP = 1
+};
+
+enum class BrowserCursorKind : int32_t {
+    ARROW = 0,
+    HAND_POINTER = 1,
+    TEXT_IBEAM = 2,
+    LOADING_SPINNER = 3
+};
+
 struct BrowserPointerState {
     float normX = 0.5f;
     float normY = 0.35f;

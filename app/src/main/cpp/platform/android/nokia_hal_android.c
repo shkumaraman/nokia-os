@@ -11,9 +11,34 @@ typedef struct AndroidHalState {
     uint8_t battery_pct;
     NokiaHwPowerMode power_mode;
     bool torch_on;
+    bool usb_connected;
+    bool usb_data_cable;
+    NokiaUsbMode usb_mode;
+    NokiaMediaKind media_kind;
+    NokiaMediaState media_state;
+    uint64_t media_pos_ms;
+    uint64_t media_dur_ms;
+    uint8_t media_volume;
+    bool media_muted;
+    bool camera_open;
+    bool camera_front;
+    bool camera_recording;
+    float camera_zoom;
+    NokiaCameraFilter camera_filter;
+    NokiaCameraWhiteBalance camera_wb;
+    bool camera_night;
+    bool camera_flash;
+    NokiaMailAppMode mail_mode;
 } AndroidHalState;
 
-static AndroidHalState g_android_hal = { 512, 640, 240, 100, 75, 100, NOKIA_HW_POWER_ACTIVE, false };
+static AndroidHalState g_android_hal = {
+    512, 640, 240, 100, 75, 100, NOKIA_HW_POWER_ACTIVE, false,
+    false, false, NOKIA_USB_MODE_NONE,
+    NOKIA_MEDIA_NONE, NOKIA_MEDIA_IDLE, 0ULL, 0ULL, 80, false,
+    false, false, false, 1.0f,
+    NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
+    NOKIA_MAIL_MODE_GMAIL_WEB
+};
 
 static int android_disp_init(void* ctx, int32_t* out_w, int32_t* out_h, int32_t* out_dpi) {
     (void)ctx;
@@ -143,6 +168,193 @@ static void android_timer_sleep_ms(void* ctx, uint32_t ms) {
     nanosleep(&req, NULL);
 }
 
+static bool android_usb_connected(void* ctx) {
+    (void)ctx;
+    return g_android_hal.usb_connected;
+}
+
+static bool android_usb_data_cable(void* ctx) {
+    (void)ctx;
+    return g_android_hal.usb_data_cable;
+}
+
+static NokiaUsbMode android_usb_get_mode(void* ctx) {
+    (void)ctx;
+    return g_android_hal.usb_mode;
+}
+
+static bool android_usb_set_mode(void* ctx, NokiaUsbMode mode) {
+    (void)ctx;
+    g_android_hal.usb_mode = mode;
+    return true;
+}
+
+/* --- 8. Media HAL (delegated to Android APK MediaPlayer/TextureView host) --- */
+static bool android_media_open(void* ctx, const char* path, NokiaMediaKind kind) {
+    (void)ctx;
+    if (!path || !path[0] || kind == NOKIA_MEDIA_NONE) return false;
+    g_android_hal.media_kind = kind;
+    g_android_hal.media_state = NOKIA_MEDIA_STOPPED;
+    g_android_hal.media_pos_ms = 0ULL;
+    return true;
+}
+
+static bool android_media_play(void* ctx) {
+    (void)ctx;
+    if (g_android_hal.media_kind == NOKIA_MEDIA_NONE) return false;
+    g_android_hal.media_state = NOKIA_MEDIA_PLAYING;
+    return true;
+}
+
+static bool android_media_pause(void* ctx) {
+    (void)ctx;
+    if (g_android_hal.media_state != NOKIA_MEDIA_PLAYING) return false;
+    g_android_hal.media_state = NOKIA_MEDIA_PAUSED;
+    return true;
+}
+
+static void android_media_stop(void* ctx) {
+    (void)ctx;
+    g_android_hal.media_state = NOKIA_MEDIA_STOPPED;
+    g_android_hal.media_pos_ms = 0ULL;
+}
+
+static bool android_media_seek(void* ctx, uint64_t position_ms) {
+    (void)ctx;
+    g_android_hal.media_pos_ms = position_ms;
+    return true;
+}
+
+static void android_media_volume(void* ctx, uint8_t percent) {
+    (void)ctx;
+    g_android_hal.media_volume = percent > 100 ? 100 : percent;
+}
+
+static void android_media_muted(void* ctx, bool muted) {
+    (void)ctx;
+    g_android_hal.media_muted = muted;
+}
+
+static NokiaMediaState android_media_state(void* ctx) {
+    (void)ctx;
+    return g_android_hal.media_state;
+}
+
+static uint64_t android_media_pos(void* ctx) {
+    (void)ctx;
+    return g_android_hal.media_pos_ms;
+}
+
+static uint64_t android_media_dur(void* ctx) {
+    (void)ctx;
+    return g_android_hal.media_dur_ms;
+}
+
+static int32_t android_media_thumb(void* ctx, const char* path, uint32_t* out_rgba, int32_t w, int32_t h) {
+    (void)ctx; (void)path; (void)out_rgba; (void)w; (void)h;
+    return -1; /* Handled by Android host MediaMetadataRetriever */
+}
+
+/* --- 9. Camera HAL (delegated to Android APK CameraX host) --- */
+static bool android_cam_available(void* ctx) {
+    (void)ctx;
+    return true;
+}
+
+static bool android_cam_open(void* ctx, bool front_lens) {
+    (void)ctx;
+    g_android_hal.camera_open = true;
+    g_android_hal.camera_front = front_lens;
+    return true;
+}
+
+static void android_cam_close(void* ctx) {
+    (void)ctx;
+    g_android_hal.camera_open = false;
+    g_android_hal.camera_recording = false;
+}
+
+static bool android_cam_photo(void* ctx, const char* out_path) {
+    (void)ctx;
+    return g_android_hal.camera_open && out_path && out_path[0];
+}
+
+static bool android_cam_start_rec(void* ctx, const char* out_path) {
+    (void)ctx;
+    if (!g_android_hal.camera_open || !out_path || !out_path[0]) return false;
+    g_android_hal.camera_recording = true;
+    return true;
+}
+
+static bool android_cam_stop_rec(void* ctx) {
+    (void)ctx;
+    g_android_hal.camera_recording = false;
+    return true;
+}
+
+static void android_cam_zoom(void* ctx, float zoom_ratio) {
+    (void)ctx;
+    g_android_hal.camera_zoom = zoom_ratio < 1.0f ? 1.0f : (zoom_ratio > 8.0f ? 8.0f : zoom_ratio);
+}
+
+static bool android_cam_switch(void* ctx, bool front_lens) {
+    (void)ctx;
+    g_android_hal.camera_front = front_lens;
+    return true;
+}
+
+static void android_cam_filter(void* ctx, NokiaCameraFilter filter) {
+    (void)ctx;
+    g_android_hal.camera_filter = filter;
+}
+
+static void android_cam_wb(void* ctx, NokiaCameraWhiteBalance wb) {
+    (void)ctx;
+    g_android_hal.camera_wb = wb;
+}
+
+static void android_cam_night(void* ctx, bool enabled) {
+    (void)ctx;
+    g_android_hal.camera_night = enabled;
+}
+
+static void android_cam_flash(void* ctx, bool enabled) {
+    (void)ctx;
+    g_android_hal.camera_flash = enabled;
+}
+
+/* --- 10. Mail / Gmail WebApp HAL --- */
+static NokiaMailAppMode android_mail_get_mode(void* ctx) {
+    (void)ctx;
+    return g_android_hal.mail_mode;
+}
+
+static bool android_mail_set_mode(void* ctx, NokiaMailAppMode mode) {
+    (void)ctx;
+    g_android_hal.mail_mode = mode;
+    return true;
+}
+
+static bool android_mail_has_session_cookie(void* ctx, const char* raw_cookie_header) {
+    (void)ctx;
+    if (!raw_cookie_header || !raw_cookie_header[0]) return false;
+    return strstr(raw_cookie_header, "SID=") != NULL ||
+           strstr(raw_cookie_header, "HSID=") != NULL ||
+           strstr(raw_cookie_header, "APISID=") != NULL ||
+           strstr(raw_cookie_header, "SAPISID=") != NULL ||
+           strstr(raw_cookie_header, "__Secure-1PSID=") != NULL ||
+           strstr(raw_cookie_header, "__Secure-3PSID=") != NULL;
+}
+
+static bool android_mail_is_trusted_origin(void* ctx, const char* url) {
+    (void)ctx;
+    if (!url || strncmp(url, "https://", 8) != 0) return false;
+    return strstr(url, "https://mail.google.com") == url ||
+           strstr(url, "https://accounts.google.com") == url ||
+           strstr(url, "https://myaccount.google.com") == url ||
+           strstr(url, "https://www.google.com") == url;
+}
+
 NokiaHalDevice nokia_hal_create_platform_device(void) {
     NokiaHalDevice dev;
     memset(&dev, 0, sizeof(dev));
@@ -178,5 +390,40 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.timer.monotonic_ms = android_timer_monotonic_ms;
     dev.timer.epoch_ms = android_timer_epoch_ms;
     dev.timer.sleep_ms = android_timer_sleep_ms;
+
+    dev.usb.is_connected = android_usb_connected;
+    dev.usb.is_data_cable = android_usb_data_cable;
+    dev.usb.get_mode = android_usb_get_mode;
+    dev.usb.set_mode = android_usb_set_mode;
+
+    dev.media.open = android_media_open;
+    dev.media.play = android_media_play;
+    dev.media.pause = android_media_pause;
+    dev.media.stop = android_media_stop;
+    dev.media.seek_ms = android_media_seek;
+    dev.media.set_volume = android_media_volume;
+    dev.media.set_muted = android_media_muted;
+    dev.media.get_state = android_media_state;
+    dev.media.get_position_ms = android_media_pos;
+    dev.media.get_duration_ms = android_media_dur;
+    dev.media.extract_thumbnail = android_media_thumb;
+
+    dev.camera.is_available = android_cam_available;
+    dev.camera.open = android_cam_open;
+    dev.camera.close = android_cam_close;
+    dev.camera.capture_photo = android_cam_photo;
+    dev.camera.start_recording = android_cam_start_rec;
+    dev.camera.stop_recording = android_cam_stop_rec;
+    dev.camera.set_zoom = android_cam_zoom;
+    dev.camera.switch_lens = android_cam_switch;
+    dev.camera.set_filter = android_cam_filter;
+    dev.camera.set_white_balance = android_cam_wb;
+    dev.camera.set_night_mode = android_cam_night;
+    dev.camera.set_flash = android_cam_flash;
+
+    dev.mail.get_mode = android_mail_get_mode;
+    dev.mail.set_mode = android_mail_set_mode;
+    dev.mail.has_session_cookie = android_mail_has_session_cookie;
+    dev.mail.is_trusted_origin = android_mail_is_trusted_origin;
     return dev;
 }

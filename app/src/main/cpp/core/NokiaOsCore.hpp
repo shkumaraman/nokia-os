@@ -5,6 +5,9 @@
 #include <mutex>
 #include <string>
 #include "NokiaDisplayEngine.hpp"
+#include "NokiaCameraService.hpp"
+#include "NokiaFileManagerService.hpp"
+#include "NokiaMailService.hpp"
 #include "../hal/nokia_hal.h"
 
 namespace nokia {
@@ -54,6 +57,7 @@ public:
     // Keypad / Input HAL delegation
     void pushKey(NokiaKeyCode code, bool pressed);
     bool pollKey(NokiaHalKeyEvent& outEvent);
+    bool handleStandbyKey(NokiaKeyCode code, bool isLongPress);
     [[nodiscard]] uint64_t totalKeyEvents() const;
 
     // Audio / Power / Storage / Timer HAL delegation
@@ -65,6 +69,118 @@ public:
     [[nodiscard]] uint8_t batteryPercent() const;
     [[nodiscard]] bool isCharging() const;
     [[nodiscard]] uint64_t uptimeMs() const;
+
+    // Mail / Gmail WebApp OS Service
+    [[nodiscard]] NokiaMailAppMode mailMode() const;
+    void setMailMode(NokiaMailAppMode mode);
+    [[nodiscard]] std::string mailInboxUrl() const;
+    [[nodiscard]] std::string mailAccountUrl() const;
+    [[nodiscard]] std::string mailComposeUrl(
+        const std::string& to,
+        const std::string& subject,
+        const std::string& body
+    ) const;
+    [[nodiscard]] bool isTrustedGmailUrl(const std::string& url) const;
+    [[nodiscard]] bool hasGoogleSessionCookie(const std::string& rawCookieHeader) const;
+
+    // Media playback HAL delegation (Audio & Video Player)
+    bool mediaOpen(const char* path, NokiaMediaKind kind);
+    bool mediaPlay();
+    bool mediaPause();
+    void mediaStop();
+    bool mediaSeekMs(uint64_t positionMs);
+    void mediaSetVolume(uint8_t percent);
+    void mediaSetMuted(bool muted);
+    [[nodiscard]] NokiaMediaState mediaState() const;
+    [[nodiscard]] uint64_t mediaPositionMs() const;
+    [[nodiscard]] uint64_t mediaDurationMs() const;
+
+    // Camera HAL + Nokia S40 OS Camera Service delegation (V4L2 on Linux / CameraX in Android APK host)
+    [[nodiscard]] bool cameraAvailable() const;
+    bool cameraOpen(bool frontLens, NokiaCameraMode mode = NOKIA_CAMERA_STILL);
+    void cameraClose();
+    bool cameraCapturePhoto(const char* outPath);
+    bool cameraStartRecording(const char* outPath);
+    bool cameraStopRecording();
+    float cameraSetZoom(float zoomRatio);
+    float cameraAdjustZoom(float delta);
+    bool cameraSwitchLens(bool frontLens);
+    bool cameraSetMode(NokiaCameraMode mode);
+    NokiaCameraFilter cameraCycleFilter();
+    NokiaCameraQuality cameraCycleQuality();
+    NokiaCameraSize cameraCycleSize();
+    NokiaCameraWhiteBalance cameraCycleWhiteBalance();
+    int32_t cameraCycleTimer();
+    bool cameraToggleNightMode();
+    void cameraSetGrid(bool enabled);
+    bool cameraToggleGrid();
+    bool cameraToggleSounds();
+    void cameraSetFlash(bool enabled);
+    CameraKeyAction handleCameraKey(NokiaKeyCode code);
+    [[nodiscard]] NokiaCameraState cameraState() const;
+
+    // File Manager OS Service delegation
+    void fsSetStorageRoot(NokiaStorageVolume volume, const std::string& rootPath, bool mounted);
+    [[nodiscard]] bool fsIsStorageMounted(NokiaStorageVolume volume) const;
+    [[nodiscard]] std::string fsStorageRoot(NokiaStorageVolume volume) const;
+    [[nodiscard]] std::vector<NokiaFsEntry> fsListEntries(
+        NokiaStorageVolume volume,
+        const std::string& relPath,
+        FileSortOrder sortOrder = FileSortOrder::DATE,
+        const std::string& searchQuery = ""
+    ) const;
+    [[nodiscard]] NokiaVolumeStats fsVolumeStats(NokiaStorageVolume volume) const;
+    bool fsCreateFolder(
+        NokiaStorageVolume volume,
+        const std::string& parentRelPath,
+        const std::string& folderName,
+        std::string& outRelPath
+    ) const;
+    bool fsRenameEntry(
+        NokiaStorageVolume volume,
+        const std::string& relPath,
+        const std::string& newName,
+        std::string& outNewRelPath
+    ) const;
+    bool fsCopyEntry(
+        NokiaStorageVolume srcVolume,
+        const std::string& srcRelPath,
+        NokiaStorageVolume dstVolume,
+        const std::string& dstParentRelPath,
+        const std::string& preferredName,
+        std::string& outDestRelPath
+    ) const;
+    bool fsMoveEntry(
+        NokiaStorageVolume srcVolume,
+        const std::string& srcRelPath,
+        NokiaStorageVolume dstVolume,
+        const std::string& dstParentRelPath,
+        std::string& outDestRelPath
+    ) const;
+    bool fsDeleteEntry(NokiaStorageVolume volume, const std::string& relPath) const;
+    bool fsWriteTextFile(
+        NokiaStorageVolume volume,
+        const std::string& parentRelPath,
+        const std::string& fileName,
+        const std::string& content,
+        std::string& outRelPath
+    ) const;
+    void fsSetClipboard(
+        FileClipboardOp op,
+        NokiaStorageVolume sourceVolume,
+        const std::string& sourceRelPath,
+        const std::string& displayName,
+        bool isDirectory
+    );
+    void fsClearClipboard();
+    [[nodiscard]] NokiaFileClipboard fsClipboard() const;
+    bool fsPasteClipboard(
+        NokiaStorageVolume dstVolume,
+        const std::string& dstParentRelPath,
+        std::string& outDestRelPath
+    );
+    [[nodiscard]] FileSortOrder fsSortOrder() const;
+    FileSortOrder fsCycleSortOrder();
 
     // Hardware-agnostic RGBA_8888 compositor renderer (pixel order: R,G,B,A in memory)
     void renderAdaptiveCanvas(
@@ -89,6 +205,9 @@ private:
     NokiaHalDevice hal_{};
     NokiaHalKeyQueue keyQueue_{};
     DisplayMetrics activeMetrics_{};
+    NokiaCameraService cameraService_{};
+    NokiaFileManagerService fileService_{};
+    NokiaMailService mailService_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

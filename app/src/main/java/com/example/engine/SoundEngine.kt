@@ -38,10 +38,23 @@ class SoundEngine(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var melodyJob: Job? = null
+    private var musicProgressJob: Job? = null
     private var keyToneJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private val playerLock = Any()
     private val playbackToken = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var musicActive: Boolean = false
+    @Volatile
+    private var musicPaused: Boolean = false
+    @Volatile
+    private var activeMusicToken: Long = -1L
+    @Volatile
+    private var onMusicInterrupted: (() -> Unit)? = null
+
+    fun setMusicInterruptedListener(listener: (() -> Unit)?) {
+        onMusicInterrupted = listener
+    }
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -158,7 +171,7 @@ class SoundEngine(private val context: Context) {
         vibrateOn: Boolean = false,
         ringingType: String = "Ringing"
     ) {
-        stopMelody()
+        stopMelody(notifyMusicInterrupted = true)
         if (ringingType == "Silent" || (volumeLevel <= 0 && !vibrateOn)) {
             if (vibrateOn) vibrate(220L, true)
             return
@@ -235,12 +248,40 @@ class SoundEngine(private val context: Context) {
         if (silent) return
         val realPath = path.removePrefix("file://")
         val file = java.io.File(realPath)
+        if (!file.exists() || file.length() == 0L) return
+        playMusicFile(
+            path = realPath,
+            volumePercent = 85,
+            silent = false,
+            onPrepared = {},
+            onProgress = { _, _ -> },
+            onCompleted = {},
+            onError = {}
+        )
+    }
+
+    fun isMusicSessionActive(): Boolean = synchronized(playerLock) {
+        musicActive && mediaPlayer != null && activeMusicToken == playbackToken.get()
+    }
+
+    fun playMusicFile(
+        path: String,
+        volumePercent: Int,
+        silent: Boolean = false,
+        onPrepared: (durationMs: Int) -> Unit,
+        onProgress: (positionMs: Int, durationMs: Int) -> Unit,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        stopMelody()
+        val realPath = path.removePrefix("file://")
+        val file = java.io.File(realPath)
         if (!file.exists() || file.length() == 0L) {
-            playMusicPreview("synth_nordic")
+            onError("Audio file missing or empty")
             return
         }
-        stopMelody()
         val token = playbackToken.incrementAndGet()
+        val vol = if (silent) 0f else (volumePercent.coerceIn(0, 100) / 100f)
         melodyJob = scope.launch {
             var mp: MediaPlayer? = null
             try {
@@ -252,48 +293,190 @@ class SoundEngine(private val context: Context) {
                             .build()
                     )
                     setDataSource(realPath)
-                    setVolume(0.85f, 0.85f)
+                    setVolume(vol, vol)
                     prepare()
                 }
                 if (!isActive || playbackToken.get() != token) {
-                    mp.release()
+                    runCatching { mp.release() }
                     return@launch
                 }
+                val durationMs = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
                 synchronized(playerLock) {
                     if (playbackToken.get() != token) {
-                        mp.release()
+                        runCatching { mp.release() }
                         return@launch
                     }
                     releasePlayerLocked()
                     mediaPlayer = mp
+                    musicActive = true
+                    musicPaused = false
+                    activeMusicToken = token
                 }
                 mp.setOnCompletionListener { finished ->
-                    synchronized(playerLock) {
-                        if (mediaPlayer === finished) mediaPlayer = null
+                    val shouldNotify = synchronized(playerLock) {
+                        val matches = mediaPlayer === finished && activeMusicToken == token
+                        if (matches) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                        matches
                     }
+                    musicProgressJob?.cancel()
+                    musicProgressJob = null
                     runCatching { finished.release() }
-                }
-                mp.setOnErrorListener { failed, _, _ ->
-                    synchronized(playerLock) {
-                        if (mediaPlayer === failed) mediaPlayer = null
+                    if (shouldNotify) {
+                        onCompleted()
                     }
+                }
+                mp.setOnErrorListener { failed, what, extra ->
+                    val shouldNotify = synchronized(playerLock) {
+                        val matches = mediaPlayer === failed && activeMusicToken == token
+                        if (matches) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                        matches
+                    }
+                    musicProgressJob?.cancel()
+                    musicProgressJob = null
                     runCatching { failed.release() }
+                    if (shouldNotify) {
+                        onError("Playback error ($what/$extra)")
+                    }
                     true
                 }
-                mp.start()
-            } catch (_: Exception) {
+                synchronized(playerLock) {
+                    if (mediaPlayer === mp && playbackToken.get() == token) {
+                        mp.start()
+                    } else {
+                        runCatching { mp.release() }
+                        return@launch
+                    }
+                }
+                onPrepared(durationMs)
+                startMusicProgressLoop(token, onProgress)
+            } catch (e: Exception) {
                 runCatching { mp?.release() }
-                playMusicPreview("synth_nordic")
+                if (playbackToken.get() == token) {
+                    synchronized(playerLock) {
+                        if (activeMusicToken == token) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                    }
+                    onError(e.message?.take(60) ?: "Cannot play audio format")
+                }
             }
         }
     }
 
-    fun stopMelody() {
+    private fun startMusicProgressLoop(
+        token: Long,
+        onProgress: (positionMs: Int, durationMs: Int) -> Unit
+    ) {
+        musicProgressJob?.cancel()
+        musicProgressJob = scope.launch {
+            while (isActive && playbackToken.get() == token && musicActive && !musicPaused) {
+                val pair = synchronized(playerLock) {
+                    val mp = mediaPlayer
+                    if (mp != null && musicActive && !musicPaused && activeMusicToken == token) {
+                        runCatching { mp.currentPosition.coerceAtLeast(0) to mp.duration.coerceAtLeast(0) }.getOrNull()
+                    } else null
+                }
+                if (pair != null) {
+                    onProgress(pair.first, pair.second)
+                }
+                delay(300L)
+            }
+        }
+    }
+
+    fun pauseMusic(): Int? {
+        musicProgressJob?.cancel()
+        musicProgressJob = null
+        return synchronized(playerLock) {
+            val mp = mediaPlayer
+            if (mp != null && musicActive && activeMusicToken == playbackToken.get()) {
+                runCatching {
+                    if (mp.isPlaying) mp.pause()
+                    musicPaused = true
+                    mp.currentPosition.coerceAtLeast(0)
+                }.getOrNull()
+            } else null
+        }
+    }
+
+    fun resumeMusic(onProgress: (positionMs: Int, durationMs: Int) -> Unit): Boolean {
+        val token = synchronized(playerLock) {
+            val mp = mediaPlayer
+            if (mp != null && musicActive && musicPaused && activeMusicToken == playbackToken.get()) {
+                val ok = runCatching {
+                    mp.start()
+                    musicPaused = false
+                }.isSuccess
+                if (ok) activeMusicToken else -1L
+            } else -1L
+        }
+        if (token > 0L) {
+            startMusicProgressLoop(token, onProgress)
+            return true
+        }
+        return false
+    }
+
+    fun seekMusicBy(deltaMs: Int): Pair<Int, Int>? = synchronized(playerLock) {
+        val mp = mediaPlayer
+        if (mp != null && musicActive && activeMusicToken == playbackToken.get()) {
+            runCatching {
+                val dur = mp.duration.coerceAtLeast(0)
+                val target = (mp.currentPosition + deltaMs).coerceIn(0, dur)
+                mp.seekTo(target)
+                target to dur
+            }.getOrNull()
+        } else null
+    }
+
+    fun seekMusicTo(posMs: Int): Pair<Int, Int>? = synchronized(playerLock) {
+        val mp = mediaPlayer
+        if (mp != null && musicActive && activeMusicToken == playbackToken.get()) {
+            runCatching {
+                val dur = mp.duration.coerceAtLeast(0)
+                val target = posMs.coerceIn(0, dur)
+                mp.seekTo(target)
+                target to dur
+            }.getOrNull()
+        } else null
+    }
+
+    fun setMusicVolume(volumePercent: Int, silent: Boolean = false) {
+        val vol = if (silent) 0f else (volumePercent.coerceIn(0, 100) / 100f)
+        synchronized(playerLock) {
+            val mp = mediaPlayer
+            if (mp != null && musicActive && activeMusicToken == playbackToken.get()) {
+                runCatching { mp.setVolume(vol, vol) }
+            }
+        }
+    }
+
+    fun stopMelody(notifyMusicInterrupted: Boolean = false) {
         playbackToken.incrementAndGet()
+        musicProgressJob?.cancel()
+        musicProgressJob = null
         melodyJob?.cancel()
         melodyJob = null
-        synchronized(playerLock) {
+        val wasMusicActive = synchronized(playerLock) {
+            val active = musicActive
             releasePlayerLocked()
+            active
+        }
+        if (notifyMusicInterrupted && wasMusicActive) {
+            onMusicInterrupted?.invoke()
         }
     }
 
@@ -392,6 +575,9 @@ class SoundEngine(private val context: Context) {
     private fun releasePlayerLocked() {
         val old = mediaPlayer
         mediaPlayer = null
+        musicActive = false
+        musicPaused = false
+        activeMusicToken = -1L
         if (old != null) {
             try {
                 if (old.isPlaying) old.stop()

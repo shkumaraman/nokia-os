@@ -87,6 +87,17 @@ int main() {
     editor.handleEditorKey(NOKIA_KEY_NUM_2, 900); // 'a'
     assert(editor.buffer() == "na");
 
+    // 7. Fullscreen Gmail WebApp Chromium profile & dynamic Windows-style cursor resolution
+    assert(ctrl.openMailApp("https://mail.google.com/"));
+    assert(ctrl.activeAppProfile() == BrowserAppProfile::GMAIL_MAIL_APP);
+    assert(ctrl.activePageInfo().title == "Gmail");
+    assert(NokiaBrowserController::resolveCursorKind(true, false, false) == BrowserCursorKind::LOADING_SPINNER);
+    assert(NokiaBrowserController::resolveCursorKind(true, true, true) == BrowserCursorKind::LOADING_SPINNER);
+    assert(NokiaBrowserController::resolveCursorKind(false, true, true) == BrowserCursorKind::TEXT_IBEAM);
+    assert(NokiaBrowserController::resolveCursorKind(false, true, false) == BrowserCursorKind::TEXT_IBEAM);
+    assert(NokiaBrowserController::resolveCursorKind(false, false, true) == BrowserCursorKind::HAND_POINTER);
+    assert(NokiaBrowserController::resolveCursorKind(false, false, false) == BrowserCursorKind::ARROW);
+
     std::cout << "NokiaBrowser C++20 native tests PASSED\n";
     return 0;
 }

@@ -91,7 +91,7 @@ fun MessagingHomeScreen(
         Triple("Saved items", "${messages.count { it.folder == "SAVED" }}", Icons.Filled.Email) to S40Screen.MessageFolder("SAVED"),
         Triple("Create MMS", "", Icons.Filled.Image) to S40Screen.MessageCompose("MMS"),
         Triple("Audio message", "", Icons.Filled.AudioFile) to S40Screen.MessageCompose("AUDIO"),
-        Triple("E-mail", "${messages.count { it.folder == "EMAIL" }}", Icons.Filled.Email) to S40Screen.MessageFolder("EMAIL"),
+        Triple("E-mail", "${messages.count { it.folder == "EMAIL" }}", Icons.Filled.Email) to S40Screen.MailHome,
         Triple("Flash message", "", Icons.Filled.Email) to S40Screen.MessageCompose("FLASH"),
         Triple("Chat / IM", "", Icons.Filled.Forum) to S40Screen.InstantMessaging,
         Triple("Voice messages", "", Icons.Filled.Voicemail) to S40Screen.VoiceMailbox,
@@ -138,16 +138,24 @@ fun MailHomeScreen(
     settings: S40Settings,
     messages: List<MessageEntity>,
     selectedIndex: Int,
+    hasGoogleSession: Boolean = false,
     onSelect: (Int) -> Unit,
     onActivateItem: (Int) -> Unit
 ) {
     val emailCount = messages.count { it.folder == "EMAIL" }
     val draftCount = messages.count { it.folder == "DRAFTS" && it.type.equals("EMAIL", ignoreCase = true) }
+    val gmailSubtitle = when {
+        settings.flightMode -> "Flight mode active"
+        !settings.mobileDataEnabled -> "Mobile data off"
+        hasGoogleSession -> "Signed in • Shared w/ Web"
+        else -> "Inbox & Sign in (mail.google.com)"
+    }
     val items = listOf(
-        Triple("Write mail", "Compose local e-mail", Icons.Filled.Edit),
-        Triple("Mailbox", "$emailCount messages", Icons.Filled.AlternateEmail),
-        Triple("Mail drafts", "$draftCount saved", Icons.Filled.Drafts),
-        Triple("Account status", "Local Nokia Mail • Gmail off", Icons.Filled.Info)
+        Triple("Gmail", gmailSubtitle, Icons.Filled.Email),
+        Triple("Compose Gmail", "Write & send via Gmail", Icons.Filled.Edit),
+        Triple("Google Account", if (hasGoogleSession) "Signed in • Synced w/ Web" else "Sign in once for Gmail & Web", Icons.Filled.Inbox),
+        Triple("Local Mailbox", "$emailCount saved • $draftCount drafts", Icons.Filled.AlternateEmail),
+        Triple("Account status", "Gmail Web + Local Mail", Icons.Filled.Info)
     )
     val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
     val listState = rememberLazyListState()

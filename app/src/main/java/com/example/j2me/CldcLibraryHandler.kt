@@ -43,7 +43,11 @@ class CldcLibraryHandler(
             )
             "toString" -> HostCallResult.Handled(JvmConvert.asString(receiver))
             "hashCode" -> HostCallResult.Handled(System.identityHashCode(receiver))
-            "equals" -> HostCallResult.Handled(if (receiver === args.getOrNull(0)) 1 else 0)
+            "equals" -> {
+                val other = args.getOrNull(0)
+                val eq = receiver === other || (receiver is String && other is String && receiver == other)
+                HostCallResult.Handled(if (eq) 1 else 0)
+            }
             "notify", "notifyAll", "wait" -> HostCallResult.Handled(null)
             else -> HostCallResult.NotHandled
         }
@@ -77,6 +81,7 @@ class CldcLibraryHandler(
         }
         "java/lang/Thread" -> handleThread(name, desc, receiver, args, isStatic)
         "java/lang/Throwable", "java/lang/Exception", "java/lang/RuntimeException",
+        "java/lang/SecurityException",
         "java/lang/NullPointerException", "java/lang/IllegalArgumentException",
         "java/lang/ArrayIndexOutOfBoundsException", "java/lang/NumberFormatException",
         "java/io/IOException" -> when (name) {
@@ -97,6 +102,7 @@ class CldcLibraryHandler(
         }
         "java/io/ByteArrayInputStream" -> handleByteArrayIn(name, desc, receiver, args)
         "java/io/DataInputStream" -> handleDataIn(name, desc, receiver, args)
+        "java/io/InputStreamReader", "java/io/Reader" -> handleInputStreamReader(name, receiver, args)
         "java/io/InputStream" -> handleInputStream(name, desc, receiver, args)
         "java/io/ByteArrayOutputStream" -> handleByteArrayOut(name, desc, receiver, args)
         "java/io/DataOutputStream" -> handleDataOut(name, desc, receiver, args)
@@ -105,6 +111,8 @@ class CldcLibraryHandler(
         "java/util/Hashtable" -> handleHashtable(name, desc, receiver, args)
         "java/util/Enumeration" -> handleEnumeration(name, receiver)
         "java/util/Random" -> handleRandom(name, desc, receiver, args)
+        "java/util/Date" -> handleDate(name, receiver, args)
+        "java/util/Calendar" -> handleCalendar(name, receiver, args, isStatic)
         "java/util/Timer" -> when (name) {
             "<init>" -> HostCallResult.Handled(null)
             "schedule", "scheduleAtFixedRate" -> {
@@ -158,7 +166,32 @@ class CldcLibraryHandler(
         }
         val s = JvmConvert.asString(receiver)
         return when (name) {
-            "<init>" -> HostCallResult.Handled(null)
+            "<init>" -> {
+                if (receiver is JvmObject) {
+                    val built = when {
+                        args.isEmpty() -> ""
+                        args[0] is String -> args[0] as String
+                        args[0] is CharArray && args.size >= 3 ->
+                            String(args[0] as CharArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]))
+                        args[0] is CharArray -> String(args[0] as CharArray)
+                        args[0] is ByteArray && args.size >= 4 -> {
+                            val cs = runCatching { java.nio.charset.Charset.forName(JvmConvert.asString(args[3])) }.getOrDefault(Charsets.UTF_8)
+                            String(args[0] as ByteArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]), cs)
+                        }
+                        args[0] is ByteArray && args.size == 3 ->
+                            String(args[0] as ByteArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]), Charsets.UTF_8)
+                        args[0] is ByteArray && args.size == 2 -> {
+                            val cs = runCatching { java.nio.charset.Charset.forName(JvmConvert.asString(args[1])) }.getOrDefault(Charsets.UTF_8)
+                            String(args[0] as ByteArray, cs)
+                        }
+                        args[0] is ByteArray -> String(args[0] as ByteArray, Charsets.UTF_8)
+                        args[0] is JvmObject -> JvmConvert.asString(args[0])
+                        else -> ""
+                    }
+                    receiver.nativeData = built
+                }
+                HostCallResult.Handled(null)
+            }
             "length" -> HostCallResult.Handled(s.length)
             "charAt" -> HostCallResult.Handled(s[JvmConvert.toInt(args[0])].code)
             "substring" -> {
@@ -167,7 +200,11 @@ class CldcLibraryHandler(
                 HostCallResult.Handled(s.substring(start, end))
             }
             "concat" -> HostCallResult.Handled(s + JvmConvert.asString(args[0]))
-            "equals" -> HostCallResult.Handled(if (args[0] is String && s == args[0]) 1 else 0)
+            "equals" -> {
+                val other = args.getOrNull(0)
+                val isStr = other is String || (other as? JvmObject)?.className == "java/lang/String"
+                HostCallResult.Handled(if (isStr && s == JvmConvert.asString(other)) 1 else 0)
+            }
             "equalsIgnoreCase" -> HostCallResult.Handled(if (s.equals(JvmConvert.asString(args[0]), true)) 1 else 0)
             "compareTo" -> HostCallResult.Handled(s.compareTo(JvmConvert.asString(args[0])))
             "startsWith" -> HostCallResult.Handled(if (s.startsWith(JvmConvert.asString(args[0]), if (args.size >= 2) JvmConvert.toInt(args[1]) else 0)) 1 else 0)
@@ -537,6 +574,67 @@ class CldcLibraryHandler(
             "nextFloat" -> HostCallResult.Handled(r.nextFloat())
             "nextDouble" -> HostCallResult.Handled(r.nextDouble())
             "setSeed" -> { r.setSeed(JvmConvert.toLong(args[0])); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleInputStreamReader(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(-1)
+        if (name == "<init>") {
+            val src = (args.getOrNull(0) as? JvmObject)?.nativeData as? InputStream ?: ByteArrayInputStream(ByteArray(0))
+            val charset = if (args.size >= 2) {
+                runCatching { java.nio.charset.Charset.forName(JvmConvert.asString(args[1])) }.getOrDefault(Charsets.UTF_8)
+            } else Charsets.UTF_8
+            obj.nativeData = java.io.InputStreamReader(src, charset)
+            return HostCallResult.Handled(null)
+        }
+        val reader = obj.nativeData as? java.io.Reader ?: return HostCallResult.Handled(-1)
+        return when (name) {
+            "read" -> when {
+                args.isEmpty() -> HostCallResult.Handled(reader.read())
+                args[0] is CharArray && args.size >= 3 -> HostCallResult.Handled(reader.read(args[0] as CharArray, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2])))
+                args[0] is CharArray -> HostCallResult.Handled(reader.read(args[0] as CharArray))
+                else -> HostCallResult.Handled(-1)
+            }
+            "ready" -> HostCallResult.Handled(if (reader.ready()) 1 else 0)
+            "skip" -> HostCallResult.Handled(reader.skip(JvmConvert.toLong(args[0])))
+            "close" -> { reader.close(); HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleDate(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        val date = (obj.nativeData as? java.util.Date) ?: java.util.Date().also { obj.nativeData = it }
+        return when (name) {
+            "<init>" -> {
+                obj.nativeData = if (args.isNotEmpty()) java.util.Date(JvmConvert.toLong(args[0])) else java.util.Date()
+                HostCallResult.Handled(null)
+            }
+            "getTime" -> HostCallResult.Handled(date.time)
+            "setTime" -> { date.time = JvmConvert.toLong(args[0]); HostCallResult.Handled(null) }
+            "toString" -> HostCallResult.Handled(date.toString())
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleCalendar(name: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult {
+        if (isStatic && name == "getInstance") {
+            return HostCallResult.Handled(JvmObject("java/util/Calendar", nativeData = java.util.Calendar.getInstance()))
+        }
+        val cal = (receiver as? JvmObject)?.nativeData as? java.util.Calendar ?: java.util.Calendar.getInstance()
+        return when (name) {
+            "get" -> HostCallResult.Handled(cal.get(JvmConvert.toInt(args[0])))
+            "set" -> {
+                if (args.size >= 2) cal.set(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]))
+                HostCallResult.Handled(null)
+            }
+            "getTime" -> HostCallResult.Handled(JvmObject("java/util/Date", nativeData = cal.time))
+            "setTime" -> {
+                val d = (args.getOrNull(0) as? JvmObject)?.nativeData as? java.util.Date
+                if (d != null) cal.time = d
+                HostCallResult.Handled(null)
+            }
             else -> HostCallResult.NotHandled
         }
     }

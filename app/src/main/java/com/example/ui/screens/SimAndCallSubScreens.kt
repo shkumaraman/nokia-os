@@ -203,7 +203,7 @@ fun SimServicesAppScreen(
     val safeIdx = if (items.isEmpty()) 0 else selectedIndex.coerceIn(0, items.lastIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(safeIdx, items.size) { if (items.isNotEmpty()) listState.ensureVisibleItem(safeIdx) }
-    val opName = simInfo.operatorLabel.ifBlank { settings.operatorName.ifBlank { "Carrier" } }
+    val opName = simInfo.operatorLabel.ifBlank { "No service" }
 
     Column(
         modifier = Modifier

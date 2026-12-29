@@ -230,4 +230,50 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
     browserController().updateFocusNodes(std::move(nodes));
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeOpenMailApp(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring gmailUrl
+) {
+    std::string target = "https://mail.google.com/";
+    if (gmailUrl) {
+        const char* chars = env->GetStringUTFChars(gmailUrl, nullptr);
+        if (chars) {
+            if (chars[0] != '\0') target = chars;
+            env->ReleaseStringUTFChars(gmailUrl, chars);
+        }
+    }
+    const bool ok = browserController().openMailApp(target);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSetAppProfile(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint profileId
+) {
+    const auto profile = (profileId == static_cast<jint>(nokia::browser::BrowserAppProfile::GMAIL_MAIL_APP))
+        ? nokia::browser::BrowserAppProfile::GMAIL_MAIL_APP
+        : nokia::browser::BrowserAppProfile::STANDARD_WEB;
+    browserController().setAppProfile(profile);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeResolveCursorKind(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean isLoading,
+    jboolean isEditable,
+    jboolean isInteractive
+) {
+    const auto kind = nokia::browser::NokiaBrowserController::resolveCursorKind(
+        isLoading == JNI_TRUE,
+        isEditable == JNI_TRUE,
+        isInteractive == JNI_TRUE
+    );
+    return static_cast<jint>(kind);
+}
+
 } // extern "C"

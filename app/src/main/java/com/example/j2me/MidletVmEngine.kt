@@ -45,7 +45,9 @@ class MidletVmEngine(
     private val onVibrate: (Long) -> Unit,
     private val onBeep: (Double, Int) -> Unit,
     private val onSaveRms: (String, String) -> Unit,
-    private val onDestroyed: () -> Unit
+    private val onDestroyed: () -> Unit,
+    private val onCheckPermission: (String) -> Int = { 0 },
+    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) }
 ) {
     private val _frameBitmap = MutableStateFlow<Bitmap?>(null)
     val frameBitmap: StateFlow<Bitmap?> = _frameBitmap.asStateFlow()
@@ -80,6 +82,9 @@ class MidletVmEngine(
             try {
                 val jarLoader = JarClassLoader(jarFile)
                 loader = jarLoader
+                if (jarLoader.loadError != null) {
+                    throw IllegalStateException(jarLoader.loadError)
+                }
                 val mainClass = jarLoader.mainMidletClass
                     ?: throw IllegalStateException("No MIDlet-1 class found in JAR")
                 val midpBridge = MidpRuntimeBridge(
@@ -101,7 +106,9 @@ class MidletVmEngine(
                     onLoadRms = ::loadRmsStore,
                     onSaveRms = ::saveRmsStore,
                     onDestroyRequested = { stop() },
-                    onLog = { /* sandboxed stdout */ }
+                    onLog = { /* sandboxed stdout */ },
+                    onCheckPermission = onCheckPermission,
+                    onRequestPermission = onRequestPermission
                 )
                 bridge = midpBridge
                 val vm = JvmInterpreter(jarLoader, midpBridge)

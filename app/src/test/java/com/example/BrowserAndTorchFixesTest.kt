@@ -283,4 +283,118 @@ class BrowserAndTorchFixesTest {
         dlg?.onConfirmText?.invoke("nokia s40")
         assertEquals("nokia s40", vm.browserInjectTextEvent.value?.second)
     }
+
+    @Test
+    fun hardwareRepeatUpHoldTogglesTorchViaNokiaS40OsCore() {
+        com.example.nativeos.NokiaNativeBridge.setTorch(false)
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        assertFalse(vm.torchEnabled.value)
+        // Hardware keyboard hold arrives with isRepeat = true when repeat >= 4
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        assertTrue("Hardware DPAD_UP hold should turn torch ON", vm.torchEnabled.value)
+        assertTrue("Nokia S40 OS core torch state must sync ON", com.example.nativeos.NokiaNativeBridge.isTorchOn())
+
+        // Subsequent repeat ticks must not toggle again until release
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        assertTrue(vm.torchEnabled.value)
+
+        vm.onKeyRelease(S40Key.DPAD_UP)
+        vm.onKeyLongPress(S40Key.DPAD_UP, isRepeat = true)
+        assertFalse("Second hardware hold should turn torch OFF", vm.torchEnabled.value)
+        assertFalse("Nokia S40 OS core torch state must sync OFF", com.example.nativeos.NokiaNativeBridge.isTorchOn())
+    }
+
+    @Test
+    fun gmailWebViewMailAppModeAndNokiaOsMailHelpersWork() {
+        val composeUrl = com.example.nativeos.NokiaNativeBridge.composeGmailUrl(
+            to = "friend@gmail.com",
+            subject = "Hello Nokia",
+            body = "Sent from 112FE"
+        )
+        assertTrue(composeUrl.startsWith("https://mail.google.com/mail/?view=cm&fs=1"))
+        assertTrue(composeUrl.contains("to=friend%40gmail.com"))
+        assertTrue(composeUrl.contains("su=Hello%20Nokia"))
+        assertTrue(composeUrl.contains("body=Sent%20from%20112FE"))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.isGmailComposeUrl(composeUrl))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl(composeUrl))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.isGoogleSignInUrl("https://accounts.google.com/v3/signin"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl("http://mail.google.com/"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl("https://evil.example.com/mail.google.com"))
+
+        assertTrue(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("SID=abc123; HSID=xyz"))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("__Secure-1PSID=tok; Path=/"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("NID=only; CONSENT=YES+"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie(""))
+
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        vm.openGmailInbox()
+        val mailView = vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView
+        assertTrue(mailView.isMailApp)
+        assertEquals("https://mail.google.com/", mailView.initialUrl)
+
+        // Pressing UP inside Gmail WebView must not focus a browser URL bar
+        vm.updateBrowserScrollY(0)
+        com.example.browser.NokiaBrowserFacade.setUrlBarFocused(false)
+        vm.handleBrowserPageKey(S40Key.DPAD_UP, isLongPress = false, repeatTicks = 0)
+        assertFalse(vm.browserUrlBarFocused.value)
+
+        // Password field inside Google Sign-In masks input
+        vm.openBrowserEditableInputDialog("Enter your password")
+        assertTrue(vm.dialog.value?.isPassword == true)
+        vm.dismissDialog()
+
+        // Share EMAIL routes to Gmail Compose WebView when online with no attachment
+        vm.setSetting("mobile_data_enabled", "true")
+        vm.setSetting("flight_mode", "false")
+        val deadline1 = System.currentTimeMillis() + 2000L
+        while ((!vm.settings.value.mobileDataEnabled || vm.settings.value.flightMode) && System.currentTimeMillis() < deadline1) {
+            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+        }
+        com.example.platform.NokiaShare.shareText("Meet at 6pm", title = "Plan")
+        vm.executeShareTarget(com.example.platform.ShareTarget.EMAIL)
+        val sharedCompose = vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView
+        assertTrue(sharedCompose.isMailApp)
+        assertTrue(sharedCompose.initialUrl.contains("view=cm"))
+
+        // Offline fallback routes Share EMAIL to local MessageCompose("EMAIL")
+        vm.setSetting("mobile_data_enabled", "false")
+        val deadline2 = System.currentTimeMillis() + 2000L
+        while (vm.settings.value.mobileDataEnabled && System.currentTimeMillis() < deadline2) {
+            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+        }
+        com.example.platform.NokiaShare.shareText("Offline draft", title = "Note")
+        vm.executeShareTarget(com.example.platform.ShareTarget.EMAIL)
+        val offlineCompose = vm.currentScreen.value as com.example.model.S40Screen.MessageCompose
+        assertEquals("EMAIL", offlineCompose.type)
+    }
+
+    @Test
+    fun noImeWebViewBlocksSystemKeyboardAndMailAppHasNoHeader() {
+        val webView = com.example.browser.ui.NoImeWebView(app)
+        assertFalse("WebView must never report itself as an Android text editor", webView.onCheckIsTextEditor())
+        assertNull("WebView must return null InputConnection so phone keyboard never opens", webView.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+        assertFalse(webView.isFocusableInTouchMode)
+
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        vm.openGmailInbox()
+        vm.onKeyPress(S40Key.NUM_0)
+        assertTrue(
+            "Pressing 0 inside Gmail must keep fullscreen Gmail active instead of opening browser URL bar",
+            vm.currentScreen.value is com.example.model.S40Screen.WebBrowserView &&
+                (vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView).isMailApp
+        )
+        assertTrue(com.example.browser.NokiaBrowserFacade.openMailApp("https://mail.google.com/"))
+    }
 }
