@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/nokia_os_banner.jpg" alt="Nokia OS — Series 40 • C++20 Core • J2ME" width="100%" />
+</p>
+
 # Nokia OS (Nokia 112FE — Series 40)
 
 A keypad-driven **Nokia OS (Nokia Series 40 / S40)** operating system modelled on the Nokia 112FE — built with a portable **C++20 Core + C17 HAL** (`hal/nokia_hal.h`, Linux sysfs/evdev & Android host backends) and a Jetpack Compose / Room / WebView runtime environment. Designed so the OS UI stays self-contained inside Nokia OS and never bounces users out to Android Settings.
