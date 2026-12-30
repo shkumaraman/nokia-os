@@ -916,7 +916,7 @@ fun EmergencyAlertsSettingsScreen(
                 if (row.checked != null) {
                     Switch(
                         checked = row.checked,
-                        onCheckedChange = if (row.lockedOn) null else { { onSelect(idx); row.onActivate() } },
+                        onCheckedChange = if (row.lockedOn) ({}) else { { onSelect(idx); row.onActivate() } },
                         enabled = !row.lockedOn,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
@@ -1004,6 +1004,94 @@ fun EmergencyAlertsHistoryScreen(
 }
 
 @Composable
+fun LanguagePickerScreen(
+    settings: S40Settings,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onApply: (S40Language) -> Unit
+) {
+    val languages = S40Language.entries
+    val safeIdx = selectedIndex.coerceIn(0, languages.lastIndex)
+    val listState = rememberLazyListState()
+    LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+    ) {
+        Text(
+            text = "22 Indian languages + International (${languages.size})",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = settings.theme.textSecondary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("language_picker_list")
+        ) {
+            itemsIndexed(languages, key = { _, it -> it.code }) { idx, lang ->
+                val isSel = idx == safeIdx
+                val isCurrent = lang == settings.language
+                val rowBg = if (isSel) {
+                    Brush.verticalGradient(listOf(settings.theme.highlightTop, settings.theme.highlightBottom))
+                } else {
+                    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(rowBg)
+                        .clickable {
+                            onSelect(idx)
+                            onApply(lang)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("language_item_${lang.code}"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = lang.label,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (isSel || isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSel) Color.White else settings.theme.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(lang.englishName)
+                                if (lang.isIndian) append(" • India")
+                                if (lang.isRtl) append(" • RTL")
+                            },
+                            fontSize = 10.5.sp,
+                            color = if (isSel) Color.White.copy(alpha = 0.85f) else settings.theme.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isCurrent) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Selected language",
+                            tint = if (isSel) Color.White else settings.theme.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun S40RenderSettingsScreen(
     screen: S40Screen,
     settings: S40Settings,
@@ -1012,6 +1100,16 @@ fun S40RenderSettingsScreen(
     vm: com.example.viewmodel.S40ViewModel
 ) {
     when (screen) {
+        is S40Screen.LanguagePicker -> LanguagePickerScreen(
+            settings = settings,
+            selectedIndex = selectedIndex,
+            onSelect = { vm.setSelectedIndex(it) },
+            onApply = { lang ->
+                vm.setSetting("language", lang.code)
+                vm.showToast("${lang.englishName}: ${lang.label}", 1000L)
+                vm.navigateBack()
+            }
+        )
         is S40Screen.EmergencyAlertsSettings -> EmergencyAlertsSettingsScreen(
             settings = settings,
             historyCount = emergencyAlertHistory.size,

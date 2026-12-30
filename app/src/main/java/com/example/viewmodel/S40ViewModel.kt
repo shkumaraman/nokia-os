@@ -308,6 +308,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _keyguardLocked = MutableStateFlow(false)
     val keyguardLocked: StateFlow<Boolean> = _keyguardLocked.asStateFlow()
+    private val _lockedEmergencyBuffer = MutableStateFlow("")
+    val lockedEmergencyBuffer: StateFlow<String> = _lockedEmergencyBuffer.asStateFlow()
     private var menuPressedAt = 0L
 
     private val _lastPressedKey = MutableStateFlow<S40Key?>(null)
@@ -2667,15 +2669,56 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Keyguard locked state
+        // Keyguard locked state (classic Nokia S40: emergency numbers like 112/100/101/102/108 can still be dialed!)
         if (_keyguardLocked.value) {
-            if (key == S40Key.SOFT_LEFT) {
-                menuPressedAt = System.currentTimeMillis()
-                showToast("Now press * to unlock")
-            } else if (key == S40Key.STAR && System.currentTimeMillis() - menuPressedAt < 2500L) {
-                unlockKeypadWithSecurityCheck()
-            } else {
-                showToast("Keypad locked. Press Menu+*")
+            val digit = when (key) {
+                S40Key.NUM_0 -> '0'
+                S40Key.NUM_1 -> '1'
+                S40Key.NUM_2 -> '2'
+                S40Key.NUM_3 -> '3'
+                S40Key.NUM_4 -> '4'
+                S40Key.NUM_5 -> '5'
+                S40Key.NUM_6 -> '6'
+                S40Key.NUM_7 -> '7'
+                S40Key.NUM_8 -> '8'
+                S40Key.NUM_9 -> '9'
+                else -> null
+            }
+            when {
+                key == S40Key.SOFT_LEFT -> {
+                    menuPressedAt = System.currentTimeMillis()
+                    _lockedEmergencyBuffer.value = ""
+                    showToast("Now press * to unlock")
+                }
+                key == S40Key.STAR && System.currentTimeMillis() - menuPressedAt < 2500L -> {
+                    _lockedEmergencyBuffer.value = ""
+                    unlockKeypadWithSecurityCheck()
+                }
+                digit != null -> {
+                    val next = (_lockedEmergencyBuffer.value + digit).takeLast(6)
+                    _lockedEmergencyBuffer.value = next
+                    if (NokiaNativeBridge.telIsEmergency(next)) {
+                        val svc = NokiaNativeBridge.telEmergencyServiceLabel(next).ifBlank { "Emergency" }
+                        showToast("$next ($svc) • Press Call", 1600L)
+                    } else {
+                        showToast("Emergency dial: $next", 1000L)
+                    }
+                }
+                key == S40Key.SOFT_RIGHT && _lockedEmergencyBuffer.value.isNotEmpty() -> {
+                    _lockedEmergencyBuffer.value = _lockedEmergencyBuffer.value.dropLast(1)
+                }
+                (key == S40Key.CALL || key == S40Key.SELECT) && _lockedEmergencyBuffer.value.isNotEmpty() -> {
+                    val candidate = _lockedEmergencyBuffer.value
+                    _lockedEmergencyBuffer.value = ""
+                    if (NokiaNativeBridge.telIsEmergency(candidate)) {
+                        placeCall(candidate)
+                    } else {
+                        showToast("Keypad locked. Emergency only (112)", 1400L)
+                    }
+                }
+                else -> {
+                    showToast("Keypad locked. Press Menu+*")
+                }
             }
             return
         }
@@ -3660,6 +3703,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showDialog(S40Dialog("Security keyguard", "Enter security code:", isInput = true, isPassword = true, isNumeric = true, inputLabel = "Code", inputInitial = "", onConfirmText = { entered ->
                 if (entered == settings.value.securityCode) {
                     _keyguardLocked.value = false
+                    _lockedEmergencyBuffer.value = ""
                     showToast("Keypad unlocked")
                 } else {
                     soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
@@ -3668,6 +3712,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }))
         } else {
             _keyguardLocked.value = false
+            _lockedEmergencyBuffer.value = ""
             showToast("Keypad unlocked")
         }
     }
@@ -3896,14 +3941,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             addCallParticipant(cleanNum, knownName)
             return
         }
-        val name = knownName?.takeIf { it.isNotBlank() } ?: contacts.value.find {
-            it.phone.replace(" ", "") == cleanNum
-        }?.name ?: cleanNum
+        val emergencyLabel = if (isEmergency) NokiaNativeBridge.telEmergencyServiceLabel(cleanNum) else ""
+        val name = when {
+            emergencyLabel.isNotBlank() -> emergencyLabel
+            !knownName.isNullOrBlank() -> knownName
+            else -> contacts.value.find {
+                it.phone.replace(" ", "") == cleanNum
+            }?.name ?: cleanNum
+        }
         val s1Display = displaySimLabel(1, st, sim)
         val s2Display = displaySimLabel(2, st, sim)
         val slotLabel = when {
             !explicitSim.isNullOrBlank() -> explicitSim
-            !sim.hasReadySim && isEmergency -> "Emergency"
+            isEmergency && (st.flightMode || !sim.hasReadySim) -> "Emergency"
+            isEmergency -> if (sim.sim1Ready) s1Display else if (sim.sim2Ready) s2Display else "Emergency"
             else -> {
                 when (
                     NokiaNativeBridge.settingsResolveSimSlot(
@@ -9017,8 +9068,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             NokiaNativeBridge.AlertCategory.TEST_ALERT -> "emergency_test_alerts"
             NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY -> return
         }
+        val updated = when (category) {
+            NokiaNativeBridge.AlertCategory.EXTREME_THREAT -> settings.value.copy(emergencyExtremeAlerts = next)
+            NokiaNativeBridge.AlertCategory.SEVERE_THREAT -> settings.value.copy(emergencySevereAlerts = next)
+            NokiaNativeBridge.AlertCategory.AMBER_ALERT -> settings.value.copy(emergencyAmberAlerts = next)
+            NokiaNativeBridge.AlertCategory.TEST_ALERT -> settings.value.copy(emergencyTestAlerts = next)
+            NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY -> return
+        }
         setSetting(keyName, next.toString())
-        syncEmergencyAlertsToOs(settings.value)
+        syncEmergencyAlertsToOs(updated)
         showToast("${category.label}: ${if (next) "On" else "Off"}", 900L)
     }
 
@@ -9031,7 +9089,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         refreshEmergencyAlertState()
         val st = settings.value
-        soundEngine.playEmergencyAlertTone(st.emergencyAlertSound, st.emergencyAlertVibrate, category == NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY)
+        val isMandatory = NokiaNativeBridge.alertIsMandatoryCategory(category)
+        val overridesSilent = NokiaNativeBridge.alertShouldOverrideSilent(category)
+        soundEngine.playEmergencyAlertTone(
+            soundEnabled = st.emergencyAlertSound,
+            vibrateEnabled = st.emergencyAlertVibrate,
+            mandatory = isMandatory,
+            overrideSilent = overridesSilent
+        )
         NokiaAccessibility.announce("Emergency alert: ${category.label}. $title", com.example.accessibility.AnnouncementPriority.ASSERTIVE)
         return true
     }

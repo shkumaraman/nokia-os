@@ -80,21 +80,74 @@ NokiaSettingsState NokiaSettingsService::state() const {
     return state_;
 }
 
+namespace {
+
+struct LangEntry {
+    const char* code;
+    const char* label;
+    bool isRtl;
+};
+
+constexpr LangEntry kSupportedLanguages[] = {
+    {"en", "English", false},
+    {"es", "Español", false},
+    {"fr", "Français", false},
+    {"de", "Deutsch", false},
+    // 22 Eighth Schedule official languages of India
+    {"as", "অসমীয়া", false},
+    {"bn", "বাংলা", false},
+    {"brx", "बर'", false},
+    {"doi", "डोगरी", false},
+    {"gu", "ગુજરાતી", false},
+    {"hi", "हिन्दी", false},
+    {"kn", "ಕನ್ನಡ", false},
+    {"ks", "कॉशुर / كأشُر", true},
+    {"kok", "कोंकणी", false},
+    {"mai", "मैथिली", false},
+    {"ml", "മലയാളം", false},
+    {"mni", "মৈতৈলোন্", false},
+    {"mr", "मराठी", false},
+    {"ne", "नेपाली", false},
+    {"or", "ଓଡ଼ିଆ", false},
+    {"pa", "ਪੰਜਾਬੀ", false},
+    {"sa", "संस्कृतम्", false},
+    {"sat", "ᱥᱟᱱᱛᱟᱲᱤ", false},
+    {"sd", "सिन्धी / سنڌي", true},
+    {"ta", "தமிழ்", false},
+    {"te", "తెలుగు", false},
+    {"ur", "اردو", true},
+};
+
+} // namespace
+
 std::string NokiaSettingsService::normalizeLanguageCode(const std::string& rawCode) {
     const std::string low = toLowerCopy(trimCopy(rawCode));
-    if (low == "es" || low == "fr" || low == "de" || low == "hi") {
-        return low;
+    for (const auto& entry : kSupportedLanguages) {
+        if (low == entry.code) {
+            return entry.code;
+        }
     }
     return "en";
 }
 
 std::string NokiaSettingsService::languageLabel(const std::string& rawCode) {
     const std::string code = normalizeLanguageCode(rawCode);
-    if (code == "es") return "Español";
-    if (code == "fr") return "Français";
-    if (code == "de") return "Deutsch";
-    if (code == "hi") return "हिन्दी";
+    for (const auto& entry : kSupportedLanguages) {
+        if (code == entry.code) {
+            return entry.label;
+        }
+    }
     return "English";
+}
+
+bool NokiaSettingsService::isRtlLanguage(const std::string& rawCode) {
+    const std::string code = normalizeLanguageCode(rawCode);
+    for (const auto& entry : kSupportedLanguages) {
+        if (code == entry.code) {
+            return entry.isRtl;
+        }
+    }
+    return false;
 }
 
 std::string NokiaSettingsService::normalizeDateFormat(const std::string& rawFormat) {

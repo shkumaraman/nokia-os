@@ -878,6 +878,10 @@ bool NokiaOsCore::telIsEmergencyNumber(const std::string& raw) {
     return NokiaTelephonyService::isEmergencyNumber(raw);
 }
 
+std::string NokiaOsCore::telEmergencyServiceLabel(const std::string& raw) {
+    return NokiaTelephonyService::emergencyServiceLabel(raw);
+}
+
 bool NokiaOsCore::telIsInternationalNumber(const std::string& raw) {
     return NokiaTelephonyService::isInternationalNumber(raw);
 }
@@ -1381,6 +1385,10 @@ std::string NokiaOsCore::settingsLanguageLabel(const std::string& rawCode) {
     return NokiaSettingsService::languageLabel(rawCode);
 }
 
+bool NokiaOsCore::settingsIsRtlLanguage(const std::string& rawCode) {
+    return NokiaSettingsService::isRtlLanguage(rawCode);
+}
+
 std::string NokiaOsCore::settingsNormalizeDateFormat(const std::string& rawFormat) {
     return NokiaSettingsService::normalizeDateFormat(rawFormat);
 }
@@ -1499,6 +1507,14 @@ bool NokiaOsCore::alertSetCategoryEnabled(int32_t categoryId, bool enabled) {
 bool NokiaOsCore::alertShouldDisplay(int32_t categoryId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     return emergencyAlertService_.shouldDisplayAlert(categoryId);
+}
+
+bool NokiaOsCore::alertIsMandatoryCategory(int32_t categoryId) noexcept {
+    return NokiaEmergencyAlertService::isMandatoryCategory(categoryId);
+}
+
+bool NokiaOsCore::alertShouldOverrideSilent(int32_t categoryId) noexcept {
+    return NokiaEmergencyAlertService::shouldOverrideSilent(categoryId);
 }
 
 bool NokiaOsCore::alertDispatch(

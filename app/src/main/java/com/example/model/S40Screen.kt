@@ -116,6 +116,7 @@ sealed class S40Screen(
     data object CallDivertSettings : S40Screen("Call divert", "Select", "Change", "Back")
     data object CallBarringSettings : S40Screen("Call barring", "Select", "Change", "Back")
     data object PhoneSettings : S40Screen("Phone settings", "Select", "Change", "Back")
+    data object LanguagePicker : S40Screen("Language", "Select", "Select", "Back")
     data object EnhancementsSettings : S40Screen("Enhancements", "Select", "Toggle", "Back")
     data object ConfigSettings : S40Screen("Configuration", "Select", "Change", "Back")
     data object SecuritySettings : S40Screen("Security", "Select", "Open", "Back")

@@ -244,6 +244,7 @@ public:
     // Telephony, SIM, MMI/USSD & SMS/MMS OS Service delegation
     [[nodiscard]] static std::string telNormalizePhoneNumber(const std::string& raw);
     [[nodiscard]] static bool telIsEmergencyNumber(const std::string& raw);
+    [[nodiscard]] static std::string telEmergencyServiceLabel(const std::string& raw);
     [[nodiscard]] static bool telIsInternationalNumber(const std::string& raw);
     [[nodiscard]] static CallAuthResult telEvaluateCallPolicy(
         const std::string& rawNumber,
@@ -384,6 +385,7 @@ public:
     [[nodiscard]] std::string settingsStatusSummary() const;
     [[nodiscard]] static std::string settingsNormalizeLanguageCode(const std::string& rawCode);
     [[nodiscard]] static std::string settingsLanguageLabel(const std::string& rawCode);
+    [[nodiscard]] static bool settingsIsRtlLanguage(const std::string& rawCode);
     [[nodiscard]] static std::string settingsNormalizeDateFormat(const std::string& rawFormat);
     [[nodiscard]] static std::string settingsFormatTimeHm(int32_t hour24, int32_t minute, bool time24h);
     [[nodiscard]] static bool settingsIsValidApn(const std::string& rawApn) noexcept;
@@ -417,6 +419,8 @@ public:
     void alertSyncConfig(const EmergencyAlertConfig& config);
     [[nodiscard]] EmergencyAlertConfig alertConfig() const;
     [[nodiscard]] static bool alertCanDisableCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static bool alertIsMandatoryCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static bool alertShouldOverrideSilent(int32_t categoryId) noexcept;
     [[nodiscard]] static int32_t alertChannelForCategory(int32_t categoryId) noexcept;
     [[nodiscard]] static std::string alertCategoryLabel(int32_t categoryId);
     [[nodiscard]] bool alertIsCategoryEnabled(int32_t categoryId) const;

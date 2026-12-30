@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -73,19 +74,53 @@ class SoundEngine(private val context: Context) {
         }
     }
 
-    fun vibrate(durationMs: Long = 35L, enabled: Boolean = true) {
+    fun vibrate(durationMs: Long = 35L, enabled: Boolean = true, usageAlarm: Boolean = false) {
         if (!enabled) return
         NokiaNativeBridge.vibrate(durationMs.toInt())
         try {
             val v = vibrator ?: return
             if (!v.hasVibrator()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+                val effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                vibrateWithAttributes(v, effect, usageAlarm)
             } else {
                 @Suppress("DEPRECATION")
                 v.vibrate(durationMs)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    fun vibrateWaveform(timings: LongArray, enabled: Boolean = true, usageAlarm: Boolean = false) {
+        if (!enabled || timings.isEmpty()) return
+        NokiaNativeBridge.vibrate(timings.sum().coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        try {
+            val v = vibrator ?: return
+            if (!v.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(timings, -1)
+                vibrateWithAttributes(v, effect, usageAlarm)
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(timings, -1)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun vibrateWithAttributes(v: Vibrator, effect: VibrationEffect, usageAlarm: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val usage = if (usageAlarm) VibrationAttributes.USAGE_ALARM else VibrationAttributes.USAGE_TOUCH
+            v.vibrate(effect, VibrationAttributes.createForUsage(usage))
+        } else if (usageAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            @Suppress("DEPRECATION")
+            v.vibrate(effect, attrs)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            v.vibrate(effect)
         }
     }
 
@@ -192,17 +227,25 @@ class SoundEngine(private val context: Context) {
         }
     }
 
-    fun playEmergencyAlertTone(soundEnabled: Boolean, vibrateEnabled: Boolean, mandatory: Boolean) {
-        if (mandatory || vibrateEnabled) {
-            vibrate(320L, true)
+    fun playEmergencyAlertTone(
+        soundEnabled: Boolean,
+        vibrateEnabled: Boolean,
+        mandatory: Boolean,
+        overrideSilent: Boolean = mandatory
+    ) {
+        val shouldVibrate = mandatory || vibrateEnabled
+        val shouldPlaySound = mandatory || soundEnabled
+        val alarmPriority = mandatory || overrideSilent
+        if (shouldVibrate) {
+            vibrateWaveform(longArrayOf(0L, 420L, 160L, 420L, 160L, 600L), enabled = true, usageAlarm = alarmPriority)
         }
-        if (!mandatory && !soundEnabled) return
+        if (!shouldPlaySound) return
         melodyJob?.cancel()
         melodyJob = scope.launch {
             repeat(2) {
-                playToneBurst(853.0, 220, 0.30f, secondFreqHz = 960.0)
+                playToneBurst(853.0, 220, if (alarmPriority) 0.42f else 0.30f, secondFreqHz = 960.0, usageAlarm = alarmPriority)
                 kotlinx.coroutines.delay(90L)
-                playToneBurst(853.0, 220, 0.30f, secondFreqHz = 960.0)
+                playToneBurst(853.0, 220, if (alarmPriority) 0.42f else 0.30f, secondFreqHz = 960.0, usageAlarm = alarmPriority)
                 kotlinx.coroutines.delay(140L)
             }
         }
@@ -810,7 +853,13 @@ class SoundEngine(private val context: Context) {
         }
     }
 
-    private fun playToneBurst(freqHz: Double, durationMs: Int, amplitude: Float, secondFreqHz: Double = 0.0) {
+    private fun playToneBurst(
+        freqHz: Double,
+        durationMs: Int,
+        amplitude: Float,
+        secondFreqHz: Double = 0.0,
+        usageAlarm: Boolean = false
+    ) {
         try {
             val sampleRate = 22050
             val count = (sampleRate * durationMs / 1000.0).toInt().coerceAtLeast(1)
@@ -832,7 +881,7 @@ class SoundEngine(private val context: Context) {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(if (usageAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )

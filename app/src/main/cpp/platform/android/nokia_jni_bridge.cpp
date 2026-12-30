@@ -1060,6 +1060,15 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelIsEmergency(
     return nokia::NokiaOsCore::telIsEmergencyNumber(fromJString(env, rawNumber)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelEmergencyServiceLabel(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawNumber
+) {
+    return toJString(env, nokia::NokiaOsCore::telEmergencyServiceLabel(fromJString(env, rawNumber)));
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeTelIsInternational(
     JNIEnv* env,
@@ -2160,6 +2169,15 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsLanguageLabel(
     return toJString(env, out);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsIsRtlLanguage(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawCode
+) {
+    return nokia::NokiaOsCore::settingsIsRtlLanguage(fromJString(env, rawCode)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsFormatTimeHm(
     JNIEnv* env,
@@ -2549,6 +2567,28 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeAlertShouldDisplay(
     jint categoryId
 ) {
     return osCore().alertShouldDisplay(static_cast<int32_t>(categoryId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertIsMandatoryCategory(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId
+) {
+    return nokia::NokiaOsCore::alertIsMandatoryCategory(static_cast<int32_t>(categoryId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertShouldOverrideSilent(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId
+) {
+    return nokia::NokiaOsCore::alertShouldOverrideSilent(static_cast<int32_t>(categoryId))
         ? JNI_TRUE
         : JNI_FALSE;
 }

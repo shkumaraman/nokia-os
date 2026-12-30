@@ -54,6 +54,8 @@ public:
     [[nodiscard]] EmergencyAlertConfig config() const noexcept;
 
     [[nodiscard]] static bool canDisableCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static bool isMandatoryCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static bool shouldOverrideSilent(int32_t categoryId) noexcept;
     [[nodiscard]] static int32_t channelForCategory(int32_t categoryId) noexcept;
     [[nodiscard]] static EmergencyAlertCategory categoryForChannel(int32_t channelId) noexcept;
     [[nodiscard]] static std::string categoryLabel(int32_t categoryId);

@@ -68,6 +68,7 @@ public:
 
     [[nodiscard]] static std::string normalizePhoneNumber(const std::string& raw);
     [[nodiscard]] static bool isEmergencyNumber(const std::string& raw);
+    [[nodiscard]] static std::string emergencyServiceLabel(const std::string& raw);
     [[nodiscard]] static bool isInternationalNumber(const std::string& raw);
 
     [[nodiscard]] static CallAuthResult evaluateCallPolicy(

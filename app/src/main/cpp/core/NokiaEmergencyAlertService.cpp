@@ -41,6 +41,23 @@ bool NokiaEmergencyAlertService::canDisableCategory(int32_t categoryId) noexcept
     return clampCategory(categoryId) != EmergencyAlertCategory::NATIONAL_MANDATORY;
 }
 
+bool NokiaEmergencyAlertService::isMandatoryCategory(int32_t categoryId) noexcept {
+    return clampCategory(categoryId) == EmergencyAlertCategory::NATIONAL_MANDATORY;
+}
+
+bool NokiaEmergencyAlertService::shouldOverrideSilent(int32_t categoryId) noexcept {
+    switch (clampCategory(categoryId)) {
+        case EmergencyAlertCategory::NATIONAL_MANDATORY:
+        case EmergencyAlertCategory::EXTREME_THREAT:
+        case EmergencyAlertCategory::SEVERE_THREAT:
+            return true;
+        case EmergencyAlertCategory::AMBER_ALERT:
+        case EmergencyAlertCategory::TEST_ALERT:
+            return false;
+    }
+    return false;
+}
+
 int32_t NokiaEmergencyAlertService::channelForCategory(int32_t categoryId) noexcept {
     switch (clampCategory(categoryId)) {
         case EmergencyAlertCategory::NATIONAL_MANDATORY: return 4370;

@@ -59,9 +59,11 @@ public:
     void syncState(const NokiaSettingsState& state);
     [[nodiscard]] NokiaSettingsState state() const;
 
-    // Language helpers ("en", "es", "fr", "de", "hi")
+    // Language helpers ("en", "es", "fr", "de" + 22 Indian Eighth Schedule languages)
     [[nodiscard]] static std::string normalizeLanguageCode(const std::string& rawCode);
     [[nodiscard]] static std::string languageLabel(const std::string& rawCode);
+    [[nodiscard]] static bool isRtlLanguage(const std::string& rawCode);
+    [[nodiscard]] static int32_t indianLanguageCount() noexcept { return 22; }
 
     // Date & Time helpers (12h/24h like Android/Nokia)
     [[nodiscard]] static std::string normalizeDateFormat(const std::string& rawFormat);

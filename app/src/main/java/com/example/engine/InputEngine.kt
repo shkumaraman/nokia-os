@@ -121,8 +121,18 @@ object InputEngine {
         return (exact + prefix).distinct()
     }
 
+    private fun isDevanagariLanguage(language: com.example.model.S40Language): Boolean =
+        language == com.example.model.S40Language.HI ||
+            language == com.example.model.S40Language.MR ||
+            language == com.example.model.S40Language.NE ||
+            language == com.example.model.S40Language.SA ||
+            language == com.example.model.S40Language.MAI ||
+            language == com.example.model.S40Language.KOK ||
+            language == com.example.model.S40Language.DOI ||
+            language == com.example.model.S40Language.BRX
+
     private fun charsForLanguage(key: S40Key, language: com.example.model.S40Language): String {
-        if (language == com.example.model.S40Language.HI) {
+        if (isDevanagariLanguage(language)) {
             return when (key) {
                 S40Key.NUM_1 -> "ािीुूेैोौ्ंँ.,?!1"
                 S40Key.NUM_2 -> "अआइईउऊएऐ2"
@@ -220,7 +230,7 @@ object InputEngine {
         val chars = charsForLanguage(key, language)
         if (chars.isEmpty()) return null
         val raw = chars[tapCount % chars.length]
-        if (language == com.example.model.S40Language.HI) return raw
+        if (isDevanagariLanguage(language)) return raw
         return when (mode) {
             TextInputMode.ABC_UPPER -> raw.uppercaseChar()
             TextInputMode.ABC_LOWER -> raw.lowercaseChar()

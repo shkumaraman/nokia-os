@@ -173,10 +173,24 @@ std::string NokiaInputService::badgeFor(int32_t mode, const std::string& langCod
         : (mode == kModeT9Lower) ? "T9"
         : "Abc";
     const std::string lang = normLang(langCode);
-    if (lang == "hi") return "\xE0\xA4\xB9\xE0\xA4\xBF"; // "हि"
+    if (lang == "hi" || lang == "mr" || lang == "ne" || lang == "sa" ||
+        lang == "mai" || lang == "kok" || lang == "doi" || lang == "brx") {
+        if (lang == "hi") return "\xE0\xA4\xB9\xE0\xA4\xBF"; // "हि"
+        if (lang == "mr") return "\xE0\xA4\xAE\xE0\xA4\xB0"; // "मर"
+        if (lang == "ne") return "\xE0\xA4\xA8\xE0\xA5\x87"; // "ने"
+        if (lang == "sa") return "\xE0\xA4\xB8\xE0\xA4\x82"; // "सं"
+        std::string upper = lang;
+        for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return upper;
+    }
     if (lang == "es") return modeBadge + " ES";
     if (lang == "fr") return modeBadge + " FR";
     if (lang == "de") return modeBadge + " DE";
+    if (lang != "en" && !lang.empty()) {
+        std::string upper = lang;
+        for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return modeBadge + " " + upper;
+    }
     return modeBadge;
 }
 
@@ -222,7 +236,8 @@ std::vector<std::string> NokiaInputService::t9Candidates(const std::string& digi
 
 std::string NokiaInputService::multiTapChars(char keyChar, const std::string& langCode) {
     const std::string lang = normLang(langCode);
-    if (lang == "hi") {
+    if (lang == "hi" || lang == "mr" || lang == "ne" || lang == "sa" ||
+        lang == "mai" || lang == "kok" || lang == "doi" || lang == "brx") {
         switch (keyChar) {
             case '1': return "\xE0\xA4\xBE\xE0\xA4\xBF\xE0\xA5\x80\xE0\xA5\x81\xE0\xA5\x82\xE0\xA5\x87\xE0\xA5\x88\xE0\xA5\x8B\xE0\xA5\x8C\xE0\xA5\x8D\xE0\xA4\x82\xE0\xA4\x81.,?!1";
             case '2': return "\xE0\xA4\x85\xE0\xA4\x86\xE0\xA4\x87\xE0\xA4\x88\xE0\xA4\x89\xE0\xA4\x8A\xE0\xA4\x8F\xE0\xA4\x90" "2";
@@ -279,7 +294,9 @@ std::string NokiaInputService::charForMultiTap(
     if (cps.empty()) return "";
     const size_t idx = (tapCount >= 0 ? static_cast<size_t>(tapCount) : 0u) % cps.size();
     std::string raw = cps[idx];
-    if (normLang(langCode) == "hi") return raw;
+    const std::string l = normLang(langCode);
+    if (l == "hi" || l == "mr" || l == "ne" || l == "sa" ||
+        l == "mai" || l == "kok" || l == "doi" || l == "brx") return raw;
     if (raw.size() == 1) {
         unsigned char c = static_cast<unsigned char>(raw[0]);
         if (mode == kModeAbcUpper || mode == kModeAbcTitle) {

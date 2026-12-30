@@ -26,10 +26,12 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
 │  • `NokiaBrowserController`: URL security, HTTPS upgrade, low-RAM  │
 │    tab eviction, spatial D-pad focus, `BrowserPointerState` (mode, │
 │    speed, edge movement/scroll, clamped DOM hover rects, cursors)  │
-│  • `NokiaSettingsService`: language, 12h/24h time & date format,   │
-│    APN/proxy validation, Dual SIM slot resolution (SIM1/SIM2/Ask)  │
+│  • `NokiaSettingsService`: 26 languages (incl. 22 Indian + RTL),   │
+│    12h/24h time & date format, APN/proxy, Dual SIM slot resolution │
 │  • `NokiaTextEditor` + `NokiaClipboard` + `NokiaInputService`      │
-│  • `NokiaConnectivityService`, `NokiaTelephonyService`,            │
+│  • `NokiaConnectivityService`, `NokiaTelephonyService` (Indian     │
+│    emergency bypass & DTMF), `NokiaEmergencyAlertService` (WEA     │
+│    CH 4370–4380 + Silent override policy),                         │
 │    `NokiaMailService` (SMTP RFC 5322), `NokiaFileManagerService`,  │
 │    `NokiaCameraService`, `NokiaMediaPlayerService`,                │
 │    `NokiaRadioService`, `NokiaThemeService`, `NokiaProfileService`,│
@@ -41,7 +43,8 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ Platform Services & Embedded Targets                               │
 │  • Android: `nokia_jni_bridge.cpp`, `browser_jni_bridge.cpp`,      │
-│    `nokia_jvm_jni_bridge.cpp` + Android ClipboardManager & Share   │
+│    `nokia_jvm_jni_bridge.cpp`, `nokia_jni_utf.hpp` + Android       │
+│    ClipboardManager & Share                                        │
 │  • Embedded Linux: `platform/linux/nokia_platform_services_linux.c`│
 └────────────────────────────────────────────────────────────────────┘
 ```
@@ -51,10 +54,10 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
 - **Running in Pure C++20/C17 Core (`libnokia_os.so`)**:
   - OS lifecycle, crash watchdog & recovery (`NokiaOsCore`), Display scaling & RGBA compositor (`NokiaDisplayEngine`)
   - Accessibility config clamping, announcement/TTS gating & telemetry (`NokiaAccessibility` embedded in `NokiaOsCore`)
-  - Settings, Language, 12h/24h clock & date formatting, APN/proxy validation, Dual SIM routing (`NokiaSettingsService`)
+  - Settings, **22 Indian Eighth Schedule languages** (+ `EN`/`ES`/`FR`/`DE` = 26, RTL flags for `ks`/`sd`/`ur`), 12h/24h clock & date formatting, APN/proxy validation, Dual SIM routing (`NokiaSettingsService`)
   - Browser URL safety, tab memory policy, spatial focus & D-pad Pointer Engine (`NokiaBrowserController`)
-  - Multi-tap / T9 input types (`NokiaInputService`), Grapheme/Devanagari/ZWJ text editor & undo/redo (`NokiaTextEditor`), Clipboard (`NokiaClipboard`)
-  - Connectivity/Airplane/Hotspot policy (`NokiaConnectivityService`), Telephony/USSD/MMI/SMS segmentation (`NokiaTelephonyService`), SMTP RFC 5322 builder/parser (`NokiaMailService`)
+  - Multi-tap / T9 input types with shared Devanagari multi-tap (`NokiaInputService`), Grapheme/Devanagari/ZWJ text editor & undo/redo (`NokiaTextEditor`), Clipboard (`NokiaClipboard`)
+  - Connectivity/Airplane/Hotspot policy (`NokiaConnectivityService`), Telephony/USSD/MMI/DTMF digit buffering/SMS segmentation & **Indian emergency number bypass policy** (`NokiaTelephonyService`), Wireless Emergency Alerts / Cell Broadcast with locked-ON mandatory CH 4370 & **Silent-profile override policy** (`NokiaEmergencyAlertService`), SMTP RFC 5322 builder/parser (`NokiaMailService`)
   - File Manager CRUD & `.jar` checks (`NokiaFileManagerService`), Camera state & key routing (`NokiaCameraService`), Music/Video playlists & hold-seek (`NokiaMediaPlayerService`), Radio directory/HTTPS checks (`NokiaRadioService`), Calculator, Themes, Profiles, Permissions, and J2ME Bytecode VM (`NokiaJvmInterpreter`)
 - **Remaining in Android Host (Hardware/UI/Storage Adapters)**:
   - Jetpack Compose virtual keypad/bezel (`PhoneShell`) and Series 40 screens
@@ -76,7 +79,9 @@ D-pad routing follows the active interaction context:
   - `Up` / `Down`: move vertically across lines preserving preferred column (or move between recipient/body/suggestions)
   - `*` **2-Tab `[Emoji] [Symbol]` Grid Picker (`NokiaInputService::symbolPickerHandleKey` + `S40SymbolPickerOverlay`)**: in textareas and general `TEXT`/`PASSWORD` inputs/dialogs, `*` opens a 2-tab grid focused on the tab bar (`Left/Right` switches Emoji/Symbol tabs, `Down` enters cell 0, `Up` from the top row returns to the tab bar, `OK` inserts, `*` closes). Specialized fields keep Nokia shortcuts (`PHONE` → `+`, `EMAIL` → `@`/`.`, `URL` → `.`, 12h `TIME` → `AM`/`PM`).
   - **Dialer (`S40Screen.Dialer`)**: rapid `*` taps cycle `*` → `+` → `p` → `w` → `*`, and holding `*` or `0` inserts `+` directly for international numbers (e.g. `+91`).
-  - All JNI string crossings use UTF-8 ↔ UTF-16 (`nokia_jni_utf.hpp`) so supplementary emojis and Devanagari clusters never trigger JNI `NewStringUTF` Modified UTF-8 aborts.
+  - **Locked-Keypad Indian Emergency Dialing (`S40ViewModel` + `NokiaTelephonyService`)**: while keyguard is locked, digits `0-9` buffer into `lockedEmergencyBuffer` (`SOS <num>` / `Clear` softkeys); pressing **Call** or **Select** on any supported Indian/international emergency number places the call immediately, bypassing **Keypad lock**, **Flight mode**, **No SIM**, **PIN/PUK**, **Call Barring**, **FDN**, and the Dual SIM picker.
+  - **In-call DTMF (`S40ActiveCallOverlay` + `NokiaTelephonyService`)**: pressing `0-9`, `*`, or `#` during an active call buffers up to 32 DTMF digits and displays them with a zero-width caret (`in_call_dtmf_display`); **Right softkey** clears one digit and **long-press Right softkey** clears all, restoring the standard Calling / Active call view when empty.
+  - All JNI string crossings use UTF-8 ↔ UTF-16 (`nokia_jni_utf.hpp`) so supplementary emojis and Devanagari/Indic scripts never trigger JNI `NewStringUTF` Modified UTF-8 aborts.
 - **Browser viewport (`NokiaWebViewportScreen`)**:
   - `PAGE_SCROLL` mode (default): classic spatial focus + smooth scrolling
   - `POINTER` mode: `NokiaBrowserController`-driven visible Android-style cursor (`ARROW`, `HAND`, `TEXT`, `WAIT`) with edge auto-scroll, viewport-clamped hover bounds, and DOM re-hit on scroll
@@ -107,7 +112,7 @@ Accessible via **Settings → Accessibility**:
 ## 6. Verification Scope
 
 - **Android Gradle / NDK & Lint**: Verified via `compile_applet` and `./gradlew :app:lintDebug` (`libnokia_os.so` C++20/C17 + Kotlin/Compose APK).
-- **Robolectric JVM Unit & Compose UI Suites (`@Config(sdk = [36])`)**: Verified via `./gradlew :app:testDebugUnitTest` across all 22 project test suites (`UniversalInteractionTest`, `SettingsAndDualSimAuditTest`, `BootAndKeypadAuditTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, etc.).
+- **Robolectric JVM Unit & Compose UI Suites (`@Config(sdk = [36])`)**: Verified via `./gradlew :app:testDebugUnitTest` across all 24 project test suites (155 tests: `IndianEmergencyAndLanguagesAuditTest`, `DtmfAndEmergencyAlertAuditTest`, `UniversalInteractionTest`, `SettingsAndDualSimAuditTest`, `BootAndKeypadAuditTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, etc.).
 - **Not verified in this container**:
   - Host glibc Linux CTest executable (`nokia_os_native_test`) cannot be executed locally because no host desktop `g++`/`cmake` toolchain is installed in this Android build container.
   - Physical Embedded Linux hardware, X11/Wayland/D-Bus clipboard daemons, and live TalkBack/TTS hardware devices were not tested.

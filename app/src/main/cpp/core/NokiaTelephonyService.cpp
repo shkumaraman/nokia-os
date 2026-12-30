@@ -162,8 +162,38 @@ std::string NokiaTelephonyService::normalizePhoneNumber(const std::string& raw) 
 
 bool NokiaTelephonyService::isEmergencyNumber(const std::string& raw) {
     const std::string n = normalizePhoneNumber(raw);
-    return n == "112" || n == "911" || n == "100" || n == "101" ||
-           n == "102" || n == "108" || n == "999";
+    return n == "112" || n == "100" || n == "101" || n == "102" || n == "108" ||
+           n == "1098" || n == "181" || n == "1091" || n == "1090" || n == "1930" ||
+           n == "1070" || n == "1077" || n == "1078" || n == "1073" || n == "1033" ||
+           n == "104" || n == "1097" || n == "139" || n == "1551" || n == "14416" ||
+           n == "14567" || n == "911" || n == "999" || n == "08" || n == "110" ||
+           n == "118" || n == "119";
+}
+
+std::string NokiaTelephonyService::emergencyServiceLabel(const std::string& raw) {
+    const std::string n = normalizePhoneNumber(raw);
+    if (n == "112") return "National Emergency";
+    if (n == "100") return "Police";
+    if (n == "101") return "Fire";
+    if (n == "102") return "Ambulance";
+    if (n == "108") return "Emergency Ambulance";
+    if (n == "1098") return "Childline";
+    if (n == "181" || n == "1091") return "Women Helpline";
+    if (n == "1090") return "Women Powerline";
+    if (n == "1930") return "Cyber Crime Helpline";
+    if (n == "1070") return "State Disaster";
+    if (n == "1077") return "District Disaster";
+    if (n == "1078") return "NDMA Disaster";
+    if (n == "1073") return "Road Accident";
+    if (n == "1033") return "Highway Emergency";
+    if (n == "104") return "Health Helpline";
+    if (n == "1097") return "AIDS Helpline";
+    if (n == "139") return "Railway Emergency";
+    if (n == "1551") return "Kisan Call Centre";
+    if (n == "14416") return "Tele-MANAS";
+    if (n == "14567") return "Senior Citizen Helpline";
+    if (isEmergencyNumber(n)) return "Emergency Call";
+    return {};
 }
 
 bool NokiaTelephonyService::isInternationalNumber(const std::string& raw) {
@@ -192,11 +222,16 @@ CallAuthResult NokiaTelephonyService::evaluateCallPolicy(
         }
     }
 
+    const bool emergency = isEmergencyNumber(clean);
+    if (emergency) {
+        // Real Nokia S40 & TRAI/DoT: Emergency calls bypass Flight mode, No SIM, PIN/PUK, barring & FDN
+        return CallAuthResult::ALLOW_EMERGENCY;
+    }
+
     if (flightMode) return CallAuthResult::ERR_FLIGHT_MODE;
 
-    const bool emergency = isEmergencyNumber(clean);
     if (pukBlocked || simState == NokiaSimState::PUK_LOCKED) {
-        return emergency ? CallAuthResult::ALLOW_EMERGENCY : CallAuthResult::ERR_PUK_LOCKED;
+        return CallAuthResult::ERR_PUK_LOCKED;
     }
     if (simState != NokiaSimState::READY) {
         if (emergency) return CallAuthResult::ALLOW_EMERGENCY;

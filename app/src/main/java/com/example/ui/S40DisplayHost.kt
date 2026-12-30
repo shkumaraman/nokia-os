@@ -158,6 +158,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val screen by vm.currentScreen.collectAsStateWithLifecycle()
     val selectedIndex by vm.selectedIndex.collectAsStateWithLifecycle()
     val keyguardLocked by vm.keyguardLocked.collectAsStateWithLifecycle()
+    val lockedEmergencyBuf by vm.lockedEmergencyBuffer.collectAsStateWithLifecycle()
     val torchOn by vm.torchEnabled.collectAsStateWithLifecycle()
     val nowMillis by vm.nowMillis.collectAsStateWithLifecycle()
     val contextMenu by vm.contextMenu.collectAsStateWithLifecycle()
@@ -439,6 +440,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.SettingsHome -> 20
             is S40Screen.EmergencyAlertsSettings -> 10
             is S40Screen.EmergencyAlertsHistory -> emergencyAlertHistory.size
+            is S40Screen.LanguagePicker -> com.example.model.S40Language.entries.size
             is S40Screen.ProfilesList -> S40ProfileId.entries.size
             is S40Screen.ProfileEdit -> 7
             is S40Screen.TonesSettings -> 8
@@ -3015,7 +3017,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.PhoneSettings -> {
                 when (selectedIndex.coerceIn(0, 5)) {
-                    0 -> vm.setSetting("language", nextLanguage(settings.language).code)
+                    0 -> vm.navigateTo(S40Screen.LanguagePicker)
                     1 -> vm.setSetting("flight_mode", (!settings.flightMode).toString())
                     2 -> vm.setSetting("auto_keyguard", (!settings.autoKeyguard).toString())
                     3 -> vm.showDialog(S40Dialog("Welcome note", "Shown after boot:", isInput = true, inputLabel = "Note", inputInitial = settings.welcomeNote, onConfirmText = {
@@ -3149,6 +3151,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     6 -> vm.setSetting("a11y_announcements", (!settings.a11yAnnouncements).toString())
                     7 -> vm.setSetting("a11y_tts_enabled", (!settings.a11yTtsEnabled).toString())
                 }
+            }
+            is S40Screen.LanguagePicker -> {
+                val allLangs = com.example.model.S40Language.entries
+                val chosen = allLangs[selectedIndex.coerceIn(0, allLangs.lastIndex)]
+                vm.setSetting("language", chosen.code)
+                vm.showToast("${chosen.englishName}: ${chosen.label}", 1000L)
+                vm.navigateBack()
             }
             is S40Screen.EmergencyAlertsSettings -> {
                 when (selectedIndex.coerceIn(0, 9)) {
@@ -4585,7 +4594,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 )
                                 is S40Screen.PhoneSettings -> SimpleSettingsListScreen(
                                     rows = listOf(
-                                        Triple("Language", settings.language.label) { vm.setSetting("language", nextLanguage(settings.language).code) },
+                                        Triple("Language", settings.language.label) { vm.navigateTo(S40Screen.LanguagePicker) },
                                         Triple("Flight mode", if (settings.flightMode) "On" else "Off") { vm.setSetting("flight_mode", (!settings.flightMode).toString()) },
                                         Triple("Auto keyguard", if (settings.autoKeyguard) "On" else "Off") { vm.setSetting("auto_keyguard", (!settings.autoKeyguard).toString()) },
                                         Triple("Welcome note", settings.welcomeNote.ifBlank { "None" }.take(12)) {
@@ -4767,7 +4776,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     onSelect = { vm.setSelectedIndex(it) }
                                 )
-                                is S40Screen.EmergencyAlertsSettings, is S40Screen.EmergencyAlertsHistory -> S40RenderSettingsScreen(
+                                is S40Screen.LanguagePicker, is S40Screen.EmergencyAlertsSettings, is S40Screen.EmergencyAlertsHistory -> S40RenderSettingsScreen(
                                     screen = screen,
                                     settings = settings,
                                     selectedIndex = selectedIndex,
@@ -5651,7 +5660,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         activeCall.isMuted -> "Unmute"
                         else -> "Mute"
                     }
-                    keyguardLocked -> ""
+                    keyguardLocked -> if (lockedEmergencyBuf.isNotEmpty() && NokiaNativeBridge.telIsEmergency(lockedEmergencyBuf)) "SOS $lockedEmergencyBuf" else ""
                     isStandby -> if (standbyFocusIdx >= 0) "Open" else strings.menu
                     screen is S40Screen.AlarmClock -> if (hasVisibleAlarms) "Toggle" else "New"
                     screen is S40Screen.VideoPlayer -> if (media.videoPlaying) "Pause" else "Play"
@@ -5684,7 +5693,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         com.example.viewmodel.InstallStage.ERROR -> "Close"
                     }
                     activeCall != null -> if (activeCall.dtmfBuffer.isNotEmpty()) "Clear" else if (activeCall.isSpeaker) "Handset" else "Loudsp."
-                    keyguardLocked -> ""
+                    keyguardLocked -> if (lockedEmergencyBuf.isNotEmpty()) "Clear" else ""
                     isStandby -> if (standbyFocusIdx >= 0) strings.back else standbyRightLabel
                     screen is S40Screen.ServiceCommands && ussdCode.isNotEmpty() -> "Clear"
                     screen is S40Screen.InstantMessaging && textBuf.isNotEmpty() -> "Clear"

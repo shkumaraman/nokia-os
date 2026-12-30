@@ -166,6 +166,7 @@ object NokiaNativeBridge {
 
     private external fun nativeTelNormalizeNumber(rawNumber: String): String
     private external fun nativeTelIsEmergency(rawNumber: String): Boolean
+    private external fun nativeTelEmergencyServiceLabel(rawNumber: String): String
     private external fun nativeTelIsInternational(rawNumber: String): Boolean
     private external fun nativeTelEvaluateCall(
         rawNumber: String,
@@ -197,6 +198,8 @@ object NokiaNativeBridge {
     private external fun nativeAlertIsCategoryEnabled(categoryId: Int): Boolean
     private external fun nativeAlertSetCategoryEnabled(categoryId: Int, enabled: Boolean): Boolean
     private external fun nativeAlertShouldDisplay(categoryId: Int): Boolean
+    private external fun nativeAlertIsMandatoryCategory(categoryId: Int): Boolean
+    private external fun nativeAlertShouldOverrideSilent(categoryId: Int): Boolean
     private external fun nativeAlertDispatch(
         categoryId: Int,
         titleUtf8: String,
@@ -364,6 +367,7 @@ object NokiaNativeBridge {
     private external fun nativeSettingsStatusSummary(): String
     private external fun nativeSettingsNormalizeLanguageCode(rawCode: String): String
     private external fun nativeSettingsLanguageLabel(rawCode: String): String
+    private external fun nativeSettingsIsRtlLanguage(rawCode: String): Boolean
     private external fun nativeSettingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String
     private external fun nativeSettingsIsValidApn(rawApn: String): Boolean
     private external fun nativeSettingsIsValidProxyPort(port: Int): Boolean
@@ -1455,7 +1459,13 @@ object NokiaNativeBridge {
     }
 
     private val GSM_EXT_CHARS = setOf('^', '{', '}', '\\', '[', '~', ']', '|', '€')
-    private val EMERGENCY_NUMBERS = setOf("112", "911", "100", "101", "102", "108", "999")
+    private val EMERGENCY_NUMBERS = setOf(
+        "112", "100", "101", "102", "108",
+        "1098", "181", "1091", "1090", "1930",
+        "1070", "1077", "1078", "1073", "1033",
+        "104", "1097", "139", "1551", "14416", "14567",
+        "911", "999", "08", "110", "118", "119"
+    )
 
     fun telNormalizeNumber(raw: String): String {
         if (nativeLoaded) return nativeTelNormalizeNumber(raw)
@@ -1465,6 +1475,35 @@ object NokiaNativeBridge {
     fun telIsEmergency(raw: String): Boolean {
         if (nativeLoaded) return nativeTelIsEmergency(raw)
         return telNormalizeNumber(raw) in EMERGENCY_NUMBERS
+    }
+
+    fun telEmergencyServiceLabel(raw: String): String {
+        if (nativeLoaded) return nativeTelEmergencyServiceLabel(raw)
+        val n = telNormalizeNumber(raw)
+        return when (n) {
+            "112" -> "National Emergency"
+            "100" -> "Police"
+            "101" -> "Fire"
+            "102" -> "Ambulance"
+            "108" -> "Emergency Ambulance"
+            "1098" -> "Childline"
+            "181", "1091" -> "Women Helpline"
+            "1090" -> "Women Powerline"
+            "1930" -> "Cyber Crime Helpline"
+            "1070" -> "State Disaster"
+            "1077" -> "District Disaster"
+            "1078" -> "NDMA Disaster"
+            "1073" -> "Road Accident"
+            "1033" -> "Highway Emergency"
+            "104" -> "Health Helpline"
+            "1097" -> "AIDS Helpline"
+            "139" -> "Railway Emergency"
+            "1551" -> "Kisan Call Centre"
+            "14416" -> "Tele-MANAS"
+            "14567" -> "Senior Citizen Helpline"
+            in EMERGENCY_NUMBERS -> "Emergency Call"
+            else -> ""
+        }
     }
 
     fun telIsInternational(raw: String): Boolean {
@@ -1502,10 +1541,11 @@ object NokiaNativeBridge {
         if ((clean.startsWith("*") || clean.startsWith("#")) && telParseMmi(clean).type != MmiCommandType.NONE) {
             return CallAuthResult.ERR_MMI_COMMAND
         }
-        if (flightMode) return CallAuthResult.ERR_FLIGHT_MODE
         val emergency = clean in EMERGENCY_NUMBERS
+        if (emergency) return CallAuthResult.ALLOW_EMERGENCY
+        if (flightMode) return CallAuthResult.ERR_FLIGHT_MODE
         if (pukBlocked || simState == SimStateId.PUK_LOCKED) {
-            return if (emergency) CallAuthResult.ALLOW_EMERGENCY else CallAuthResult.ERR_PUK_LOCKED
+            return CallAuthResult.ERR_PUK_LOCKED
         }
         if (simState != SimStateId.READY) {
             if (emergency) return CallAuthResult.ALLOW_EMERGENCY
@@ -1713,6 +1753,18 @@ object NokiaNativeBridge {
 
     fun alertShouldDisplay(category: AlertCategory): Boolean =
         if (nativeLoaded) nativeAlertShouldDisplay(category.id) else alertIsCategoryEnabled(category)
+
+    fun alertIsMandatoryCategory(category: AlertCategory): Boolean =
+        if (nativeLoaded) nativeAlertIsMandatoryCategory(category.id) else (category == AlertCategory.NATIONAL_MANDATORY)
+
+    fun alertShouldOverrideSilent(category: AlertCategory): Boolean =
+        if (nativeLoaded) {
+            nativeAlertShouldOverrideSilent(category.id)
+        } else {
+            category == AlertCategory.NATIONAL_MANDATORY ||
+                category == AlertCategory.EXTREME_THREAT ||
+                category == AlertCategory.SEVERE_THREAT
+        }
 
     fun alertDispatch(
         category: AlertCategory,
@@ -3045,21 +3097,51 @@ object NokiaNativeBridge {
     fun settingsStatusSummary(): String =
         if (nativeLoaded) nativeSettingsStatusSummary() else jvmSettingsSummary
 
+    private val SUPPORTED_LANGUAGE_LABELS = linkedMapOf(
+        "en" to "English",
+        "es" to "Español",
+        "fr" to "Français",
+        "de" to "Deutsch",
+        "as" to "অসমীয়া",
+        "bn" to "বাংলা",
+        "brx" to "बर'",
+        "doi" to "डोगरी",
+        "gu" to "ગુજરાતી",
+        "hi" to "हिन्दी",
+        "kn" to "ಕನ್ನಡ",
+        "ks" to "कॉशुर / كأشُر",
+        "kok" to "कोंकणी",
+        "mai" to "मैथिली",
+        "ml" to "മലയാളം",
+        "mni" to "মৈতৈলোন্",
+        "mr" to "मराठी",
+        "ne" to "नेपाली",
+        "or" to "ଓଡ଼ିଆ",
+        "pa" to "ਪੰਜਾਬੀ",
+        "sa" to "संस्कृतम्",
+        "sat" to "ᱥᱟᱱᱛᱟᱲᱤ",
+        "sd" to "सिन्धी / سنڌي",
+        "ta" to "தமிழ்",
+        "te" to "తెలుగు",
+        "ur" to "اردو"
+    )
+
+    private val RTL_LANGUAGE_CODES = setOf("ks", "sd", "ur")
+
     fun settingsNormalizeLanguageCode(rawCode: String): String {
         if (nativeLoaded) return nativeSettingsNormalizeLanguageCode(rawCode)
         val low = rawCode.trim().lowercase(java.util.Locale.US)
-        return if (low in setOf("en", "es", "fr", "de", "hi")) low else "en"
+        return if (low in SUPPORTED_LANGUAGE_LABELS) low else "en"
     }
 
     fun settingsLanguageLabel(rawCode: String): String {
         if (nativeLoaded) return nativeSettingsLanguageLabel(rawCode)
-        return when (settingsNormalizeLanguageCode(rawCode)) {
-            "es" -> "Español"
-            "fr" -> "Français"
-            "de" -> "Deutsch"
-            "hi" -> "हिन्दी"
-            else -> "English"
-        }
+        return SUPPORTED_LANGUAGE_LABELS[settingsNormalizeLanguageCode(rawCode)] ?: "English"
+    }
+
+    fun settingsIsRtlLanguage(rawCode: String): Boolean {
+        if (nativeLoaded) return nativeSettingsIsRtlLanguage(rawCode)
+        return settingsNormalizeLanguageCode(rawCode) in RTL_LANGUAGE_CODES
     }
 
     fun settingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String {
