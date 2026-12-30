@@ -54,9 +54,9 @@ const std::vector<NokiaThemePalette>& NokiaThemeService::presets() {
             "graphite_silver",
             false,
             0xFF181D24u, 0xFF4D5868u, 0xFF252D37u, 0xFFF2F4F7u,
-            0xFF151C24u, 0xFF56606Du, 0xFF4A8FD6u, 0xFF245994u,
+            0xFF151C24u, 0xFF56606Du, 0xFF6B7889u, 0xFF3A4452u,
             0xFFFFFFFFu, 0xFFD3DAE3u, 0xFF39424Fu, 0xFF1A2028u,
-            0xFFFFFFFFu, 0xFF2F6DB3u, 0xFFFFFFFFu
+            0xFFFFFFFFu, 0xFF4B5665u, 0xFFFFFFFFu
         },
         {
             "warm_amber",

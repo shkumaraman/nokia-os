@@ -1051,6 +1051,34 @@ int32_t NokiaOsCore::inputNextMode(int32_t mode) noexcept {
     return NokiaInputService::nextMode(mode);
 }
 
+int32_t NokiaOsCore::inputDefaultModeForType(int32_t inputType) noexcept {
+    return NokiaInputService::defaultModeForType(inputType);
+}
+
+bool NokiaOsCore::inputIsNumericOnlyType(int32_t inputType) noexcept {
+    return NokiaInputService::isNumericOnlyType(inputType);
+}
+
+bool NokiaOsCore::inputIsPasswordType(int32_t inputType) noexcept {
+    return NokiaInputService::isPasswordType(inputType);
+}
+
+bool NokiaOsCore::inputAllowsModeSwitch(int32_t inputType) noexcept {
+    return NokiaInputService::allowsModeSwitch(inputType);
+}
+
+int32_t NokiaOsCore::inputTypeFromHtmlType(const std::string& htmlType) noexcept {
+    return NokiaInputService::inputTypeFromHtmlType(htmlType);
+}
+
+std::string NokiaOsCore::inputFormatDateDigits(const std::string& rawDigits) {
+    return NokiaInputService::formatDateDigits(rawDigits);
+}
+
+std::string NokiaOsCore::inputFormatTimeDigits(const std::string& rawDigits) {
+    return NokiaInputService::formatTimeDigits(rawDigits);
+}
+
 std::string NokiaOsCore::inputBadgeFor(int32_t mode, const std::string& langCode) {
     return NokiaInputService::badgeFor(mode, langCode);
 }

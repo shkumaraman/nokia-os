@@ -1527,6 +1527,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 storage = ex?.storage ?: "Phone",
                 focusedField = 0
             )
+            _inputMode.value = com.example.engine.NokiaInputType.TEXT.defaultMode()
             lastTapKey = null
             lastTapTime = 0L
             lastTapCount = 0
@@ -1541,6 +1542,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val st = settings.value
             val profile = NokiaDisplayProfile.fromId(st.displayResProfile)
             val mode = NokiaScaleMode.fromId(st.gameScaleMode)
+            val headerColorInt = (
+                ((st.theme.headerBgTop.alpha * 255f).toInt() shl 24) or
+                    ((st.theme.headerBgTop.red * 255f).toInt() shl 16) or
+                    ((st.theme.headerBgTop.green * 255f).toInt() shl 8) or
+                    (st.theme.headerBgTop.blue * 255f).toInt()
+                )
+            val accentColorInt = (
+                ((st.theme.accent.alpha * 255f).toInt() shl 24) or
+                    ((st.theme.accent.red * 255f).toInt() shl 16) or
+                    ((st.theme.accent.green * 255f).toInt() shl 8) or
+                    (st.theme.accent.blue * 255f).toInt()
+                )
             if (screen.appId == "native_sdk_preview") {
                 j2meRuntime.startApp(
                     appId = "native_sdk_preview",
@@ -1549,7 +1562,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     initialRmsJson = "{}",
                     declaredPermissions = emptySet(),
                     displayProfile = profile,
-                    scaleMode = mode
+                    scaleMode = mode,
+                    themeHeaderColor = headerColorInt,
+                    themeAccentColor = accentColorInt
                 )
                 startJ2meLoop()
             } else {
@@ -1563,7 +1578,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         initialRmsJson = app.rmsJson,
                         declaredPermissions = declared,
                         displayProfile = profile,
-                        scaleMode = mode
+                        scaleMode = mode,
+                        themeHeaderColor = headerColorInt,
+                        themeAccentColor = accentColorInt
                     )
                     startJ2meLoop()
                 }
@@ -2034,10 +2051,21 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _dialogTimeAmPm.value = if (_dialogTimeAmPm.value.equals("AM", ignoreCase = true)) "PM" else "AM"
     }
     fun showDialog(dialog: S40Dialog) {
-        if (dialog.isTimeInput) {
-            val (formatted, period) = split24hToDialogTime(dialog.inputInitial, dialog.is24hTime)
-            _dialogInput.value = formatted
-            _dialogTimeAmPm.value = period
+        if (dialog.isInput) {
+            val type = dialog.resolvedInputType()
+            _inputMode.value = type.defaultMode()
+            lastTapKey = null
+            lastTapTime = 0L
+            lastTapCount = 0
+            if (dialog.isTimeInput || type == com.example.engine.NokiaInputType.TIME) {
+                val (formatted, period) = split24hToDialogTime(dialog.inputInitial, dialog.is24hTime)
+                _dialogInput.value = formatted
+                _dialogTimeAmPm.value = period
+            } else if (type == com.example.engine.NokiaInputType.DATE) {
+                _dialogInput.value = type.formatDigits(dialog.inputInitial)
+            } else {
+                _dialogInput.value = dialog.inputInitial
+            }
         } else {
             _dialogInput.value = dialog.inputInitial
         }
@@ -2252,45 +2280,82 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     else -> Unit
                 }
             } else if (activeDialog.isInput) {
+                val inputType = activeDialog.resolvedInputType()
+                val isDateDialog = inputType == com.example.engine.NokiaInputType.DATE
+                val isPhoneDialog = inputType == com.example.engine.NokiaInputType.PHONE
+                val isNumericDialog = inputType.isNumericOnly
                 val lbl = activeDialog.inputLabel.lowercase(Locale.US)
-                val isNumericDialog = activeDialog.isNumeric ||
-                    lbl.contains("number") || lbl.contains("phone") || lbl.contains("pin") ||
-                    lbl.contains("code") || lbl.contains("hh:mm") || lbl.contains("time")
                 when (key) {
                     S40Key.SOFT_LEFT, S40Key.SELECT, S40Key.CALL -> confirmDialog()
                     S40Key.END_POWER -> dismissDialog()
                     S40Key.SOFT_RIGHT -> {
-                        if (_dialogInput.value.isNotEmpty()) {
-                            _dialogInput.value = _dialogInput.value.dropLast(1)
+                        val cur = _dialogInput.value
+                        if (cur.isNotEmpty()) {
+                            _dialogInput.value = if (isDateDialog && cur.endsWith("/") && cur.length >= 2) {
+                                cur.dropLast(2)
+                            } else {
+                                cur.dropLast(1)
+                            }
                         } else {
                             dismissDialog()
                         }
                     }
                     S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                     S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
-                        if (isNumericDialog) {
-                            _dialogInput.value += key.label
-                        } else {
-                            val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
-                            _dialogInput.value = applyMultiTap(_dialogInput.value, key, mode)
-                        }
-                    }
-                    S40Key.STAR -> {
-                        _dialogInput.value += if (lbl.contains("hh:mm") || lbl.contains("time")) ":" else if (isNumericDialog) "+" else "."
-                    }
-                    S40Key.HASH -> {
-                        if (isNumericDialog) {
-                            _dialogInput.value += "#"
-                        } else {
-                            lastTapKey = null
-                            _inputMode.value = when (_inputMode.value) {
-                                TextInputMode.ABC_TITLE -> TextInputMode.ABC_LOWER
-                                TextInputMode.ABC_LOWER -> TextInputMode.ABC_UPPER
-                                TextInputMode.ABC_UPPER -> TextInputMode.NUMERIC
-                                else -> TextInputMode.ABC_TITLE
+                        when {
+                            isDateDialog -> {
+                                val nextDigits = (_dialogInput.value.filter { it.isDigit() } + key.label).take(8)
+                                _dialogInput.value = inputType.formatDigits(nextDigits)
+                            }
+                            isNumericDialog -> {
+                                _dialogInput.value += key.label
+                            }
+                            else -> {
+                                val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
+                                _dialogInput.value = applyMultiTap(_dialogInput.value, key, mode)
                             }
                         }
                     }
+                    S40Key.STAR -> {
+                        when {
+                            isDateDialog -> Unit // Auto-inserts '/' as digits are typed
+                            lbl.contains("hh:mm") || lbl.contains("time") -> _dialogInput.value += ":"
+                            isPhoneDialog -> _dialogInput.value += "+"
+                            isNumericDialog -> Unit
+                            inputType == com.example.engine.NokiaInputType.EMAIL -> {
+                                val cur = _dialogInput.value
+                                _dialogInput.value = if (cur.endsWith("@")) cur.dropLast(1) + "." else cur + "@"
+                            }
+                            else -> _dialogInput.value += "."
+                        }
+                    }
+                    S40Key.HASH -> {
+                        when {
+                            isPhoneDialog -> _dialogInput.value += "#"
+                            !inputType.allowsModeSwitch -> Unit // Never switch numeric/date/PIN fields to Abc
+                            else -> {
+                                lastTapKey = null
+                                _inputMode.value = when (_inputMode.value) {
+                                    TextInputMode.ABC_TITLE -> TextInputMode.ABC_LOWER
+                                    TextInputMode.ABC_LOWER -> TextInputMode.ABC_UPPER
+                                    TextInputMode.ABC_UPPER -> TextInputMode.NUMERIC
+                                    else -> TextInputMode.ABC_TITLE
+                                }
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            } else if (activeDialog.confirmOnRight) {
+                when (key) {
+                    S40Key.SOFT_LEFT, S40Key.END_POWER -> dismissDialog()
+                    S40Key.SOFT_RIGHT, S40Key.SELECT -> confirmDialog()
+                    else -> Unit
+                }
+            } else if (activeDialog.confirmOnRight) {
+                when (key) {
+                    S40Key.SOFT_LEFT, S40Key.END_POWER -> dismissDialog()
+                    S40Key.SOFT_RIGHT, S40Key.SELECT -> confirmDialog()
                     else -> Unit
                 }
             } else {
@@ -2397,7 +2462,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val screen = currentScreen.value
         if (screen is S40Screen.J2meRunner) {
             when (key) {
-                S40Key.END_POWER -> goHomeStandby()
+                S40Key.END_POWER -> requestGameExitConfirmation(screen.appId)
                 S40Key.SOFT_RIGHT -> {
                     if (j2meRuntime.isRealJarVmActive) {
                         j2meRuntime.handleKey(key)
@@ -3021,7 +3086,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (screen is S40Screen.Standby) {
             when (key) {
                 S40Key.NUM_0 -> {
-                    showToast("Launching Web...")
                     navigateTo(S40Screen.WebBrowserView(settings.value.browserHome))
                 }
                 S40Key.HASH -> {
@@ -3073,6 +3137,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             when (key) {
                 S40Key.HASH -> {
                     lastTapKey = null
+                    if (screen is S40Screen.ContactEdit && _contactEditDraft.value.focusedField == 1) {
+                        // Number field is locked to numeric/phone mode
+                        _contactEditDraft.value = _contactEditDraft.value.copy(phone = _contactEditDraft.value.phone + "#")
+                        return
+                    }
                     val deviceLang = settings.value.language
                     if (deviceLang == S40Language.EN) {
                         // Authentic Nokia default: holding # toggles 123 <-> abc (never forces another language)
@@ -4572,17 +4641,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         else -> "Family"
     }
 
+    fun contactFieldInputType(focusedField: Int): com.example.engine.NokiaInputType = when (focusedField) {
+        1 -> com.example.engine.NokiaInputType.PHONE
+        2 -> com.example.engine.NokiaInputType.EMAIL
+        else -> com.example.engine.NokiaInputType.TEXT
+    }
+
     fun handleContactEditKey(key: S40Key) {
         val d = _contactEditDraft.value
         val field = d.focusedField
+        val fieldType = contactFieldInputType(field)
         when (key) {
             S40Key.DPAD_UP -> {
                 lastTapKey = null
-                _contactEditDraft.value = d.copy(focusedField = (field - 1 + 6) % 6)
+                val nextField = (field - 1 + 6) % 6
+                _contactEditDraft.value = d.copy(focusedField = nextField)
+                if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
             }
             S40Key.DPAD_DOWN -> {
                 lastTapKey = null
-                _contactEditDraft.value = d.copy(focusedField = (field + 1) % 6)
+                val nextField = (field + 1) % 6
+                _contactEditDraft.value = d.copy(focusedField = nextField)
+                if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
             }
             S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT -> {
                 if (field == 3) _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
@@ -4590,7 +4670,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             S40Key.HASH -> {
                 lastTapKey = null
-                _inputMode.value = _inputMode.value.next()
+                if (!fieldType.allowsModeSwitch) {
+                    if (field == 1) _contactEditDraft.value = d.copy(phone = d.phone + "#")
+                } else {
+                    _inputMode.value = _inputMode.value.next()
+                }
             }
             S40Key.STAR -> {
                 when (field) {
@@ -4615,7 +4699,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                     1 -> _contactEditDraft.value = d.copy(phone = d.phone + key.label)
                     2 -> {
-                        val nextEmail = applyMultiTap(d.email, key, TextInputMode.ABC_LOWER)
+                        val emailMode = if (effectiveMode == TextInputMode.NUMERIC) TextInputMode.NUMERIC else TextInputMode.ABC_LOWER
+                        val nextEmail = applyMultiTap(d.email, key, emailMode)
                         _contactEditDraft.value = d.copy(email = nextEmail)
                     }
                 }
@@ -4635,7 +4720,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     3 -> _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
                     4 -> _contactEditDraft.value = d.copy(storage = "Phone")
                     5 -> commitContactEdit()
-                    else -> _contactEditDraft.value = d.copy(focusedField = (field + 1) % 6)
+                    else -> {
+                        val nextField = (field + 1) % 6
+                        _contactEditDraft.value = d.copy(focusedField = nextField)
+                        if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
+                    }
                 }
             }
             else -> Unit
@@ -5181,18 +5270,48 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _browserInjectTextEvent.value = (_browserInjectTextEvent.value.first + 1) to text
     }
 
-    fun openBrowserEditableInputDialog(fieldLabel: String = "", initialValue: String = "") {
+    fun openBrowserEditableInputDialog(
+        fieldLabel: String = "",
+        initialValue: String = "",
+        htmlInputType: String = ""
+    ) {
         if (_dialog.value?.isInput == true) return
-        val isPasswordField = fieldLabel.contains("password", ignoreCase = true) ||
+        val fromHtml = com.example.engine.NokiaInputType.fromHtmlType(htmlInputType)
+        val isPasswordField = fromHtml.isPassword ||
+            fieldLabel.contains("password", ignoreCase = true) ||
             fieldLabel.contains("passcode", ignoreCase = true) ||
             fieldLabel.contains("pin", ignoreCase = true)
+        val resolvedType = when {
+            fromHtml != com.example.engine.NokiaInputType.TEXT -> fromHtml
+            fieldLabel.contains("pin", ignoreCase = true) || fieldLabel.contains("otp", ignoreCase = true) ->
+                com.example.engine.NokiaInputType.PIN
+            isPasswordField -> com.example.engine.NokiaInputType.PASSWORD
+            fieldLabel.contains("email", ignoreCase = true) -> com.example.engine.NokiaInputType.EMAIL
+            fieldLabel.contains("phone", ignoreCase = true) || fieldLabel.contains("mobile", ignoreCase = true) ->
+                com.example.engine.NokiaInputType.PHONE
+            else -> com.example.engine.NokiaInputType.TEXT
+        }
+        val label = when (resolvedType) {
+            com.example.engine.NokiaInputType.PASSWORD -> "Password"
+            com.example.engine.NokiaInputType.PIN -> "PIN"
+            com.example.engine.NokiaInputType.NUMBER -> "Number"
+            com.example.engine.NokiaInputType.PHONE -> "Phone"
+            com.example.engine.NokiaInputType.DATE -> "DD/MM/YYYY"
+            com.example.engine.NokiaInputType.TIME -> "HH:mm"
+            com.example.engine.NokiaInputType.EMAIL -> "Email"
+            com.example.engine.NokiaInputType.URL -> "URL"
+            else -> "Text"
+        }
         showDialog(
             S40Dialog(
                 title = fieldLabel.ifBlank { "Enter text" },
                 message = "",
                 isInput = true,
                 isPassword = isPasswordField,
-                inputLabel = if (isPasswordField) "Password" else "Text",
+                isNumeric = resolvedType.isNumericOnly,
+                isTimeInput = resolvedType == com.example.engine.NokiaInputType.TIME,
+                inputType = resolvedType,
+                inputLabel = label,
                 inputInitial = if (isPasswordField) "" else initialValue,
                 onConfirmText = { typed ->
                     injectBrowserText(typed)
@@ -7625,6 +7744,29 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 j2meRuntime.tick()
             }
         }
+    }
+
+    fun requestGameExitConfirmation(appId: String) {
+        val appLabel = j2meApps.value.find { it.id == appId }?.name
+            ?: j2meRuntime.snapshot.value.appName.ifBlank { "this game" }
+        j2meRuntime.pauseApp()
+        showDialog(
+            S40Dialog(
+                title = "Exit game?",
+                message = "Close $appLabel? Unsaved progress may be lost.",
+                isConfirm = true,
+                leftSoftLabel = "Cancel",
+                rightSoftLabel = "Exit",
+                confirmOnRight = true,
+                onConfirm = {
+                    j2meRuntime.destroyApp()
+                    navigateBack()
+                },
+                onDismiss = {
+                    j2meRuntime.resumeApp()
+                }
+            )
+        )
     }
 
     private fun openJ2meOptions(appId: String) {

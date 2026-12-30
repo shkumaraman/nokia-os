@@ -63,7 +63,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -313,7 +313,7 @@ fun S40HeaderBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(36.dp)
-                .background(theme.screenBg)
+                .background(Brush.verticalGradient(listOf(theme.headerBgTop, theme.headerBgBottom)))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -322,7 +322,7 @@ fun S40HeaderBar(
                 text = title,
                 fontSize = (16f * fontScale).sp,
                 fontWeight = FontWeight.Bold,
-                color = theme.textPrimary,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -331,7 +331,7 @@ fun S40HeaderBar(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(theme.accent.copy(alpha = 0.14f))
+                        .background(Color.White.copy(alpha = 0.22f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -339,7 +339,7 @@ fun S40HeaderBar(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = S40Mono,
-                        color = theme.accent
+                        color = Color.White
                     )
                 }
             }
@@ -347,8 +347,8 @@ fun S40HeaderBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(0.8.dp)
-                .background(theme.dividerColor)
+                .height(1.dp)
+                .background(theme.statusBarBg.copy(alpha = 0.55f))
         )
     }
 }
@@ -881,7 +881,7 @@ fun S40RecoveryScreen(
         }
     }
 
-    val headerColor = if (isCrashRecovery) Color(0xFFB71C1C) else Color(0xFF0D47A1)
+    val headerColor = if (isCrashRecovery) Color(0xFFB71C1C) else theme.headerBgBottom
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -956,7 +956,7 @@ fun S40RecoveryScreen(
                     fontFamily = S40Mono,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.5.sp,
-                    color = Color(0xFF81D4FA)
+                    color = theme.highlightTop
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -964,7 +964,7 @@ fun S40RecoveryScreen(
                     fontFamily = S40Mono,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
-                    color = Color(0xFFE3F2FD)
+                    color = Color.White.copy(alpha = 0.92f)
                 )
             }
         } else {
@@ -996,7 +996,7 @@ fun S40RecoveryScreen(
                             fontFamily = S40Mono,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
-                            color = if (isSel) Color.White else Color(0xFF7CC4FF)
+                            color = if (isSel) Color.White else theme.highlightTop
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -1025,7 +1025,7 @@ fun S40RecoveryScreen(
                 text = if (diagnosticText != null) "Close" else "Select",
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.5.sp,
-                color = Color(0xFF81D4FA),
+                color = theme.highlightTop,
                 modifier = Modifier
                     .clickable {
                         if (diagnosticText != null) onCloseDiagnostics()
@@ -1342,7 +1342,7 @@ fun S40DialogOverlay(
                 else -> Icons.Filled.Info
             }
             val badgeTint = when {
-                d.isError || lowerTitle.contains("delete") || lowerTitle.contains("uninstall") -> Color(0xFFD32F2F)
+                d.isError || lowerTitle.contains("delete") || lowerTitle.contains("uninstall") || lowerTitle.contains("exit") -> Color(0xFFD32F2F)
                 isResetOrDanger -> Color(0xFFD97706)
                 else -> theme.accent
             }
@@ -1413,18 +1413,16 @@ fun S40DialogOverlay(
 
                 if (d.isInput) {
                     Spacer(Modifier.height(10.dp))
-                    val lblLower = d.inputLabel.lowercase(Locale.US)
-                    val isNumericMode = d.isTimeInput || d.isNumeric ||
-                        lblLower.contains("number") || lblLower.contains("phone") ||
-                        lblLower.contains("pin") || lblLower.contains("code") ||
-                        lblLower.contains("hh:mm") || lblLower.contains("time")
+                    val resolvedType = d.resolvedInputType()
+                    val isDateMode = resolvedType == com.example.engine.NokiaInputType.DATE
+                    val isNumericMode = d.isTimeInput || resolvedType.isNumericOnly
                     val modeTag = when {
                         d.isTimeInput && d.is24hTime -> "24H"
                         d.isTimeInput -> "12H"
                         isNumericMode -> "123"
                         else -> inputModeBadge
                     }
-                    val displayValue = if (d.isPassword) "*".repeat(inputText.length) else inputText
+                    val displayValue = if (d.isPassword || resolvedType.isPassword) "*".repeat(inputText.length) else inputText
 
                     if (d.isTimeInput) {
                         Row(
@@ -1548,7 +1546,11 @@ fun S40DialogOverlay(
                         if (isNumericMode) {
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Enter digits",
+                                text = when {
+                                    isDateMode -> "Enter digits (DD/MM/YYYY)"
+                                    resolvedType == com.example.engine.NokiaInputType.PHONE -> "Enter digits (* for +, # for #)"
+                                    else -> "Enter digits"
+                                },
                                 fontSize = 10.5.sp,
                                 color = theme.textSecondary
                             )
@@ -2322,7 +2324,7 @@ fun S40AlarmRingingOverlay(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(18.dp)) {
-            Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(52.dp))
+            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(52.dp))
             Spacer(Modifier.height(10.dp))
             Text("ALARM!", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54F))
             Text(alarm.timeHm, fontSize = 36.sp, fontFamily = S40Mono, color = Color.White)

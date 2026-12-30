@@ -90,6 +90,81 @@ int32_t NokiaInputService::nextMode(int32_t mode) noexcept {
     }
 }
 
+int32_t NokiaInputService::defaultModeForType(int32_t inputType) noexcept {
+    switch (inputType) {
+        case kTypeNumber:
+        case kTypePhone:
+        case kTypePin:
+        case kTypeDate:
+        case kTypeTime:
+            return kModeNumeric;
+        case kTypePassword:
+        case kTypeEmail:
+        case kTypeUrl:
+            return kModeAbcLower;
+        default:
+            return kModeAbcTitle;
+    }
+}
+
+bool NokiaInputService::isNumericOnlyType(int32_t inputType) noexcept {
+    return inputType == kTypeNumber ||
+        inputType == kTypePhone ||
+        inputType == kTypePin ||
+        inputType == kTypeDate ||
+        inputType == kTypeTime;
+}
+
+bool NokiaInputService::isPasswordType(int32_t inputType) noexcept {
+    return inputType == kTypePassword || inputType == kTypePin;
+}
+
+bool NokiaInputService::allowsModeSwitch(int32_t inputType) noexcept {
+    return !isNumericOnlyType(inputType);
+}
+
+int32_t NokiaInputService::inputTypeFromHtmlType(const std::string& htmlType) noexcept {
+    const std::string t = normLang(htmlType);
+    if (t == "number" || t == "numeric" || t == "decimal") return kTypeNumber;
+    if (t == "tel" || t == "phone") return kTypePhone;
+    if (t == "password") return kTypePassword;
+    if (t == "pin" || t == "otp" || t == "one-time-code") return kTypePin;
+    if (t == "date") return kTypeDate;
+    if (t == "time") return kTypeTime;
+    if (t == "email") return kTypeEmail;
+    if (t == "url") return kTypeUrl;
+    return kTypeText;
+}
+
+std::string NokiaInputService::formatDateDigits(const std::string& rawDigits) {
+    std::string d;
+    d.reserve(8);
+    for (unsigned char c : rawDigits) {
+        if (c >= '0' && c <= '9' && d.size() < 8) {
+            d.push_back(static_cast<char>(c));
+        }
+    }
+    std::string out;
+    out.reserve(10);
+    for (size_t i = 0; i < d.size(); ++i) {
+        if (i == 2 || i == 4) out.push_back('/');
+        out.push_back(d[i]);
+    }
+    return out;
+}
+
+std::string NokiaInputService::formatTimeDigits(const std::string& rawDigits) {
+    std::string d;
+    d.reserve(4);
+    for (unsigned char c : rawDigits) {
+        if (c >= '0' && c <= '9' && d.size() < 4) {
+            d.push_back(static_cast<char>(c));
+        }
+    }
+    if (d.size() > 2) return d.substr(0, 2) + ":" + d.substr(2);
+    return d;
+}
+
 std::string NokiaInputService::badgeFor(int32_t mode, const std::string& langCode) {
     if (mode == kModeNumeric) return "123";
     const std::string modeBadge = (mode == kModeAbcLower) ? "abc"

@@ -183,13 +183,33 @@ data class S40Dialog(
     val isNumeric: Boolean = false,
     val isTimeInput: Boolean = false,
     val is24hTime: Boolean = true,
+    val inputType: com.example.engine.NokiaInputType? = null,
     val inputLabel: String = "",
     val inputInitial: String = "",
     val leftSoftLabel: String = "OK",
+    val rightSoftLabel: String = "",
+    val confirmOnRight: Boolean = false,
     val onConfirmText: ((String) -> Unit)? = null,
     val onConfirm: (() -> Unit)? = null,
     val onDismiss: (() -> Unit)? = null
-)
+) {
+    fun resolvedInputType(): com.example.engine.NokiaInputType {
+        inputType?.let { return it }
+        if (isTimeInput) return com.example.engine.NokiaInputType.TIME
+        val lbl = inputLabel.lowercase(java.util.Locale.US)
+        if (lbl.contains("dd/mm/yyyy") || lbl.contains("date")) return com.example.engine.NokiaInputType.DATE
+        if (lbl.contains("hh:mm") || lbl == "time") return com.example.engine.NokiaInputType.TIME
+        if (isPassword && isNumeric) return com.example.engine.NokiaInputType.PIN
+        if (isPassword) return com.example.engine.NokiaInputType.PASSWORD
+        if (lbl.contains("phone") || lbl.contains("smsc") || lbl.contains("dtmf")) return com.example.engine.NokiaInputType.PHONE
+        if (isNumeric || lbl.contains("number") || lbl.contains("pin") || lbl.contains("puk") || lbl.contains("code")) {
+            return com.example.engine.NokiaInputType.NUMBER
+        }
+        if (lbl.contains("email") || lbl.contains("e-mail")) return com.example.engine.NokiaInputType.EMAIL
+        if (lbl.contains("url") || lbl.contains("web address")) return com.example.engine.NokiaInputType.URL
+        return com.example.engine.NokiaInputType.TEXT
+    }
+}
 
 data class CallParticipant(
     val id: Int,

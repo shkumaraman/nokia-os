@@ -31,8 +31,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -471,7 +471,7 @@ fun NokiaVideoPlayerScreen(
                     )
                 }
                 Icon(
-                    imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                    imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = if (isMuted) "Muted" else "Volume $volumePercent percent",
                     tint = if (isMuted) Color(0xFFFFAB91) else Color.White,
                     modifier = Modifier.size(14.dp)

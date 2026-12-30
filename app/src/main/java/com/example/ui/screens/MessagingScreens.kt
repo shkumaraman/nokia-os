@@ -38,7 +38,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Voicemail
@@ -85,7 +85,7 @@ fun MessagingHomeScreen(
     val items = listOf(
         Triple("Create message", "", Icons.Filled.Edit) to S40Screen.MessageCompose("SMS"),
         Triple("Inbox", if (inboxUnread > 0) "$inboxUnread unread" else "${messages.count { it.folder == "INBOX" }}", Icons.Filled.Inbox) to S40Screen.MessageFolder("INBOX"),
-        Triple("Sent items", "${messages.count { it.folder == "SENT" }}", Icons.Filled.Send) to S40Screen.MessageFolder("SENT"),
+        Triple("Sent items", "${messages.count { it.folder == "SENT" }}", Icons.AutoMirrored.Filled.Send) to S40Screen.MessageFolder("SENT"),
         Triple("Drafts", "${messages.count { it.folder == "DRAFTS" }}", Icons.Filled.Drafts) to S40Screen.MessageFolder("DRAFTS"),
         Triple("Outbox", "${messages.count { it.folder == "OUTBOX" }}", Icons.Filled.Outbox) to S40Screen.MessageFolder("OUTBOX"),
         Triple("Saved items", "${messages.count { it.folder == "SAVED" }}", Icons.Filled.Email) to S40Screen.MessageFolder("SAVED"),
@@ -755,7 +755,7 @@ fun MessageSendToScreen(
                 fontScale = settings.fontScale,
                 leading = {
                     Icon(
-                        imageVector = Icons.Filled.Send,
+                        imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = null,
                         tint = if (safeIdx == idx + 1) Color.White else settings.theme.accent,
                         modifier = Modifier.size(16.dp)

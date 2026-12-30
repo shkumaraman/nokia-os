@@ -21,7 +21,26 @@ public:
     static constexpr int32_t kModeT9Lower = 3;
     static constexpr int32_t kModeNumeric = 4;
 
+    // Input types (mirrors Android InputType semantics for OS keypad routing):
+    // 0=TEXT, 1=NUMBER, 2=PHONE, 3=PASSWORD, 4=PIN, 5=DATE, 6=TIME, 7=EMAIL, 8=URL
+    static constexpr int32_t kTypeText = 0;
+    static constexpr int32_t kTypeNumber = 1;
+    static constexpr int32_t kTypePhone = 2;
+    static constexpr int32_t kTypePassword = 3;
+    static constexpr int32_t kTypePin = 4;
+    static constexpr int32_t kTypeDate = 5;
+    static constexpr int32_t kTypeTime = 6;
+    static constexpr int32_t kTypeEmail = 7;
+    static constexpr int32_t kTypeUrl = 8;
+
     [[nodiscard]] static int32_t nextMode(int32_t mode) noexcept;
+    [[nodiscard]] static int32_t defaultModeForType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool isNumericOnlyType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool isPasswordType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool allowsModeSwitch(int32_t inputType) noexcept;
+    [[nodiscard]] static int32_t inputTypeFromHtmlType(const std::string& htmlType) noexcept;
+    [[nodiscard]] static std::string formatDateDigits(const std::string& rawDigits);
+    [[nodiscard]] static std::string formatTimeDigits(const std::string& rawDigits);
     [[nodiscard]] static std::string badgeFor(int32_t mode, const std::string& langCode);
     [[nodiscard]] static std::string wordToT9Digits(const std::string& word);
     [[nodiscard]] static std::vector<std::string> t9Candidates(const std::string& digits);

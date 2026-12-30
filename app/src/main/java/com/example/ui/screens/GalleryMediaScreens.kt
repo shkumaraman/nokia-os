@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.FileItemEntity
 import com.example.engine.S40Settings
 import com.example.model.S40Screen
+import com.example.model.S40ThemePreset
 import com.example.model.S40Wallpaper
 import com.example.ui.S40ListRow
 import com.example.ui.ensureVisibleGridItem
@@ -104,12 +105,12 @@ import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Flip
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.RotateLeft
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.RotateLeft
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.SwapVert
@@ -925,7 +926,7 @@ fun FileManagerFolderScreen(
                                                     isVideo -> Icons.Filled.Videocam
                                                     isAudio && f.folder == "Recordings" -> Icons.Filled.Mic
                                                     isAudio -> Icons.Filled.MusicNote
-                                                    else -> Icons.Filled.InsertDriveFile
+                                                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
                                                 },
                                                 contentDescription = null,
                                                 tint = when {
@@ -1117,7 +1118,7 @@ fun FileDetailScreen(
                                 text = "${viewerRotation.toInt()}°",
                                 fontFamily = S40Mono,
                                 fontSize = 11.sp,
-                                color = Color(0xFF90CAF9),
+                                color = settings.theme.highlightTop,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color.Black.copy(alpha = 0.58f))
@@ -1312,7 +1313,7 @@ fun ImageEditorScreen(
                 fontFamily = S40Mono,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (editState.hasChanges) Color(0xFF69F0AE) else Color(0xFF90CAF9)
+                color = if (editState.hasChanges) Color(0xFF69F0AE) else settings.theme.highlightTop
             )
         }
 
@@ -1438,8 +1439,8 @@ fun ImageEditorScreen(
             itemsIndexed(tools) { idx, tool ->
                 val selected = idx == safeToolIdx
                 val icon = when (tool) {
-                    EditorTool.ROTATE_LEFT -> Icons.Filled.RotateLeft
-                    EditorTool.ROTATE_RIGHT -> Icons.Filled.RotateRight
+                    EditorTool.ROTATE_LEFT -> Icons.AutoMirrored.Filled.RotateLeft
+                    EditorTool.ROTATE_RIGHT -> Icons.AutoMirrored.Filled.RotateRight
                     EditorTool.ROTATE_180 -> Icons.Filled.Sync
                     EditorTool.FLIP_H -> Icons.Filled.Flip
                     EditorTool.FLIP_V -> Icons.Filled.SwapVert
@@ -1625,7 +1626,7 @@ fun SlideshowScreen(
                         text = "${state.intervalSec}s",
                         fontFamily = S40Mono,
                         fontSize = 11.sp,
-                        color = Color(0xFF90CAF9),
+                        color = settings.theme.highlightTop,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(Color.Black.copy(alpha = 0.62f))
@@ -1804,7 +1805,7 @@ fun MusicPlayerScreen(
                 val amp = if (media.isPlaying) (0.22f + 0.72f * abs(sin(phase + i * 0.55f))) else 0.10f
                 val h = size.height * amp
                 drawRect(
-                    color = if (media.isPlaying) Color(0xFF42A5F5) else Color(0xFF42A5F5).copy(alpha = 0.4f),
+                    color = if (media.isPlaying) settings.theme.accent else settings.theme.accent.copy(alpha = 0.4f),
                     topLeft = Offset(i * w + 2f, size.height - h),
                     size = Size(w - 4f, h)
                 )
@@ -2097,6 +2098,7 @@ fun CameraViewfinderScreen(
     isVideo: Boolean,
     media: MediaUiState,
     showGrid: Boolean = false,
+    theme: S40ThemePreset = S40ThemePreset.NOKIA_BLUE,
     hasCameraPermission: Boolean = true,
     hasHardwareCamera: Boolean = true,
     useFrontCamera: Boolean = false,
@@ -2141,7 +2143,7 @@ fun CameraViewfinderScreen(
             Icon(
                 imageVector = Icons.Filled.CameraAlt,
                 contentDescription = "Camera permission required",
-                tint = Color(0xFF64B5F6),
+                tint = theme.highlightTop,
                 modifier = Modifier.size(40.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -2163,7 +2165,7 @@ fun CameraViewfinderScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1976D2))
+                    .background(theme.accent)
                     .clickable { onRequestCameraPermission() }
                     .padding(horizontal = 18.dp, vertical = 10.dp)
                     .testTag("grant_camera_permission_btn"),
@@ -2317,7 +2319,7 @@ fun CameraViewfinderScreen(
                     )
                 }
                 if (media.cameraNightMode) {
-                    Icon(Icons.Filled.NightlightRound, contentDescription = "Night mode", tint = Color(0xFF90CAF9), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.NightlightRound, contentDescription = "Night mode", tint = theme.highlightTop, modifier = Modifier.size(14.dp))
                 }
                 if (!isVideo && media.cameraTimerSec > 0) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2352,7 +2354,7 @@ fun CameraViewfinderScreen(
                             .fillMaxWidth()
                             .fillMaxHeight(frac.coerceAtLeast(0.08f))
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFF42A5F5))
+                            .background(theme.accent)
                     )
                 }
                 Text(
@@ -2360,7 +2362,7 @@ fun CameraViewfinderScreen(
                     fontFamily = S40Mono,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF90CAF9)
+                    color = theme.highlightTop
                 )
             }
         }

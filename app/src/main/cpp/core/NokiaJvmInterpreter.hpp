@@ -3,9 +3,13 @@
 
 #include "NokiaJvmCore.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -123,12 +127,14 @@ struct JvmValue {
 };
 
 struct JvmObjectInstance {
+    int64_t objId = 0;
     std::string className;
     std::unordered_map<std::string, JvmValue> fields;
     int64_t nativeHandle = 0;
 };
 
 struct JvmArrayInstance {
+    int64_t arrId = 0;
     char elemType = 'L'; // I, J, F, D, B, Z, C, S, L
     std::vector<JvmValue> elements;
 };
@@ -138,6 +144,8 @@ struct JvmHostCallResult {
     JvmValue returnValue = JvmValue::nullRef();
     bool threwException = false;
     std::shared_ptr<JvmObjectInstance> thrownObject;
+    bool destroyed = false;
+    bool stepLimitExceeded = false;
 };
 
 struct JvmExecResult {
@@ -146,6 +154,7 @@ struct JvmExecResult {
     std::shared_ptr<JvmObjectInstance> thrownObject;
     std::string errorMessage;
     bool stepLimitExceeded = false;
+    bool destroyed = false;
 };
 
 /**
@@ -176,22 +185,38 @@ public:
         const std::string& name,
         const std::string& descriptor
     ) = 0;
+    virtual bool onCooperativeProgress() { return true; }
 };
 
 /**
  * Pure C++20 stack-based CLDC 1.1 / MIDP 2.0 JVM bytecode interpreter.
- * Enforces a per-call step budget watchdog and safe exception unwinding without native crashes.
+ * Thread-safe, enforces a per-call step budget watchdog with cooperative resets,
+ * and unwinds exceptions safely without native crashes.
  */
 class NokiaJvmInterpreter {
 public:
     explicit NokiaJvmInterpreter(INokiaJvmHost& host);
 
-    void setMaxStepsPerCall(uint64_t maxSteps) noexcept { maxStepsPerCall_ = maxSteps > 0 ? maxSteps : 600000ULL; }
-    [[nodiscard]] uint64_t maxStepsPerCall() const noexcept { return maxStepsPerCall_; }
-    [[nodiscard]] uint64_t totalStepsExecuted() const noexcept { return totalStepsExecuted_; }
+    void setMaxStepsPerCall(uint64_t maxSteps) noexcept {
+        maxStepsPerCall_.store(maxSteps > 0 ? maxSteps : 600000ULL, std::memory_order_relaxed);
+    }
+    [[nodiscard]] uint64_t maxStepsPerCall() const noexcept {
+        return maxStepsPerCall_.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] uint64_t totalStepsExecuted() const noexcept {
+        return totalStepsExecuted_.load(std::memory_order_relaxed);
+    }
+    void resetActiveStepBudget() noexcept;
+    [[nodiscard]] int64_t allocateObjectId() noexcept {
+        return nextObjectId_.fetch_add(1, std::memory_order_relaxed);
+    }
+    [[nodiscard]] int64_t allocateArrayId() noexcept {
+        return nextArrayId_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     JvmExecResult ensureClassInitialized(const std::string& className);
     std::shared_ptr<JvmObjectInstance> newInstance(const std::string& className);
+    std::shared_ptr<JvmObjectInstance> makeObject(const std::string& className);
 
     JvmExecResult invokeStatic(
         const std::string& owner,
@@ -226,6 +251,7 @@ private:
         uint64_t steps = 0ULL;
     };
 
+    JvmValue resolveLdcEntry(const JvmClassFile& cf, size_t index);
     void initInstanceFields(JvmObjectInstance& obj, const std::string& className);
     JvmExecResult ensureClassInitializedInternal(const std::string& className, StepBudget& budget);
     const JvmClassFile* findMethodInHierarchy(
@@ -258,11 +284,16 @@ private:
     );
 
     INokiaJvmHost& host_;
+    mutable std::mutex stateMutex_;
+    std::condition_variable initCv_;
+    mutable std::mutex objectFieldsMutex_;
     std::unordered_map<std::string, std::unordered_map<std::string, JvmValue>> staticFields_;
     std::unordered_set<std::string> initializedClasses_;
-    std::unordered_set<std::string> initializingClasses_;
-    uint64_t maxStepsPerCall_ = 600000ULL;
-    uint64_t totalStepsExecuted_ = 0ULL;
+    std::unordered_map<std::string, std::thread::id> initializingByThread_;
+    std::atomic<uint64_t> maxStepsPerCall_{600000ULL};
+    std::atomic<uint64_t> totalStepsExecuted_{0ULL};
+    std::atomic<int64_t> nextObjectId_{1};
+    std::atomic<int64_t> nextArrayId_{1};
 };
 
 } // namespace nokia

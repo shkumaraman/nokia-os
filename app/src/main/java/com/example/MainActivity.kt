@@ -54,8 +54,8 @@ class MainActivity : ComponentActivity() {
         }
         suppressSystemIme()
         setContent {
-            MyApplicationTheme {
-                val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            MyApplicationTheme(activeTheme = settings.theme) {
                 val lastKey by viewModel.lastPressedKey.collectAsStateWithLifecycle()
                 val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
                 val torchOn by viewModel.torchEnabled.collectAsStateWithLifecycle()
@@ -156,8 +156,8 @@ class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
-            level >= TRIM_MEMORY_RUNNING_CRITICAL -> viewModel.notifyBrowserMemoryPressure(2)
-            level >= TRIM_MEMORY_RUNNING_LOW -> viewModel.notifyBrowserMemoryPressure(1)
+            level >= TRIM_MEMORY_BACKGROUND -> viewModel.notifyBrowserMemoryPressure(2)
+            level >= TRIM_MEMORY_UI_HIDDEN -> viewModel.notifyBrowserMemoryPressure(1)
         }
     }
 

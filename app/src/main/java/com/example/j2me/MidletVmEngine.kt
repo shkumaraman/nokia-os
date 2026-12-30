@@ -17,6 +17,8 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 data class MidletUiSnapshot(
     val running: Boolean = false,
@@ -47,7 +49,9 @@ class MidletVmEngine(
     private val onSaveRms: (String, String) -> Unit,
     private val onDestroyed: () -> Unit,
     private val onCheckPermission: (String) -> Int = { 0 },
-    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) }
+    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    private val themeHeaderColor: Int = 0xFF1565C0.toInt(),
+    private val themeAccentColor: Int = 0xFF1472D4.toInt()
 ) {
     private val _frameBitmap = MutableStateFlow<Bitmap?>(null)
     val frameBitmap: StateFlow<Bitmap?> = _frameBitmap.asStateFlow()
@@ -62,16 +66,28 @@ class MidletVmEngine(
     private val eventQueue = ConcurrentLinkedQueue<() -> Unit>()
     private val frameSeq = AtomicInteger(0)
 
-    private var backBuffer: Bitmap = Bitmap.createBitmap(width.coerceAtLeast(128), height.coerceAtLeast(160), Bitmap.Config.ARGB_8888)
+    private val renderLock = Any()
+    private val pauseLock = ReentrantLock()
+    private val pauseCondition = pauseLock.newCondition()
+
+    @Volatile
+    private var backBuffer: Bitmap = Bitmap.createBitmap(
+        width.coerceAtLeast(128),
+        height.coerceAtLeast(160),
+        Bitmap.Config.ARGB_8888
+    ).also { it.eraseColor(0xFFFFFFFF.toInt()) }
     private var rmsRootJson: JSONObject = runCatching { JSONObject(initialRmsJson) }.getOrDefault(JSONObject())
 
     private var loader: JarClassLoader? = null
-    private var interpreter: JvmInterpreter? = null
+    @Volatile
+    private var interpreter: JvmRuntimeEngine? = null
+    @Volatile
     private var bridge: MidpRuntimeBridge? = null
+    @Volatile
     private var midletObj: JvmObject? = null
     private var executor: ScheduledExecutorService? = null
     private val workerThreads = mutableListOf<Thread>()
-    private val vmLock = Any()
+    private val lifecycleLock = Any()
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -100,7 +116,7 @@ class MidletVmEngine(
                         repaintPending.set(true)
                     },
                     onRepaint = { repaintPending.set(true) },
-                    onFlushGraphics = { img -> publishBitmapCopy(img.bitmap) },
+                    onFlushGraphics = { img -> publishFlushedImage(img.bitmap) },
                     onVibrate = onVibrate,
                     onBeep = onBeep,
                     onLoadRms = ::loadRmsStore,
@@ -108,10 +124,20 @@ class MidletVmEngine(
                     onDestroyRequested = { stop() },
                     onLog = { /* sandboxed stdout */ },
                     onCheckPermission = onCheckPermission,
-                    onRequestPermission = onRequestPermission
+                    onRequestPermission = onRequestPermission,
+                    onCooperativeProgress = ::handleCooperativeProgress
                 )
                 bridge = midpBridge
-                val vm = JvmInterpreter(jarLoader, midpBridge)
+                val nativeVm = if (com.example.nativeos.NokiaNativeBridge.isNativeActive) {
+                    NativeJvmEngine(
+                        loader = jarLoader,
+                        host = midpBridge,
+                        progressCheck = { running.get() && !Thread.currentThread().isInterrupted }
+                    ).takeIf { it.isActive }
+                } else {
+                    null
+                }
+                val vm: JvmRuntimeEngine = nativeVm ?: JvmInterpreter(jarLoader, midpBridge)
                 interpreter = vm
 
                 midpBridge.onThreadStart = { threadObj -> spawnWorkerThread(threadObj) }
@@ -123,11 +149,11 @@ class MidletVmEngine(
                     appName = jarLoader.mainMidletName,
                     width = backBuffer.width,
                     height = backBuffer.height,
-                    statusText = "Starting ${jarLoader.mainMidletName}..."
+                    statusText = "Starting ${jarLoader.mainMidletName}"
                 )
 
                 val instance: JvmObject
-                synchronized(vmLock) {
+                synchronized(lifecycleLock) {
                     instance = vm.newInstance(mainClass)
                     midletObj = instance
                     vm.invokeSpecial(instance, mainClass, "<init>", "()V")
@@ -136,8 +162,12 @@ class MidletVmEngine(
 
                 updateCommandLabels()
                 drainEvents()
-                repaintPending.set(false)
-                renderCurrentDisplayable()
+                if (midpBridge.currentDisplayable != null) {
+                    repaintPending.set(false)
+                    renderCurrentDisplayable()
+                } else {
+                    renderLoadingFrame(jarLoader.mainMidletName)
+                }
                 _uiState.value = _uiState.value.copy(
                     statusText = "${jarLoader.mainMidletName} • ${backBuffer.width}×${backBuffer.height}"
                 )
@@ -146,7 +176,8 @@ class MidletVmEngine(
                 executor?.scheduleWithFixedDelay({
                     if (!running.get() || paused.get()) return@scheduleWithFixedDelay
                     drainEvents()
-                    if (repaintPending.compareAndSet(true, false)) {
+                    val disp = bridge?.currentDisplayable
+                    if (disp != null && repaintPending.compareAndSet(true, false)) {
                         renderCurrentDisplayable()
                     }
                 }, 16L, 33L, TimeUnit.MILLISECONDS)
@@ -164,6 +195,26 @@ class MidletVmEngine(
         }
     }
 
+    private fun handleCooperativeProgress() {
+        if (!running.get() || Thread.currentThread().isInterrupted) {
+            throw JvmMidletDestroyedException()
+        }
+        // Only worker threads block cooperatively while paused (never block the executor thread)
+        if (paused.get() && Thread.currentThread().name == "nokia-midlet-worker") {
+            pauseLock.withLock {
+                while (paused.get() && running.get() && !Thread.currentThread().isInterrupted) {
+                    try {
+                        pauseCondition.await(100L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        throw JvmMidletDestroyedException()
+                    }
+                }
+            }
+            if (!running.get()) throw JvmMidletDestroyedException()
+        }
+        interpreter?.resetActiveStepBudget()
+    }
+
     fun pause() {
         if (!running.get() || paused.getAndSet(true)) return
         _uiState.value = _uiState.value.copy(paused = true, statusText = "Paused")
@@ -175,6 +226,9 @@ class MidletVmEngine(
 
     fun resume() {
         if (!running.get() || !paused.getAndSet(false)) return
+        pauseLock.withLock {
+            pauseCondition.signalAll()
+        }
         _uiState.value = _uiState.value.copy(paused = false, statusText = "${_uiState.value.appName} • ${backBuffer.width}×${backBuffer.height}")
         val m = midletObj ?: return
         eventQueue.offer {
@@ -185,21 +239,31 @@ class MidletVmEngine(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        paused.set(false)
+        pauseLock.withLock {
+            pauseCondition.signalAll()
+        }
         val m = midletObj
         midletObj = null
+        val vm = interpreter
+        interpreter = null
         synchronized(workerThreads) {
             workerThreads.forEach { it.interrupt() }
             workerThreads.clear()
         }
         executor?.shutdownNow()
         executor = null
-        if (m != null) {
-            runCatching {
-                synchronized(vmLock) {
-                    interpreter?.invokeVirtual(m, m.className, "destroyApp", "(Z)V", arrayOf(1))
+        if (m != null && vm != null) {
+            val destroyThread = Thread({
+                runCatching {
+                    vm.invokeVirtual(m, m.className, "destroyApp", "(Z)V", arrayOf(1))
                 }
-            }
+            }, "nokia-midlet-destroy").apply { isDaemon = true }
+            destroyThread.start()
+            runCatching { destroyThread.join(150L) }
+            if (destroyThread.isAlive) destroyThread.interrupt()
         }
+        runCatching { vm?.close() }
         _uiState.value = _uiState.value.copy(running = false, statusText = "Stopped")
         onDestroyed()
     }
@@ -207,8 +271,12 @@ class MidletVmEngine(
     fun resize(newW: Int, newH: Int) {
         val w = newW.coerceIn(96, 512)
         val h = newH.coerceIn(96, 640)
-        if (w == backBuffer.width && h == backBuffer.height) return
-        backBuffer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        synchronized(renderLock) {
+            if (w == backBuffer.width && h == backBuffer.height) return
+            val next = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            next.eraseColor(0xFFFFFFFF.toInt())
+            backBuffer = next
+        }
         _uiState.value = _uiState.value.copy(width = w, height = h)
         val d = bridge?.currentDisplayable
         if (d != null && loader?.isSubclassOf(d.className, "javax/microedition/lcdui/Canvas") == true) {
@@ -333,81 +401,121 @@ class MidletVmEngine(
         val vm = interpreter ?: return
         val isCanvas = loader?.isSubclassOf(d.className, "javax/microedition/lcdui/Canvas") == true
         if (isCanvas) {
-            val g = MidpGraphics(backBuffer)
-            val gObj = JvmObject("javax/microedition/lcdui/Graphics", nativeData = g)
             try {
-                synchronized(vmLock) {
+                synchronized(renderLock) {
+                    val g = MidpGraphics(backBuffer)
+                    val gObj = JvmObject("javax/microedition/lcdui/Graphics", nativeData = g)
                     vm.invokeVirtual(d, d.className, "paint", "(Ljavax/microedition/lcdui/Graphics;)V", arrayOf(gObj))
+                    publishBitmapCopyLocked(backBuffer)
                 }
-                publishBitmapCopy(backBuffer)
             } catch (_: JvmMidletDestroyedException) {
                 stop()
             } catch (t: Throwable) {
-                renderFallbackError("paint(): ${t.message}")
+                renderFallbackError("paint(): ${t.message ?: t.javaClass.simpleName}")
             }
         } else {
             renderLcduiScreen(d)
         }
     }
 
-    private fun renderLcduiScreen(d: JvmObject) {
-        val canvas = Canvas(backBuffer)
-        canvas.drawColor(0xFFF3F6FB.toInt())
-        val title = (d.fields["__title__"] as? String).orEmpty().ifBlank { _uiState.value.appName }
-        val barPaint = Paint().apply { color = 0xFF1565C0.toInt() }
-        canvas.drawRect(0f, 0f, backBuffer.width.toFloat(), 24f, barPaint)
-        val titlePaint = Paint().apply {
-            color = 0xFFFFFFFF.toInt()
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            isAntiAlias = true
-        }
-        canvas.drawText(title, 8f, 17f, titlePaint)
-
-        val textPaint = Paint().apply {
-            color = 0xFF1E293B.toInt()
-            textSize = 12f
-            isAntiAlias = true
-        }
-        var y = 44f
-        val body = d.fields["__text__"] as? String
-        if (!body.isNullOrBlank()) {
-            canvas.drawText(body, 8f, y, textPaint)
-            y += 20f
-        }
-        @Suppress("UNCHECKED_CAST")
-        val items = d.fields["__items__"] as? List<String>
-        val sel = d.getInt("__selected__", 0)
-        items?.forEachIndexed { idx, label ->
-            if (idx == sel) {
-                canvas.drawRect(4f, y - 14f, backBuffer.width - 4f, y + 6f, barPaint)
-                textPaint.color = 0xFFFFFFFF.toInt()
-            } else {
-                textPaint.color = 0xFF1E293B.toInt()
+    private fun renderLoadingFrame(appName: String) {
+        synchronized(renderLock) {
+            val canvas = Canvas(backBuffer)
+            canvas.drawColor(0xFF0E141D.toInt())
+            val barPaint = Paint().apply { color = themeHeaderColor }
+            canvas.drawRect(0f, 0f, backBuffer.width.toFloat(), 24f, barPaint)
+            val titlePaint = Paint().apply {
+                color = 0xFFFFFFFF.toInt()
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                isAntiAlias = true
             }
-            canvas.drawText(label, 10f, y, textPaint)
-            y += 22f
+            canvas.drawText(appName.take(22), 8f, 16f, titlePaint)
+            val p = Paint().apply {
+                color = themeAccentColor
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                isAntiAlias = true
+            }
+            canvas.drawText("LOADING", 8f, backBuffer.height / 2f, p)
+            publishBitmapCopyLocked(backBuffer)
         }
-        publishBitmapCopy(backBuffer)
+    }
+
+    private fun renderLcduiScreen(d: JvmObject) {
+        synchronized(renderLock) {
+            val canvas = Canvas(backBuffer)
+            canvas.drawColor(0xFFF3F6FB.toInt())
+            val title = (d.fields["__title__"] as? String).orEmpty().ifBlank { _uiState.value.appName }
+            val barPaint = Paint().apply { color = themeHeaderColor }
+            canvas.drawRect(0f, 0f, backBuffer.width.toFloat(), 24f, barPaint)
+            val titlePaint = Paint().apply {
+                color = 0xFFFFFFFF.toInt()
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                isAntiAlias = true
+            }
+            canvas.drawText(title, 8f, 17f, titlePaint)
+
+            val textPaint = Paint().apply {
+                color = 0xFF1E293B.toInt()
+                textSize = 12f
+                isAntiAlias = true
+            }
+            var y = 44f
+            val body = d.fields["__text__"] as? String
+            if (!body.isNullOrBlank()) {
+                canvas.drawText(body, 8f, y, textPaint)
+                y += 20f
+            }
+            @Suppress("UNCHECKED_CAST")
+            val items = d.fields["__items__"] as? List<String>
+            val sel = d.getInt("__selected__", 0)
+            val selPaint = Paint().apply { color = themeAccentColor }
+            items?.forEachIndexed { idx, label ->
+                if (idx == sel) {
+                    canvas.drawRect(4f, y - 14f, backBuffer.width - 4f, y + 6f, selPaint)
+                    textPaint.color = 0xFFFFFFFF.toInt()
+                } else {
+                    textPaint.color = 0xFF1E293B.toInt()
+                }
+                canvas.drawText(label, 10f, y, textPaint)
+                y += 22f
+            }
+            publishBitmapCopyLocked(backBuffer)
+        }
     }
 
     private fun renderFallbackError(message: String) {
-        val canvas = Canvas(backBuffer)
-        canvas.drawColor(0xFF0E1B2A.toInt())
-        val p = Paint().apply {
-            color = 0xFFFF8A80.toInt()
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            isAntiAlias = true
+        synchronized(renderLock) {
+            val canvas = Canvas(backBuffer)
+            canvas.drawColor(0xFF0E1B2A.toInt())
+            val p = Paint().apply {
+                color = 0xFFFF8A80.toInt()
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                isAntiAlias = true
+            }
+            canvas.drawText("MIDlet Error", 8f, 22f, p)
+            p.color = 0xFFCFD8DC.toInt()
+            val chunks = message.chunked(26).take(8)
+            chunks.forEachIndexed { idx, line -> canvas.drawText(line, 8f, 42f + idx * 15f, p) }
+            publishBitmapCopyLocked(backBuffer)
         }
-        canvas.drawText("MIDlet Error", 8f, 22f, p)
-        p.color = 0xFFCFD8DC.toInt()
-        val chunks = message.chunked(26).take(8)
-        chunks.forEachIndexed { idx, line -> canvas.drawText(line, 8f, 42f + idx * 15f, p) }
-        publishBitmapCopy(backBuffer)
     }
 
-    private fun publishBitmapCopy(src: Bitmap) {
+    private fun publishFlushedImage(src: Bitmap) {
+        synchronized(renderLock) {
+            if (src.isRecycled) return
+            val canvas = Canvas(backBuffer)
+            canvas.drawColor(0xFFFFFFFF.toInt())
+            canvas.drawBitmap(src, 0f, 0f, null)
+            publishBitmapCopyLocked(src)
+        }
+    }
+
+    private fun publishBitmapCopyLocked(src: Bitmap) {
+        if (src.isRecycled) return
         val copy = src.copy(Bitmap.Config.ARGB_8888, false)
         _frameBitmap.value = copy
         _uiState.value = _uiState.value.copy(frameSeq = frameSeq.incrementAndGet().toLong())
@@ -417,7 +525,7 @@ class MidletVmEngine(
         val target = (threadObj.fields["__target__"] as? JvmObject) ?: threadObj
         val t = Thread({
             try {
-                // Cooperative execution: serialize interpreter state cleanly without busy spinning
+                // Concurrent execution with thread-safe interpreter & cooperative pause/budget resets
                 safeInvoke(target, target.className, "run", "()V")
             } catch (_: InterruptedException) {
             } catch (_: JvmMidletDestroyedException) {
@@ -425,7 +533,7 @@ class MidletVmEngine(
             }
         }, "nokia-midlet-worker").apply { isDaemon = true }
         synchronized(workerThreads) {
-            if (workerThreads.size < 6) {
+            if (workerThreads.size < 8) {
                 workerThreads.add(t)
                 t.start()
             }
@@ -448,14 +556,17 @@ class MidletVmEngine(
     private fun safeInvoke(receiver: JvmObject, owner: String, name: String, desc: String, args: Array<Any?> = emptyArray()) {
         val vm = interpreter ?: return
         try {
-            synchronized(vmLock) {
-                vm.invokeVirtual(receiver, owner, name, desc, args)
-            }
+            vm.invokeVirtual(receiver, owner, name, desc, args)
         } catch (_: JvmMidletDestroyedException) {
             stop()
         } catch (t: Throwable) {
             if (t !is JvmExecutionLimitException) {
                 _uiState.value = _uiState.value.copy(statusText = "Err: ${t.message?.take(28) ?: t.javaClass.simpleName}")
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    errorText = t.message,
+                    statusText = "VM step limit"
+                )
             }
         }
     }

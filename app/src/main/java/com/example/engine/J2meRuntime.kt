@@ -81,7 +81,9 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
         initialRmsJson: String,
         declaredPermissions: Set<SandboxPermission> = emptySet(),
         displayProfile: NokiaDisplayProfile = NokiaDisplayProfile.AUTO_NATIVE,
-        scaleMode: NokiaScaleMode = NokiaScaleMode.ADAPTIVE
+        scaleMode: NokiaScaleMode = NokiaScaleMode.ADAPTIVE,
+        themeHeaderColor: Int = 0xFF1565C0.toInt(),
+        themeAccentColor: Int = 0xFF1472D4.toInt()
     ) {
         stopActiveVm()
         activeDeclaredPermissions = declaredPermissions
@@ -150,7 +152,9 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                                     onResult = callback
                                 )
                             }
-                        }
+                        },
+                        themeHeaderColor = themeHeaderColor,
+                        themeAccentColor = themeAccentColor
                     )
                     activeVmEngine = engine
                     engine.start()

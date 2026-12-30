@@ -291,7 +291,7 @@ fun J2meRunnerScreen(
     ) {
         if (snapshot.midletClass == "NativeDisplayMidlet") {
             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("C++17 / C11 HAL", fontFamily = S40Mono, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF81D4FA))
+                Text("C++17 / C11 HAL", fontFamily = S40Mono, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = settings.theme.highlightTop)
                 Text("${vp.logicalW}×${vp.logicalH} • ${vp.scalePercent}%", fontFamily = S40Mono, fontSize = 10.5.sp, color = Color(0xFFA7F3D0))
             }
         }
@@ -355,7 +355,7 @@ fun J2meRunnerScreen(
                         }
                     } else {
                         Box(Modifier.fillMaxSize().background(Color(0xFF0F2334)), contentAlignment = Alignment.Center) {
-                            Text("Native C++ HAL Standby", fontFamily = S40Mono, fontSize = 11.sp, color = Color(0xFF81D4FA))
+                            Text("Native C++ HAL Standby", fontFamily = S40Mono, fontSize = 11.sp, color = settings.theme.highlightTop)
                         }
                     }
                 } else if (vmFrameBitmap != null) {
@@ -375,7 +375,7 @@ fun J2meRunnerScreen(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         snapshot.infoLines.forEach { line ->
-                            Text("> $line", fontFamily = S40Mono, fontSize = 11.5.sp, color = Color(0xFF81D4FA))
+                            Text("> $line", fontFamily = S40Mono, fontSize = 11.5.sp, color = settings.theme.highlightTop)
                         }
                         if (vmUiState?.errorText != null) {
                             Text(vmUiState.errorText, fontFamily = S40Mono, fontSize = 10.5.sp, color = Color(0xFFFF8A80))

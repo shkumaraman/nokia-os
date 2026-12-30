@@ -24,7 +24,8 @@ class CldcLibraryHandler(
     private val loader: JarClassLoader,
     private val onStartThread: (JvmObject) -> Unit,
     private val onScheduleTimerTask: (JvmObject, Long, Long) -> Unit,
-    private val onLog: (String) -> Unit
+    private val onLog: (String) -> Unit,
+    private val onCooperativeProgress: () -> Unit = {}
 ) {
     private val rng = Random()
 
@@ -48,7 +49,14 @@ class CldcLibraryHandler(
                 val eq = receiver === other || (receiver is String && other is String && receiver == other)
                 HostCallResult.Handled(if (eq) 1 else 0)
             }
-            "notify", "notifyAll", "wait" -> HostCallResult.Handled(null)
+            "notify", "notifyAll" -> HostCallResult.Handled(null)
+            "wait" -> {
+                if (Thread.currentThread().isInterrupted) throw JvmMidletDestroyedException()
+                val timeout = if (args.isNotEmpty()) JvmConvert.toLong(args[0]).coerceIn(1L, 120L) else 16L
+                try { Thread.sleep(timeout) } catch (_: InterruptedException) { throw JvmMidletDestroyedException() }
+                onCooperativeProgress()
+                HostCallResult.Handled(null)
+            }
             else -> HostCallResult.NotHandled
         }
         "java/lang/Class" -> handleClass(name, receiver, args)
@@ -366,11 +374,22 @@ class CldcLibraryHandler(
 
     private fun handleThread(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
         isStatic && name == "sleep" -> {
-            val ms = JvmConvert.toLong(args[0]).coerceIn(1L, 120L)
-            try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+            if (Thread.currentThread().isInterrupted) throw JvmMidletDestroyedException()
+            val ms = JvmConvert.toLong(args.getOrNull(0)).coerceIn(1L, 120L)
+            try {
+                Thread.sleep(ms)
+            } catch (_: InterruptedException) {
+                throw JvmMidletDestroyedException()
+            }
+            onCooperativeProgress()
             HostCallResult.Handled(null)
         }
-        isStatic && name == "yield" -> { Thread.yield(); HostCallResult.Handled(null) }
+        isStatic && name == "yield" -> {
+            if (Thread.currentThread().isInterrupted) throw JvmMidletDestroyedException()
+            Thread.yield()
+            onCooperativeProgress()
+            HostCallResult.Handled(null)
+        }
         isStatic && name == "currentThread" -> HostCallResult.Handled(JvmObject("java/lang/Thread"))
         name == "<init>" -> {
             val t = receiver as? JvmObject
@@ -381,10 +400,14 @@ class CldcLibraryHandler(
         }
         name == "start" -> {
             val t = receiver as? JvmObject
-            if (t != null) onStartThread(t)
+            if (t != null && t.fields["__started__"] != true) {
+                t.fields["__started__"] = true
+                onStartThread(t)
+            }
             HostCallResult.Handled(null)
         }
-        name == "isAlive" -> HostCallResult.Handled(1)
+        name == "isAlive" -> HostCallResult.Handled(if ((receiver as? JvmObject)?.fields?.get("__started__") == true) 1 else 0)
+        name == "setPriority" -> HostCallResult.Handled(null)
         else -> HostCallResult.NotHandled
     }
 
@@ -440,6 +463,9 @@ class CldcLibraryHandler(
             }
             "available" -> HostCallResult.Handled(stream.available())
             "skip" -> HostCallResult.Handled(stream.skip(JvmConvert.toLong(args[0])))
+            "markSupported" -> HostCallResult.Handled(if (stream.markSupported()) 1 else 0)
+            "mark" -> { stream.mark(JvmConvert.toInt(args.getOrNull(0))); HostCallResult.Handled(null) }
+            "reset" -> { runCatching { stream.reset() }; HostCallResult.Handled(null) }
             "close" -> { stream.close(); HostCallResult.Handled(null) }
             else -> HostCallResult.NotHandled
         }
@@ -501,51 +527,57 @@ class CldcLibraryHandler(
     @Suppress("UNCHECKED_CAST")
     private fun handleVector(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
         val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
-        val list = (obj.nativeData as? MutableList<Any?>) ?: mutableListOf<Any?>().also { obj.nativeData = it }
-        return when (name) {
-            "<init>" -> HostCallResult.Handled(null)
-            "addElement", "push" -> { list.add(args[0]); HostCallResult.Handled(args[0]) }
-            "insertElementAt" -> { list.add(JvmConvert.toInt(args[1]).coerceIn(0, list.size), args[0]); HostCallResult.Handled(null) }
-            "setElementAt" -> { list[JvmConvert.toInt(args[1])] = args[0]; HostCallResult.Handled(null) }
-            "elementAt" -> HostCallResult.Handled(list[JvmConvert.toInt(args[0])])
-            "firstElement" -> HostCallResult.Handled(list.firstOrNull())
-            "lastElement" -> HostCallResult.Handled(list.lastOrNull())
-            "pop" -> HostCallResult.Handled(if (list.isNotEmpty()) list.removeAt(list.lastIndex) else null)
-            "peek" -> HostCallResult.Handled(list.lastOrNull())
-            "removeElementAt" -> { list.removeAt(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
-            "removeElement" -> HostCallResult.Handled(if (list.remove(args[0])) 1 else 0)
-            "removeAllElements" -> { list.clear(); HostCallResult.Handled(null) }
-            "contains" -> HostCallResult.Handled(if (list.contains(args[0])) 1 else 0)
-            "indexOf" -> HostCallResult.Handled(list.indexOf(args[0]))
-            "size" -> HostCallResult.Handled(list.size)
-            "isEmpty", "empty" -> HostCallResult.Handled(if (list.isEmpty()) 1 else 0)
-            "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = list.toList().iterator()))
-            "copyInto" -> {
-                val arr = args[0] as Array<Any?>
-                for (i in list.indices) if (i < arr.size) arr[i] = list[i]
-                HostCallResult.Handled(null)
+        val list = (obj.nativeData as? MutableList<Any?>)
+            ?: java.util.Collections.synchronizedList(mutableListOf<Any?>()).also { obj.nativeData = it }
+        return synchronized(list) {
+            when (name) {
+                "<init>" -> HostCallResult.Handled(null)
+                "addElement", "push" -> { list.add(args[0]); HostCallResult.Handled(args[0]) }
+                "insertElementAt" -> { list.add(JvmConvert.toInt(args[1]).coerceIn(0, list.size), args[0]); HostCallResult.Handled(null) }
+                "setElementAt" -> { list[JvmConvert.toInt(args[1])] = args[0]; HostCallResult.Handled(null) }
+                "elementAt" -> HostCallResult.Handled(list[JvmConvert.toInt(args[0])])
+                "firstElement" -> HostCallResult.Handled(list.firstOrNull())
+                "lastElement" -> HostCallResult.Handled(list.lastOrNull())
+                "pop" -> HostCallResult.Handled(if (list.isNotEmpty()) list.removeAt(list.lastIndex) else null)
+                "peek" -> HostCallResult.Handled(list.lastOrNull())
+                "removeElementAt" -> { list.removeAt(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
+                "removeElement" -> HostCallResult.Handled(if (list.remove(args[0])) 1 else 0)
+                "removeAllElements" -> { list.clear(); HostCallResult.Handled(null) }
+                "contains" -> HostCallResult.Handled(if (list.contains(args[0])) 1 else 0)
+                "indexOf" -> HostCallResult.Handled(list.indexOf(args[0]))
+                "size" -> HostCallResult.Handled(list.size)
+                "isEmpty", "empty" -> HostCallResult.Handled(if (list.isEmpty()) 1 else 0)
+                "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = list.toList().iterator()))
+                "copyInto" -> {
+                    val arr = args[0] as Array<Any?>
+                    for (i in list.indices) if (i < arr.size) arr[i] = list[i]
+                    HostCallResult.Handled(null)
+                }
+                else -> HostCallResult.NotHandled
             }
-            else -> HostCallResult.NotHandled
         }
     }
 
     @Suppress("UNCHECKED_CAST")
     private fun handleHashtable(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
         val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
-        val map = (obj.nativeData as? MutableMap<Any, Any?>) ?: HashMap<Any, Any?>().also { obj.nativeData = it }
-        return when (name) {
-            "<init>" -> HostCallResult.Handled(null)
-            "put" -> { val k = args[0] ?: return HostCallResult.Handled(null); HostCallResult.Handled(map.put(k, args[1])) }
-            "get" -> HostCallResult.Handled(args[0]?.let { map[it] })
-            "remove" -> HostCallResult.Handled(args[0]?.let { map.remove(it) })
-            "containsKey" -> HostCallResult.Handled(if (args[0] != null && map.containsKey(args[0])) 1 else 0)
-            "contains" -> HostCallResult.Handled(if (map.containsValue(args[0])) 1 else 0)
-            "size" -> HostCallResult.Handled(map.size)
-            "isEmpty" -> HostCallResult.Handled(if (map.isEmpty()) 1 else 0)
-            "clear" -> { map.clear(); HostCallResult.Handled(null) }
-            "keys" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.keys.toList().iterator()))
-            "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.values.toList().iterator()))
-            else -> HostCallResult.NotHandled
+        val map = (obj.nativeData as? MutableMap<Any, Any?>)
+            ?: java.util.Collections.synchronizedMap(HashMap<Any, Any?>()).also { obj.nativeData = it }
+        return synchronized(map) {
+            when (name) {
+                "<init>" -> HostCallResult.Handled(null)
+                "put" -> { val k = args[0] ?: return@synchronized HostCallResult.Handled(null); HostCallResult.Handled(map.put(k, args[1])) }
+                "get" -> HostCallResult.Handled(args[0]?.let { map[it] })
+                "remove" -> HostCallResult.Handled(args[0]?.let { map.remove(it) })
+                "containsKey" -> HostCallResult.Handled(if (args[0] != null && map.containsKey(args[0])) 1 else 0)
+                "contains" -> HostCallResult.Handled(if (map.containsValue(args[0])) 1 else 0)
+                "size" -> HostCallResult.Handled(map.size)
+                "isEmpty" -> HostCallResult.Handled(if (map.isEmpty()) 1 else 0)
+                "clear" -> { map.clear(); HostCallResult.Handled(null) }
+                "keys" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.keys.toList().iterator()))
+                "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = map.values.toList().iterator()))
+                else -> HostCallResult.NotHandled
+            }
         }
     }
 

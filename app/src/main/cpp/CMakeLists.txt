@@ -124,6 +124,7 @@ if(ANDROID)
 
     add_library(nokia_os SHARED
         platform/android/nokia_jni_bridge.cpp
+        platform/android/nokia_jvm_jni_bridge.cpp
         platform/android/browser_jni_bridge.cpp
     )
     target_compile_features(nokia_os PRIVATE cxx_std_20)

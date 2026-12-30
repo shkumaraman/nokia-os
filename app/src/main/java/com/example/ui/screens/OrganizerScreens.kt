@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.HourglassBottom
-import androidx.compose.material.icons.filled.Note
+import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -77,7 +77,7 @@ fun OrganiserHomeScreen(
 ) {
     val items: List<Pair<Triple<String, String, androidx.compose.ui.graphics.vector.ImageVector>, S40Screen?>> = listOf(
         Triple("To-do list", "", Icons.Filled.CheckBox) to S40Screen.ToDoList,
-        Triple("Notes", "", Icons.Filled.Note) to S40Screen.NotesList,
+        Triple("Notes", "", Icons.AutoMirrored.Filled.Note) to S40Screen.NotesList,
         Triple("Countdown timer", "", Icons.Filled.HourglassBottom) to S40Screen.CountdownTimer,
         Triple("Stopwatch", "", Icons.Filled.Timer) to S40Screen.Stopwatch,
         Triple("Flashlight", if (torchOn) "ON" else "OFF", Icons.Filled.FlashlightOn) to null
@@ -590,8 +590,8 @@ fun CalculatorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xFFE3EEF8))
-                    .border(1.dp, Color(0xFF2563EB).copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                    .background(if (settings.theme.isDark) settings.theme.dividerColor.copy(alpha = 0.55f) else settings.theme.dividerColor.copy(alpha = 0.38f))
+                    .border(1.dp, settings.theme.accent.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
                     .padding(horizontal = 10.dp, vertical = lcdVerticalPad),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
@@ -609,7 +609,7 @@ fun CalculatorScreen(
                             color = Color.White,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(Color(0xFF1D4ED8))
+                                .background(settings.theme.accent)
                                 .padding(horizontal = 4.dp, vertical = 0.5.dp)
                         )
                     } else {
@@ -619,7 +619,7 @@ fun CalculatorScreen(
                         text = exprLine,
                         fontSize = 10.5.sp,
                         fontFamily = S40Mono,
-                        color = Color(0xFF3E6084),
+                        color = settings.theme.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End
@@ -630,7 +630,7 @@ fun CalculatorScreen(
                     fontSize = displayFontSize,
                     fontFamily = S40Mono,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0A1D33),
+                    color = settings.theme.textPrimary,
                     textAlign = TextAlign.End,
                     maxLines = 1,
                     softWrap = false,
@@ -639,10 +639,11 @@ fun CalculatorScreen(
                 )
             }
 
-            // Compact Nokia-blue brushed metallic squircle Navi Ring matching PhoneShell DPadCluster
+            // Compact theme-matched brushed metallic squircle Navi Ring
             CalcNaviPad(
                 activeOp = org.calcOp,
                 size = padSize,
+                theme = settings.theme,
                 hapticEnabled = settings.hapticFeedback,
                 onOperator = onOperator,
                 onEquals = onEquals
@@ -664,6 +665,7 @@ fun CalculatorScreen(
 private fun CalcNaviPad(
     activeOp: String?,
     size: Dp,
+    theme: com.example.model.S40ThemePreset,
     hapticEnabled: Boolean,
     onOperator: (String) -> Unit,
     onEquals: () -> Unit
@@ -674,17 +676,17 @@ private fun CalcNaviPad(
     val centerRadius = (size * 0.14f).coerceIn(12.dp, 18.dp)
     val symbolSize = (size.value * 0.155f).coerceIn(14f, 19f).sp
 
-    // Recessed navy well matching phone D-pad housing
+    // Recessed well themed to match active OS palette
     Box(
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(outerRadius))
-            .background(Color(0xFF071324))
-            .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.25f), RoundedCornerShape(outerRadius))
+            .background(theme.statusBarBg)
+            .border(1.dp, theme.highlightTop.copy(alpha = 0.45f), RoundedCornerShape(outerRadius))
             .padding(3.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Brushed Nokia-blue metallic squircle ring
+        // Brushed theme-colored metallic squircle ring
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -692,14 +694,14 @@ private fun CalcNaviPad(
                 .background(
                     Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFF93C5FD),
-                            Color(0xFF3B82F6),
-                            Color(0xFF1E3A8A),
-                            Color(0xFF60A5FA)
+                            theme.highlightTop.copy(alpha = 0.92f),
+                            theme.accent,
+                            theme.headerBgBottom,
+                            theme.highlightTop
                         )
                     )
                 )
-                .border(0.8.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(ringRadius))
+                .border(0.8.dp, Color.White.copy(alpha = 0.50f), RoundedCornerShape(ringRadius))
                 .padding(1.dp)
         ) {
             // Top: +
@@ -772,15 +774,15 @@ private fun CalcNaviPad(
                     .background(
                         Brush.verticalGradient(
                             colors = if (centerPressed) {
-                                listOf(Color(0xFF2563EB), Color(0xFF0F2557))
+                                listOf(theme.highlightTop, theme.softkeyBgBottom)
                             } else {
-                                listOf(Color(0xFF1D4ED8), Color(0xFF0B1C3D))
+                                listOf(theme.headerBgTop, theme.statusBarBg)
                             }
                         )
                     )
                     .border(
                         width = 0.9.dp,
-                        color = Color(0xFFBFDBFE).copy(alpha = if (centerPressed) 0.85f else 0.45f),
+                        color = Color.White.copy(alpha = if (centerPressed) 0.85f else 0.45f),
                         shape = RoundedCornerShape(centerRadius)
                     )
                     .testTag("calc_btn_equals")

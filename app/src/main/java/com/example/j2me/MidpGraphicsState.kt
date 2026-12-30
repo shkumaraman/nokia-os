@@ -296,7 +296,10 @@ class MidpGraphics(private val target: Bitmap) {
                 }
             }
         }
-        canvas.drawBitmap(rowPixels, 0, w, x.toFloat(), y.toFloat(), w, h, processAlpha, null)
+        val bmp = Bitmap.createBitmap(rowPixels, w, h, Bitmap.Config.ARGB_8888)
+        bmp.setHasAlpha(processAlpha)
+        canvas.drawBitmap(bmp, x.toFloat(), y.toFloat(), null)
+        bmp.recycle()
     }
 
     fun copyArea(sx: Int, sy: Int, w: Int, h: Int, dx: Int, dy: Int, anchor: Int) = withState {

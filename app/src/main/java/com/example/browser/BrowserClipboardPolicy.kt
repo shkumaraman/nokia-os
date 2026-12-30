@@ -218,7 +218,7 @@ object BrowserClipboardPolicy {
             "if(editable){window.__nokiaLastEditable=target;}" +
             "var r=isInteractive&&target.getBoundingClientRect?target.getBoundingClientRect():null;" +
             "var sel=(window.getSelection&&String(window.getSelection().toString()||''))||'';" +
-            "return JSON.stringify({tag:isInteractive?tag:'',label:label,href:href,editable:editable,interactive:isInteractive,value:curVal,selection:sel.slice(0,4000)," +
+            "return JSON.stringify({tag:isInteractive?tag:'',label:label,href:href,editable:editable,interactive:isInteractive,inputType:inputType,value:curVal,selection:sel.slice(0,4000)," +
             "x:r?Math.max(0,r.left/vw):0,y:r?Math.max(0,r.top/vh):0,w:r?Math.min(1,r.width/vw):0,h:r?Math.min(1,r.height/vh):0});" +
             "}catch(e){return '';}})();"
     }
@@ -285,12 +285,13 @@ object BrowserClipboardPolicy {
             "if(target.focus)target.focus();" +
             "if(target.click)target.click();" +
             "var tag=(target.tagName||'').toUpperCase();" +
-            "var isPwd=(tag==='INPUT'&&(target.type||'').toLowerCase()==='password');" +
+            "var inputType=(tag==='INPUT'?(target.type||'text').toLowerCase():'');" +
+            "var isPwd=(inputType==='password');" +
             "var lbl=(target.getAttribute('aria-label')||target.getAttribute('placeholder')||target.title||'').replace(/\\s+/g,' ').trim();" +
             "if(isPwd&&!/pass/i.test(lbl)){lbl=('Password '+lbl).trim();}" +
             "var curVal=isPwd?'':String((tag==='INPUT'||tag==='TEXTAREA')?(target.value||''):(target.innerText||'')).slice(0,500);" +
-            "return JSON.stringify({status:'FOCUSED',label:lbl.slice(0,80),value:curVal});" +
-            "}catch(e){return JSON.stringify({status:'ERROR',label:'',value:''});}})();"
+            "return JSON.stringify({status:'FOCUSED',label:lbl.slice(0,80),value:curVal,inputType:inputType});" +
+            "}catch(e){return JSON.stringify({status:'ERROR',label:'',value:'',inputType:''});}})();"
     }
 
     /**

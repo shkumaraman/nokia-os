@@ -650,6 +650,23 @@ int main() {
     assert(nokia::NokiaInputService::charForMultiTap('2', 0, 0, "en") == "A");
     assert(nokia::NokiaInputService::charForMultiTap('2', 1, 1, "en") == "b");
     assert(nokia::NokiaInputService::charForMultiTap('2', 0, 4, "en") == "2");
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypeDate) == nokia::NokiaInputService::kModeNumeric);
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypeNumber) == nokia::NokiaInputService::kModeNumeric);
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypePhone) == nokia::NokiaInputService::kModeNumeric);
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypePin) == nokia::NokiaInputService::kModeNumeric);
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypeEmail) == nokia::NokiaInputService::kModeAbcLower);
+    assert(nokia::NokiaInputService::defaultModeForType(nokia::NokiaInputService::kTypeUrl) == nokia::NokiaInputService::kModeAbcLower);
+    assert(!nokia::NokiaInputService::allowsModeSwitch(nokia::NokiaInputService::kTypeDate));
+    assert(!nokia::NokiaInputService::allowsModeSwitch(nokia::NokiaInputService::kTypeNumber));
+    assert(nokia::NokiaInputService::allowsModeSwitch(nokia::NokiaInputService::kTypeText));
+    assert(nokia::NokiaInputService::inputTypeFromHtmlType("number") == nokia::NokiaInputService::kTypeNumber);
+    assert(nokia::NokiaInputService::inputTypeFromHtmlType("tel") == nokia::NokiaInputService::kTypePhone);
+    assert(nokia::NokiaInputService::inputTypeFromHtmlType("password") == nokia::NokiaInputService::kTypePassword);
+    assert(nokia::NokiaInputService::inputTypeFromHtmlType("date") == nokia::NokiaInputService::kTypeDate);
+    assert(nokia::NokiaInputService::inputTypeFromHtmlType("email") == nokia::NokiaInputService::kTypeEmail);
+    assert(nokia::NokiaInputService::formatDateDigits("30122026") == "30/12/2026");
+    assert(nokia::NokiaInputService::formatDateDigits("30ab12") == "30/12");
+    assert(nokia::NokiaInputService::formatTimeDigits("0935") == "09:35");
 
     // Nokia S40 OS Connectivity Service (Pure C++20)
     assert(nokia::NokiaConnectivityService::canEnableBluetooth(false) == nokia::ConnectivityPolicyResult::ALLOW);

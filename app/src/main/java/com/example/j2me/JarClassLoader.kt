@@ -93,6 +93,9 @@ class JarClassLoader(val jarFile: File) {
 
     fun hasClass(internalName: String): Boolean = internalName in classBytesCache
 
+    fun getClassBytes(internalName: String): ByteArray? =
+        classBytesCache[internalName.replace('.', '/')]
+
     fun loadClass(internalName: String): JvmClassFile? {
         val norm = internalName.replace('.', '/')
         parsedCache[norm]?.let { return it }
@@ -106,10 +109,18 @@ class JarClassLoader(val jarFile: File) {
 
     fun getResource(path: String): ByteArray? {
         val clean = path.replace('\\', '/')
+        val stripped = clean.removePrefix("/")
         return resourceCache[clean]
-            ?: resourceCache[clean.removePrefix("/")]
-            ?: resourceCache["/${clean.removePrefix("/")}"]
+            ?: resourceCache[stripped]
+            ?: resourceCache["/$stripped"]
             ?: resourceCache.entries.firstOrNull { it.key.equals(clean, ignoreCase = true) }?.value
+            ?: resourceCache.entries.firstOrNull { it.key.equals(stripped, ignoreCase = true) }?.value
+            ?: resourceCache.entries.firstOrNull { it.key.equals("/$stripped", ignoreCase = true) }?.value
+            ?: if (stripped.isNotEmpty()) {
+                resourceCache.entries.singleOrNull {
+                    it.key.endsWith("/$stripped", ignoreCase = true)
+                }?.value
+            } else null
     }
 
     fun isSubclassOf(subName: String, superName: String): Boolean {

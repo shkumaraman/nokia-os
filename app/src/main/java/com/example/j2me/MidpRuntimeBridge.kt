@@ -31,26 +31,30 @@ class MidpRuntimeBridge(
     private val onDestroyRequested: () -> Unit,
     private val onLog: (String) -> Unit,
     private val onCheckPermission: (String) -> Int = { 0 },
-    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) }
+    private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    private val onCooperativeProgress: () -> Unit = {}
 ) : HostMethodHandler {
 
     private val cldc = CldcLibraryHandler(
         loader = loader,
         onStartThread = { t -> onThreadStart?.invoke(t) },
         onScheduleTimerTask = { task, delayMs, periodMs -> onTimerSchedule?.invoke(task, delayMs, periodMs) },
-        onLog = onLog
+        onLog = onLog,
+        onCooperativeProgress = onCooperativeProgress
     )
 
     var onThreadStart: ((JvmObject) -> Unit)? = null
     var onTimerSchedule: ((JvmObject, Long, Long) -> Unit)? = null
 
+    @Volatile
     private var currentDisplayObj: JvmObject? = null
+    @Volatile
     var currentDisplayable: JvmObject? = null
         private set
-    val displayableCommands = HashMap<JvmObject, MutableList<MidpCommand>>()
-    val displayableListeners = HashMap<JvmObject, JvmObject>()
-    val rmsStores = HashMap<String, MutableMap<Int, ByteArray>>()
-    val unsupportedCalls = LinkedHashSet<String>()
+    val displayableCommands = java.util.concurrent.ConcurrentHashMap<JvmObject, MutableList<MidpCommand>>()
+    val displayableListeners = java.util.concurrent.ConcurrentHashMap<JvmObject, JvmObject>()
+    val rmsStores = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Int, ByteArray>>()
+    val unsupportedCalls = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
     override fun readHostStaticField(owner: String, name: String, descriptor: String): HostCallResult = when {
         owner == "java/lang/System" && (name == "out" || name == "err") ->
@@ -100,6 +104,68 @@ class MidpRuntimeBridge(
             "GAME_B_PRESSED" -> HostCallResult.Handled(0x0400)
             "GAME_C_PRESSED" -> HostCallResult.Handled(0x0800)
             "GAME_D_PRESSED" -> HostCallResult.Handled(0x1000)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/Graphics" -> when (name) {
+            "HCENTER" -> HostCallResult.Handled(1)
+            "VCENTER" -> HostCallResult.Handled(2)
+            "LEFT" -> HostCallResult.Handled(4)
+            "RIGHT" -> HostCallResult.Handled(8)
+            "TOP" -> HostCallResult.Handled(16)
+            "BOTTOM" -> HostCallResult.Handled(32)
+            "BASELINE" -> HostCallResult.Handled(64)
+            "SOLID" -> HostCallResult.Handled(0)
+            "DOTTED" -> HostCallResult.Handled(1)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/Font" -> when (name) {
+            "FACE_SYSTEM" -> HostCallResult.Handled(0)
+            "FACE_MONOSPACE" -> HostCallResult.Handled(32)
+            "FACE_PROPORTIONAL" -> HostCallResult.Handled(64)
+            "STYLE_PLAIN" -> HostCallResult.Handled(0)
+            "STYLE_BOLD" -> HostCallResult.Handled(1)
+            "STYLE_ITALIC" -> HostCallResult.Handled(2)
+            "STYLE_UNDERLINED" -> HostCallResult.Handled(4)
+            "SIZE_MEDIUM" -> HostCallResult.Handled(0)
+            "SIZE_SMALL" -> HostCallResult.Handled(8)
+            "SIZE_LARGE" -> HostCallResult.Handled(16)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/Command" -> when (name) {
+            "SCREEN" -> HostCallResult.Handled(1)
+            "BACK" -> HostCallResult.Handled(2)
+            "CANCEL" -> HostCallResult.Handled(3)
+            "OK" -> HostCallResult.Handled(4)
+            "HELP" -> HostCallResult.Handled(5)
+            "STOP" -> HostCallResult.Handled(6)
+            "EXIT" -> HostCallResult.Handled(7)
+            "ITEM" -> HostCallResult.Handled(8)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/game/Sprite" -> when (name) {
+            "TRANS_NONE" -> HostCallResult.Handled(0)
+            "TRANS_MIRROR_ROT180" -> HostCallResult.Handled(1)
+            "TRANS_MIRROR" -> HostCallResult.Handled(2)
+            "TRANS_ROT180" -> HostCallResult.Handled(3)
+            "TRANS_MIRROR_ROT270" -> HostCallResult.Handled(4)
+            "TRANS_ROT90" -> HostCallResult.Handled(5)
+            "TRANS_ROT270" -> HostCallResult.Handled(6)
+            "TRANS_MIRROR_ROT90" -> HostCallResult.Handled(7)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Integer" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Int.MAX_VALUE)
+            "MIN_VALUE" -> HostCallResult.Handled(Int.MIN_VALUE)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Long" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Long.MAX_VALUE)
+            "MIN_VALUE" -> HostCallResult.Handled(Long.MIN_VALUE)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Math" -> when (name) {
+            "PI" -> HostCallResult.Handled(Math.PI)
+            "E" -> HostCallResult.Handled(Math.E)
             else -> HostCallResult.NotHandled
         }
         else -> HostCallResult.NotHandled
@@ -254,7 +320,11 @@ class MidpRuntimeBridge(
 
     private fun handleCanvas(name: String, receiver: Any?, args: Array<Any?>): HostCallResult = when (name) {
         "<init>" -> HostCallResult.Handled(null)
-        "repaint", "serviceRepaints" -> { onRepaint(); HostCallResult.Handled(null) }
+        "repaint", "serviceRepaints" -> {
+            onCooperativeProgress()
+            onRepaint()
+            HostCallResult.Handled(null)
+        }
         "setFullScreenMode" -> HostCallResult.Handled(null)
         "hasPointerEvents", "hasPointerMotionEvents" -> HostCallResult.Handled(0)
         "hasRepeatEvents" -> HostCallResult.Handled(1)
@@ -281,8 +351,17 @@ class MidpRuntimeBridge(
                 HostCallResult.Handled(JvmObject("javax/microedition/lcdui/Graphics", nativeData = img.createGraphics()))
             }
             "flushGraphics" -> {
+                onCooperativeProgress()
                 val img = obj?.nativeData as? MidpImage
                 if (img != null) onFlushGraphics(img)
+                HostCallResult.Handled(null)
+            }
+            "paint" -> {
+                val img = obj?.nativeData as? MidpImage
+                val g = (args.getOrNull(0) as? JvmObject)?.nativeData as? MidpGraphics
+                if (img != null && g != null) {
+                    g.drawImage(img, 0, 0, 20)
+                }
                 HostCallResult.Handled(null)
             }
             "getKeyStates" -> HostCallResult.Handled(keyStatesProvider())

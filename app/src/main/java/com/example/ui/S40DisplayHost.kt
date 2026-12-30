@@ -705,10 +705,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.MainMenu -> {
                 val items = buildMainMenuItems(strings, showSimServices)
                 val target = items.getOrNull(selectedIndex.coerceIn(0, items.lastIndex))
+                val resolvedTarget = target?.let {
+                    if (it.screen is S40Screen.WebHome) S40Screen.WebBrowserView(settings.browserHome) else it.screen
+                }
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         listOf(
-                            ContextOption("open", "Open ${target?.label ?: ""}") { target?.let { vm.navigateTo(it.screen) } },
+                            ContextOption("open", "Open ${target?.label ?: ""}") { resolvedTarget?.let { vm.navigateTo(it) } },
                             ContextOption("layout", "View: ${if (settings.menuLayout == "grid") "List" else "Grid"}") {
                                 vm.setSetting("menu_layout", if (settings.menuLayout == "grid") "list" else "grid")
                             },
@@ -716,7 +719,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         )
                     )
                 } else {
-                    target?.let { vm.navigateTo(it.screen) }
+                    resolvedTarget?.let { vm.navigateTo(it) }
                 }
             }
             is S40Screen.MailHome -> {
@@ -1039,7 +1042,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 }))
                             },
                             ContextOption("pw", "Edit password") {
-                                vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
+                                vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputType = com.example.engine.NokiaInputType.PASSWORD, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
                                     if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
                                         vm.setSetting("wifi_hotspot_password", it)
                                     } else {
@@ -1055,7 +1058,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         1 -> vm.showDialog(S40Dialog("Network name", "Hotspot SSID:", isInput = true, inputLabel = "SSID", inputInitial = settings.wifiHotspotSsid, onConfirmText = {
                             vm.setSetting("wifi_hotspot_ssid", it)
                         }))
-                        2 -> vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
+                        2 -> vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputType = com.example.engine.NokiaInputType.PASSWORD, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
                             if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
                                 vm.setSetting("wifi_hotspot_password", it)
                             } else {
@@ -2579,7 +2582,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         val next = engines[(engines.indexOf(settings.browserSearchEngine) + 1) % engines.size]
                         vm.setSetting("browser_search_engine", next)
                     }
-                    7 -> vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
+                    7 -> vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputType = com.example.engine.NokiaInputType.URL, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
                         vm.setSetting("browser_home", com.example.engine.BrowserEnvironment.normalizeHttpsUrl(it, settings.configTlsRequired))
                     }))
                     8 -> vm.showToast(NokiaBrowserFacade.engineDiagnosticSummary(context))
@@ -2722,9 +2725,22 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         val curFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
                             timeZone = runCatching { java.util.TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
                         }.format(java.util.Date(nowMillis))
-                        vm.showDialog(S40Dialog("Set time", "Enter time (HH:mm):", isInput = true, inputLabel = "HH:mm", inputInitial = curFmt, onConfirmText = {
-                            vm.setManualClockTime(it)
-                        }))
+                        vm.showDialog(
+                            S40Dialog(
+                                title = "Set time",
+                                message = "Enter time:",
+                                isInput = true,
+                                isNumeric = true,
+                                isTimeInput = true,
+                                is24hTime = settings.time24h,
+                                inputType = com.example.engine.NokiaInputType.TIME,
+                                inputLabel = if (settings.time24h) "HH:mm" else "hh:mm",
+                                inputInitial = curFmt,
+                                onConfirmText = {
+                                    vm.setManualClockTime(it)
+                                }
+                            )
+                        )
                     }
                     1 -> vm.setSetting("time_24h", (!settings.time24h).toString())
                     2 -> {
@@ -2967,7 +2983,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 when (selectedIndex.coerceIn(0, 5)) {
                     0 -> vm.setSetting("sms_delivery_reports", (!settings.smsDeliveryReports).toString())
                     1 -> vm.setSetting("predictive_text", (!settings.predictiveText).toString())
-                    2 -> vm.showDialog(S40Dialog("SMS centre", "Enter service centre:", isInput = true, inputLabel = "SMSC", inputInitial = settings.smsCenter, onConfirmText = {
+                    2 -> vm.showDialog(S40Dialog("SMS centre", "Enter service centre:", isInput = true, isNumeric = true, inputType = com.example.engine.NokiaInputType.PHONE, inputLabel = "SMSC", inputInitial = settings.smsCenter, onConfirmText = {
                         vm.setSetting("sms_center", it)
                     }))
                     3 -> {
@@ -3188,6 +3204,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 title = "Jump to date",
                                 message = "Enter date (DD/MM/YYYY):",
                                 isInput = true,
+                                isNumeric = true,
+                                inputType = com.example.engine.NokiaInputType.DATE,
                                 inputLabel = "DD/MM/YYYY",
                                 inputInitial = initial,
                                 onConfirmText = { raw ->
@@ -3554,13 +3572,15 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         S40HeaderBar(
                             title = headerTitle,
                             theme = settings.theme,
-                            rightBadge = if (
+                            rightBadge = when {
+                                screen is S40Screen.ContactEdit && contactEditDraft.focusedField == 1 -> "123"
                                 screen is S40Screen.MessageCompose ||
-                                screen is S40Screen.NoteEdit ||
-                                screen is S40Screen.InstantMessaging ||
-                                screen is S40Screen.ContactsList ||
-                                screen is S40Screen.ContactEdit
-                            ) com.example.engine.InputEngine.badgeFor(inputMode, activeWritingLang) else "",
+                                    screen is S40Screen.NoteEdit ||
+                                    screen is S40Screen.InstantMessaging ||
+                                    screen is S40Screen.ContactsList ||
+                                    screen is S40Screen.ContactEdit -> com.example.engine.InputEngine.badgeFor(inputMode, activeWritingLang)
+                                else -> ""
+                            },
                             fontScale = settings.fontScale
                         )
                     }
@@ -3598,7 +3618,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     showSimServices = showSimServices,
                                     onSelectIndex = { vm.setSelectedIndex(it) },
-                                    onOpenItem = { vm.navigateTo(it) }
+                                    onOpenItem = { dest ->
+                                        val resolved = if (dest is S40Screen.WebHome) S40Screen.WebBrowserView(settings.browserHome) else dest
+                                        vm.navigateTo(resolved)
+                                    }
                                 )
                                 is S40Screen.GoToShortcuts -> GoToShortcutsScreen(
                                     settings = settings,
@@ -3713,7 +3736,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     onToggleReports = { vm.setSetting("sms_delivery_reports", (!settings.smsDeliveryReports).toString()) },
                                     onTogglePredictive = { vm.setSetting("predictive_text", (!settings.predictiveText).toString()) },
                                     onEditCenter = {
-                                        vm.showDialog(S40Dialog("SMS centre", "Enter service centre:", isInput = true, inputLabel = "SMSC", inputInitial = settings.smsCenter, onConfirmText = {
+                                        vm.showDialog(S40Dialog("SMS centre", "Enter service centre:", isInput = true, isNumeric = true, inputType = com.example.engine.NokiaInputType.PHONE, inputLabel = "SMSC", inputInitial = settings.smsCenter, onConfirmText = {
                                             vm.setSetting("sms_center", it)
                                         }))
                                     },
@@ -4253,7 +4276,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         }))
                                     },
                                     onEditPassword = {
-                                        vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
+                                        vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputType = com.example.engine.NokiaInputType.PASSWORD, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
                                             if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
                                                 vm.setSetting("wifi_hotspot_password", it)
                                             } else {
@@ -4707,6 +4730,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     isVideo = false,
                                     media = media,
                                     showGrid = settings.cameraGridEnabled,
+                                    theme = settings.theme,
                                     hasCameraPermission = hasCameraPermission,
                                     hasHardwareCamera = hasHardwareCamera,
                                     useFrontCamera = media.cameraFrontLens,
@@ -4730,6 +4754,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     isVideo = true,
                                     media = media,
                                     showGrid = false,
+                                    theme = settings.theme,
                                     hasCameraPermission = hasCameraPermission,
                                     hasHardwareCamera = hasHardwareCamera,
                                     useFrontCamera = media.cameraFrontLens,
@@ -5054,8 +5079,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                                     true
                                                 }
                                             },
-                                            onEditableActivated = { fieldLabel, initialValue ->
-                                                vm.openBrowserEditableInputDialog(fieldLabel, initialValue)
+                                            onEditableActivated = { fieldLabel, initialValue, htmlInputType ->
+                                                vm.openBrowserEditableInputDialog(fieldLabel, initialValue, htmlInputType)
                                             },
                                             onOpenConnectivity = { vm.navigateTo(S40Screen.ConnectivitySettings) }
                                         )
@@ -5105,7 +5130,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             vm.setSetting("browser_search_engine", next)
                                         },
                                         Triple("Home page", settings.browserHome.removePrefix("https://").take(14)) {
-                                            vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
+                                            vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputType = com.example.engine.NokiaInputType.URL, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
                                                 vm.setSetting("browser_home", com.example.engine.BrowserEnvironment.normalizeHttpsUrl(it, settings.configTlsRequired))
                                             }))
                                         },
@@ -5304,6 +5329,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     shareSheetRequest != null -> if (shareSheetPickingContact) "Back" else "Close"
                     activeDialog != null -> when {
                         activeDialog.isInput && dialogInput.isNotEmpty() -> "Clear"
+                        activeDialog.rightSoftLabel.isNotBlank() -> activeDialog.rightSoftLabel
                         activeDialog.isConfirm || activeDialog.isInput -> "Cancel"
                         else -> "Close"
                     }

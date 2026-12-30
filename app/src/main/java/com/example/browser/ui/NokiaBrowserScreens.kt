@@ -409,13 +409,25 @@ fun NokiaWebViewportScreen(
     onFocusNodesScanned: (List<BrowserFocusCandidate>) -> Unit,
     onDownloadRequested: (fileName: String, url: String, mime: String, sizeBytes: Long, referer: String, userAgent: String) -> Unit,
     onShowFileChooser: ((filePathCallback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams?) -> Boolean)? = null,
-    onEditableActivated: (fieldLabel: String, initialValue: String) -> Unit = { _, _ -> },
+    onEditableActivated: (fieldLabel: String, initialValue: String, htmlInputType: String) -> Unit = { _, _, _ -> },
     onOpenConnectivity: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     var addr by remember(url) { mutableStateOf(NokiaBrowserFacade.normalizeInput(url, settings)) }
     var lastHandledLoadSeq by remember { mutableIntStateOf(loadUrlEvent.first) }
+    var lastHandledActivateSeq by remember { mutableIntStateOf(activateEvent) }
+    var lastHandledFocusInputSeq by remember { mutableIntStateOf(focusInputEvent) }
+    var lastHandledInspectSeq by remember { mutableIntStateOf(inspectPointerEvent) }
+    var lastHandledReadSelSeq by remember { mutableIntStateOf(readSelectionEvent) }
+    var lastHandledPasteSeq by remember { mutableIntStateOf(pasteIntoPageEvent.first) }
+    var lastHandledInjectSeq by remember { mutableIntStateOf(injectTextEvent.first) }
+    var lastHandledScrollDeltaSeq by remember { mutableIntStateOf(scrollDelta.first) }
+    var lastHandledScrollEdgeSeq by remember { mutableIntStateOf(scrollEdgeEvent.first) }
+    var lastHandledBackSeq by remember { mutableIntStateOf(backEvent) }
+    var lastHandledForwardSeq by remember { mutableIntStateOf(forwardEvent) }
+    var lastHandledReloadSeq by remember { mutableIntStateOf(reloadEvent) }
+    var lastHandledStopSeq by remember { mutableIntStateOf(stopEvent) }
     var lastUpgradeUrl by remember { mutableStateOf("") }
     var lastUpgradeMs by remember { mutableStateOf(0L) }
     var lastZoomPercent by remember { mutableIntStateOf(settings.browserZoomPercent) }
@@ -581,6 +593,7 @@ fun NokiaWebViewportScreen(
                 val label = obj.optString("label", "")
                 val href = obj.optString("href", "")
                 val editable = obj.optBoolean("editable", false)
+                val htmlInputType = obj.optString("inputType", "")
                 val interactive = obj.optBoolean("interactive", editable || tag.isNotBlank() || href.isNotBlank())
                 val curVal = obj.optString("value", "")
                 val sel = obj.optString("selection", "")
@@ -591,7 +604,7 @@ fun NokiaWebViewportScreen(
                 onPointerHoverResult(tag, label, href, editable, interactive, rx, ry, rw, rh)
                 onSelectionAndCaretUpdate(sel.isNotEmpty(), sel, editable, href)
                 if (triggerEditableDialog && editable) {
-                    onEditableActivated(label.ifBlank { fallbackLabel }, curVal)
+                    onEditableActivated(label.ifBlank { fallbackLabel }, curVal, htmlInputType)
                 }
             }
         }
@@ -605,7 +618,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(activateEvent) {
-        if (activateEvent > 0) {
+        if (activateEvent > lastHandledActivateSeq) {
+            lastHandledActivateSeq = activateEvent
             val target = focusHighlight
             val view = webViewRef
             if (pointerState.isVisible && view != null && view.width > 0 && view.height > 0) {
@@ -654,7 +668,7 @@ fun NokiaWebViewportScreen(
                 val result = decodeJsJsonString(raw).orEmpty()
                 if (result == "EDITABLE") {
                     val label = if (pointerState.isVisible) pointerState.hoveredLabel else target.label
-                    onEditableActivated(label, "")
+                    onEditableActivated(label, "", "")
                 }
                 scanDomFocus(view)
                 queryInteractionState(view)
@@ -663,7 +677,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(focusInputEvent) {
-        if (focusInputEvent > 0) {
+        if (focusInputEvent > lastHandledFocusInputSeq) {
+            lastHandledFocusInputSeq = focusInputEvent
             val view = webViewRef ?: return@LaunchedEffect
             val target = focusHighlight
             val nx = when {
@@ -685,20 +700,23 @@ fun NokiaWebViewportScreen(
                 val parsed = decodeJsJsonString(raw)?.let { runCatching { JSONObject(it) }.getOrNull() }
                 val resolvedLabel = parsed?.optString("label", "")?.takeIf { it.isNotBlank() } ?: fallbackLabel
                 val existingValue = parsed?.optString("value", "").orEmpty()
-                onEditableActivated(resolvedLabel, existingValue)
+                val htmlInputType = parsed?.optString("inputType", "").orEmpty()
+                onEditableActivated(resolvedLabel, existingValue, htmlInputType)
                 queryInteractionState(view)
             }
         }
     }
 
     LaunchedEffect(inspectPointerEvent) {
-        if (inspectPointerEvent > 0 && pointerState.isVisible) {
+        if (inspectPointerEvent > lastHandledInspectSeq && pointerState.isVisible) {
+            lastHandledInspectSeq = inspectPointerEvent
             inspectPointerAt(webViewRef, pointerState.normX, pointerState.normY)
         }
     }
 
     LaunchedEffect(readSelectionEvent) {
-        if (readSelectionEvent > 0) {
+        if (readSelectionEvent > lastHandledReadSelSeq) {
+            lastHandledReadSelSeq = readSelectionEvent
             webViewRef?.evaluateJavascript(BrowserClipboardPolicy.JS_READ_SELECTION) { raw ->
                 val clean = decodeJsJsonString(raw).orEmpty()
                 onSelectionReadResult(clean)
@@ -707,7 +725,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(pasteIntoPageEvent.first) {
-        if (pasteIntoPageEvent.first > 0 && pasteIntoPageEvent.second.isNotEmpty()) {
+        if (pasteIntoPageEvent.first > lastHandledPasteSeq && pasteIntoPageEvent.second.isNotEmpty()) {
+            lastHandledPasteSeq = pasteIntoPageEvent.first
             val view = webViewRef
             view?.evaluateJavascript(
                 BrowserClipboardPolicy.jsPasteIntoFocusedEditable(pasteIntoPageEvent.second)
@@ -719,7 +738,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(injectTextEvent.first) {
-        if (injectTextEvent.first > 0) {
+        if (injectTextEvent.first > lastHandledInjectSeq) {
+            lastHandledInjectSeq = injectTextEvent.first
             val view = webViewRef
             val escaped = BrowserClipboardPolicy.jsSetFocusedEditableValue(injectTextEvent.second)
             view?.evaluateJavascript(escaped) {
@@ -731,7 +751,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(scrollDelta.first) {
-        if (scrollDelta.first > 0) {
+        if (scrollDelta.first > lastHandledScrollDeltaSeq) {
+            lastHandledScrollDeltaSeq = scrollDelta.first
             val view = webViewRef
             view?.scrollBy(scrollDelta.second, scrollDelta.third)
             NokiaBrowserFacade.onViewportScrolled()
@@ -747,14 +768,16 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(scrollEdgeEvent.first) {
-        if (scrollEdgeEvent.first > 0) {
+        if (scrollEdgeEvent.first > lastHandledScrollEdgeSeq) {
+            lastHandledScrollEdgeSeq = scrollEdgeEvent.first
             if (scrollEdgeEvent.second) webViewRef?.pageDown(true) else webViewRef?.pageUp(true)
             scanDomFocus(webViewRef)
         }
     }
 
     LaunchedEffect(backEvent) {
-        if (backEvent > 0 && webViewRef?.canGoBack() == true) {
+        if (backEvent > lastHandledBackSeq && webViewRef?.canGoBack() == true) {
+            lastHandledBackSeq = backEvent
             sslWarning = null
             pageError = null
             webViewRef?.goBack()
@@ -762,7 +785,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(forwardEvent) {
-        if (forwardEvent > 0 && webViewRef?.canGoForward() == true) {
+        if (forwardEvent > lastHandledForwardSeq && webViewRef?.canGoForward() == true) {
+            lastHandledForwardSeq = forwardEvent
             sslWarning = null
             pageError = null
             webViewRef?.goForward()
@@ -770,7 +794,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(reloadEvent) {
-        if (reloadEvent > 0) {
+        if (reloadEvent > lastHandledReloadSeq) {
+            lastHandledReloadSeq = reloadEvent
             sslWarning = null
             pageError = null
             isLoading = true
@@ -779,7 +804,8 @@ fun NokiaWebViewportScreen(
     }
 
     LaunchedEffect(stopEvent) {
-        if (stopEvent > 0) {
+        if (stopEvent > lastHandledStopSeq) {
+            lastHandledStopSeq = stopEvent
             webViewRef?.stopLoading()
             isLoading = false
         }
@@ -849,7 +875,7 @@ fun NokiaWebViewportScreen(
                         text = "${settings.browserZoomPercent}%",
                         fontFamily = S40Mono,
                         fontSize = 9.sp,
-                        color = Color(0xFF90CAF9)
+                        color = settings.theme.highlightTop
                     )
                 }
                 Box(
@@ -871,8 +897,8 @@ fun NokiaWebViewportScreen(
             if (isLoading && progress in 0..99) {
                 LinearProgressIndicator(
                     progress = { (progress.coerceIn(5, 99)) / 100f },
-                    color = Color(0xFF42A5F5),
-                    trackColor = Color(0xFFE3F2FD),
+                    color = settings.theme.accent,
+                    trackColor = settings.theme.dividerColor,
                     modifier = Modifier.fillMaxWidth().height(2.5.dp)
                 )
             }
@@ -916,7 +942,6 @@ fun NokiaWebViewportScreen(
                             this.settings.javaScriptCanOpenWindowsAutomatically = false
                             this.settings.loadsImagesAutomatically = settings.browserImages && settings.configPreferredBrowser != "Lite Data"
                             this.settings.domStorageEnabled = true
-                            this.settings.databaseEnabled = true
                             this.settings.useWideViewPort = true
                             this.settings.loadWithOverviewMode = true
                             this.settings.mediaPlaybackRequiresUserGesture = false
@@ -1319,10 +1344,10 @@ fun NokiaWebViewportScreen(
                             .offset { IntOffset(fx, fy) }
                             .size(width = fw, height = fh)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (hc) Color(0x44FFD600) else Color(0x331472D4))
+                            .background(if (hc) Color(0x44FFD600) else settings.theme.accent.copy(alpha = 0.2f))
                             .border(
                                 width = if (hc) 3.dp else 2.dp,
-                                color = if (hc) Color(0xFFFFD600) else Color(0xFF0D5DC4),
+                                color = if (hc) Color(0xFFFFD600) else settings.theme.highlightBottom,
                                 shape = RoundedCornerShape(4.dp)
                             )
                     )
@@ -1345,10 +1370,10 @@ fun NokiaWebViewportScreen(
                             .offset { IntOffset(hx, hy) }
                             .size(width = hw, height = hh)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (hc) Color(0x33FFD600) else Color(0x221E88E5))
+                            .background(if (hc) Color(0x33FFD600) else settings.theme.accent.copy(alpha = 0.14f))
                             .border(
                                 width = if (hc) 2.dp else 1.25.dp,
-                                color = if (hc) Color(0xFFFFD600) else Color(0xAA0D5DC4),
+                                color = if (hc) Color(0xFFFFD600) else settings.theme.highlightBottom.copy(alpha = 0.7f),
                                 shape = RoundedCornerShape(4.dp)
                             )
                     )
@@ -1420,7 +1445,7 @@ fun NokiaWebViewportScreen(
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx())
                                 )
                                 drawArc(
-                                    color = if (hc) Color(0xFFFFD600) else Color(0xFF0078D7),
+                                    color = if (hc) Color(0xFFFFD600) else settings.theme.accent,
                                     startAngle = busyAngle - 90f,
                                     sweepAngle = 115f,
                                     useCenter = false,

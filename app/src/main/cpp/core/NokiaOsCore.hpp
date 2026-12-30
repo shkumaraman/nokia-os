@@ -283,6 +283,13 @@ public:
 
     // Multi-Tap & T9 Input OS Service delegation
     [[nodiscard]] static int32_t inputNextMode(int32_t mode) noexcept;
+    [[nodiscard]] static int32_t inputDefaultModeForType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool inputIsNumericOnlyType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool inputIsPasswordType(int32_t inputType) noexcept;
+    [[nodiscard]] static bool inputAllowsModeSwitch(int32_t inputType) noexcept;
+    [[nodiscard]] static int32_t inputTypeFromHtmlType(const std::string& htmlType) noexcept;
+    [[nodiscard]] static std::string inputFormatDateDigits(const std::string& rawDigits);
+    [[nodiscard]] static std::string inputFormatTimeDigits(const std::string& rawDigits);
     [[nodiscard]] static std::string inputBadgeFor(int32_t mode, const std::string& langCode);
     [[nodiscard]] static std::vector<std::string> inputT9Candidates(const std::string& digits);
     [[nodiscard]] static std::string inputCharForMultiTap(

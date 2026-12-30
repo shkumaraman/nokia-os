@@ -34,39 +34,55 @@ sealed class HostCallResult {
 class JvmInterpreter(
     val loader: JarClassLoader,
     private val host: HostMethodHandler
-) {
-    private val staticFields = HashMap<String, HashMap<String, Any?>>()
-    private val initializedClasses = HashSet<String>()
-    private val initializingClasses = HashSet<String>()
+) : JvmRuntimeEngine {
+    private val staticFields = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Any>>()
+    private val initializedClasses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val classInitLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val initializingByThread = ThreadLocal.withInitial { HashSet<String>() }
+    private val activeBudget = ThreadLocal<StepBudget?>()
+    private val stepCounter = java.util.concurrent.atomic.AtomicLong(0L)
 
-    var maxStepsPerCall: Int = 600_000
-    var totalStepsExecuted: Long = 0L
-        private set
+    @Volatile
+    override var maxStepsPerCall: Int = 600_000
+    override val totalStepsExecuted: Long get() = stepCounter.get()
+
+    override fun resetActiveStepBudget() {
+        activeBudget.get()?.steps = 0
+    }
+
+    private fun wrapStaticVal(v: Any?): Any = v ?: NULL_SENTINEL
+    private fun unwrapStaticVal(v: Any?): Any? = if (v === NULL_SENTINEL) null else v
 
     fun ensureClassInitialized(className: String, stepBudget: StepBudget = StepBudget(maxStepsPerCall)) {
         val norm = className.replace('.', '/')
-        if (norm in initializedClasses || norm in initializingClasses) return
+        if (norm in initializedClasses) return
+        val threadInit = initializingByThread.get() ?: return
+        if (norm in threadInit) return
         val cf = loader.loadClass(norm) ?: return
-        initializingClasses.add(norm)
-        try {
-            val map = staticFields.getOrPut(norm) { HashMap() }
-            for (f in cf.fields) {
-                if (f.isStatic) {
-                    map["${f.name}:${f.descriptor}"] = f.constantValue ?: JvmDescriptors.defaultValue(f.descriptor)
+        val lock = classInitLocks.computeIfAbsent(norm) { Any() }
+        synchronized(lock) {
+            if (norm in initializedClasses || norm in threadInit) return
+            threadInit.add(norm)
+            try {
+                val map = staticFields.computeIfAbsent(norm) { java.util.concurrent.ConcurrentHashMap() }
+                for (f in cf.fields) {
+                    if (f.isStatic) {
+                        map["${f.name}:${f.descriptor}"] = wrapStaticVal(f.constantValue ?: JvmDescriptors.defaultValue(f.descriptor))
+                    }
                 }
+                cf.superName?.let { ensureClassInitialized(it, stepBudget) }
+                val clinit = cf.findMethod("<clinit>", "()V")
+                if (clinit != null) {
+                    executeMethodInternal(cf, clinit, null, emptyArray(), stepBudget)
+                }
+                initializedClasses.add(norm)
+            } finally {
+                threadInit.remove(norm)
             }
-            cf.superName?.let { ensureClassInitialized(it, stepBudget) }
-            val clinit = cf.findMethod("<clinit>", "()V")
-            if (clinit != null) {
-                executeMethodInternal(cf, clinit, null, emptyArray(), stepBudget)
-            }
-            initializedClasses.add(norm)
-        } finally {
-            initializingClasses.remove(norm)
         }
     }
 
-    fun newInstance(className: String): JvmObject {
+    override fun newInstance(className: String): JvmObject {
         val norm = className.replace('.', '/')
         ensureClassInitialized(norm)
         val obj = JvmObject(norm)
@@ -87,19 +103,37 @@ class JvmInterpreter(
         }
     }
 
-    fun invokeVirtual(receiver: Any?, owner: String, name: String, descriptor: String, args: Array<Any?> = emptyArray()): Any? {
+    override fun invokeVirtual(receiver: Any?, owner: String, name: String, descriptor: String, args: Array<Any?>): Any? {
         val budget = StepBudget(maxStepsPerCall)
-        return dispatchMethod(owner, name, descriptor, receiver, args, isStatic = false, isSpecial = false, budget = budget)
+        val prev = activeBudget.get()
+        activeBudget.set(budget)
+        return try {
+            dispatchMethod(owner, name, descriptor, receiver, args, isStatic = false, isSpecial = false, budget = budget)
+        } finally {
+            activeBudget.set(prev)
+        }
     }
 
-    fun invokeStatic(owner: String, name: String, descriptor: String, args: Array<Any?> = emptyArray()): Any? {
+    override fun invokeStatic(owner: String, name: String, descriptor: String, args: Array<Any?>): Any? {
         val budget = StepBudget(maxStepsPerCall)
-        return dispatchMethod(owner, name, descriptor, null, args, isStatic = true, isSpecial = false, budget = budget)
+        val prev = activeBudget.get()
+        activeBudget.set(budget)
+        return try {
+            dispatchMethod(owner, name, descriptor, null, args, isStatic = true, isSpecial = false, budget = budget)
+        } finally {
+            activeBudget.set(prev)
+        }
     }
 
-    fun invokeSpecial(receiver: Any?, owner: String, name: String, descriptor: String, args: Array<Any?> = emptyArray()): Any? {
+    override fun invokeSpecial(receiver: Any?, owner: String, name: String, descriptor: String, args: Array<Any?>): Any? {
         val budget = StepBudget(maxStepsPerCall)
-        return dispatchMethod(owner, name, descriptor, receiver, args, isStatic = false, isSpecial = true, budget = budget)
+        val prev = activeBudget.get()
+        activeBudget.set(budget)
+        return try {
+            dispatchMethod(owner, name, descriptor, receiver, args, isStatic = false, isSpecial = true, budget = budget)
+        } finally {
+            activeBudget.set(prev)
+        }
     }
 
     private fun findMethodInHierarchy(startClass: String, name: String, descriptor: String): Pair<JvmClassFile, JvmMethodInfo>? {
@@ -215,7 +249,7 @@ class JvmInterpreter(
             if (++budget.steps > budget.limit) {
                 throw JvmExecutionLimitException("Step budget exceeded (${budget.limit}) in ${cf.name}.${method.name}")
             }
-            totalStepsExecuted++
+            stepCounter.incrementAndGet()
             val opPc = pc
             val op = u1(pc++)
             try {
@@ -230,8 +264,16 @@ class JvmInterpreter(
                     0x0E -> push(0.0); 0x0F -> push(1.0)
                     0x10 -> { push(s1(pc)); pc += 1 } // bipush
                     0x11 -> { push(s2(pc)); pc += 2 } // sipush
-                    0x12 -> { push(cf.resolveLdc(u1(pc))); pc += 1 } // ldc
-                    0x13, 0x14 -> { push(cf.resolveLdc(u2(pc))); pc += 2 } // ldc_w / ldc2_w
+                    0x12 -> {
+                        val v = cf.resolveLdc(u1(pc))
+                        push(if (v is JvmClassToken) JvmObject("java/lang/Class", nativeData = v.className) else v)
+                        pc += 1
+                    } // ldc
+                    0x13, 0x14 -> {
+                        val v = cf.resolveLdc(u2(pc))
+                        push(if (v is JvmClassToken) JvmObject("java/lang/Class", nativeData = v.className) else v)
+                        pc += 2
+                    } // ldc_w / ldc2_w
 
                     0x15, 0x16, 0x17, 0x18, 0x19 -> { push(locals[u1(pc)]); pc += 1 } // xload
                     0x1A, 0x1E, 0x22, 0x26, 0x2A -> push(locals[0])
@@ -465,7 +507,8 @@ class JvmInterpreter(
                             push(hostField.returnValue)
                         } else {
                             ensureClassInitialized(owner, budget)
-                            push(staticFields[owner]?.get("$fName:$fDesc") ?: JvmDescriptors.defaultValue(fDesc))
+                            val raw = staticFields[owner]?.get("$fName:$fDesc")
+                            push(if (raw == null) JvmDescriptors.defaultValue(fDesc) else unwrapStaticVal(raw))
                         }
                     }
                     0xB3 -> { // putstatic
@@ -473,7 +516,7 @@ class JvmInterpreter(
                         val (owner, fName, fDesc) = ref
                         val value = pop()
                         ensureClassInitialized(owner, budget)
-                        staticFields.getOrPut(owner) { HashMap() }["$fName:$fDesc"] = value
+                        staticFields.computeIfAbsent(owner) { java.util.concurrent.ConcurrentHashMap() }["$fName:$fDesc"] = wrapStaticVal(value)
                     }
                     0xB4 -> { // getfield
                         val ref = cf.getMemberRef(u2(pc))!!; pc += 2
@@ -626,7 +669,11 @@ class JvmInterpreter(
         return Array<Any?>(len) { allocateMultiArray(sizes, depth + 1, desc) }
     }
 
-    class StepBudget(val limit: Int, var steps: Int = 0)
+    class StepBudget(val limit: Int, @Volatile var steps: Int = 0)
+
+    private companion object {
+        val NULL_SENTINEL = Any()
+    }
 }
 
 internal fun safeAbs(v: Int): Int = abs(v)

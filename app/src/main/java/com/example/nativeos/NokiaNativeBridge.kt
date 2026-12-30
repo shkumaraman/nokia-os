@@ -160,6 +160,35 @@ object NokiaNativeBridge {
     private external fun nativeJvmGameActionToKey(action: Int): Int
     private external fun nativeJvmKeyName(keyCode: Int): String
     private external fun nativeJvmHostSuperClass(internalName: String): String
+    private external fun nativeJvmVmCreate(hostCallback: Any): Long
+    private external fun nativeJvmVmDestroy(handle: Long)
+    private external fun nativeJvmVmResetStepBudget(handle: Long)
+    private external fun nativeJvmVmSetMaxSteps(handle: Long, maxSteps: Int)
+    private external fun nativeJvmVmTotalSteps(handle: Long): Long
+    private external fun nativeJvmVmNewInstance(handle: Long, className: String): Long
+    private external fun nativeJvmVmInvokeVirtual(
+        handle: Long,
+        objId: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray?
+    private external fun nativeJvmVmInvokeSpecial(
+        handle: Long,
+        objId: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray?
+    private external fun nativeJvmVmInvokeStatic(
+        handle: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray?
 
     private external fun nativeRadioIsValidStreamUrl(url: String, requireHttps: Boolean): Boolean
     private external fun nativeRadioBuildApiSearchUrl(host: String, countryCode: String, query: String, limit: Int): String
@@ -198,6 +227,13 @@ object NokiaNativeBridge {
     private external fun nativeProfileDefaults(rawId: String): Array<String>
 
     private external fun nativeInputNextMode(mode: Int): Int
+    private external fun nativeInputDefaultModeForType(inputType: Int): Int
+    private external fun nativeInputIsNumericOnlyType(inputType: Int): Boolean
+    private external fun nativeInputIsPasswordType(inputType: Int): Boolean
+    private external fun nativeInputAllowsModeSwitch(inputType: Int): Boolean
+    private external fun nativeInputTypeFromHtmlType(htmlType: String): Int
+    private external fun nativeInputFormatDateDigits(rawDigits: String): String
+    private external fun nativeInputFormatTimeDigits(rawDigits: String): String
     private external fun nativeInputBadgeFor(mode: Int, langCode: String): String
     private external fun nativeInputT9Candidates(digits: String): Array<String>
     private external fun nativeInputCharForMultiTap(keyChar: Char, tapCount: Int, mode: Int, langCode: String): String
@@ -1573,6 +1609,62 @@ object NokiaNativeBridge {
         return JVM_HOST_SUPER_MAP[internalName] ?: ""
     }
 
+    fun jvmVmCreate(hostCallback: Any): Long =
+        if (nativeLoaded) nativeJvmVmCreate(hostCallback) else 0L
+
+    fun jvmVmDestroy(handle: Long) {
+        if (nativeLoaded && handle != 0L) nativeJvmVmDestroy(handle)
+    }
+
+    fun jvmVmResetStepBudget(handle: Long) {
+        if (nativeLoaded && handle != 0L) nativeJvmVmResetStepBudget(handle)
+    }
+
+    fun jvmVmSetMaxSteps(handle: Long, maxSteps: Int) {
+        if (nativeLoaded && handle != 0L) nativeJvmVmSetMaxSteps(handle, maxSteps)
+    }
+
+    fun jvmVmTotalSteps(handle: Long): Long =
+        if (nativeLoaded && handle != 0L) nativeJvmVmTotalSteps(handle) else 0L
+
+    fun jvmVmNewInstance(handle: Long, className: String): Long =
+        if (nativeLoaded && handle != 0L) nativeJvmVmNewInstance(handle, className) else 0L
+
+    fun jvmVmInvokeVirtual(
+        handle: Long,
+        objId: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray? =
+        if (nativeLoaded && handle != 0L) {
+            nativeJvmVmInvokeVirtual(handle, objId, owner, name, desc, argsPacket)
+        } else null
+
+    fun jvmVmInvokeSpecial(
+        handle: Long,
+        objId: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray? =
+        if (nativeLoaded && handle != 0L) {
+            nativeJvmVmInvokeSpecial(handle, objId, owner, name, desc, argsPacket)
+        } else null
+
+    fun jvmVmInvokeStatic(
+        handle: Long,
+        owner: String,
+        name: String,
+        desc: String,
+        argsPacket: ByteArray?
+    ): ByteArray? =
+        if (nativeLoaded && handle != 0L) {
+            nativeJvmVmInvokeStatic(handle, owner, name, desc, argsPacket)
+        } else null
+
     fun initialize(physW: Int = 512, physH: Int = 640, dpi: Int = 240): AdaptiveViewport {
         jvmPhysW = physW.coerceAtLeast(1)
         jvmPhysH = physH.coerceAtLeast(1)
@@ -2012,9 +2104,9 @@ object NokiaNativeBridge {
             )
             "graphite_silver" -> NativeThemePalette(
                 false, 0xFF181D24L, 0xFF4D5868L, 0xFF252D37L, 0xFFF2F4F7L,
-                0xFF151C24L, 0xFF56606DL, 0xFF4A8FD6L, 0xFF245994L,
+                0xFF151C24L, 0xFF56606DL, 0xFF6B7889L, 0xFF3A4452L,
                 0xFFFFFFFFL, 0xFFD3DAE3L, 0xFF39424FL, 0xFF1A2028L,
-                0xFFFFFFFFL, 0xFF2F6DB3L, 0xFFFFFFFFL
+                0xFFFFFFFFL, 0xFF4B5665L, 0xFFFFFFFFL
             )
             "warm_amber" -> NativeThemePalette(
                 false, 0xFF522D08L, 0xFFE68409L, 0xFF9C4E05L, 0xFFFFFBF4L,
@@ -2092,6 +2184,62 @@ object NokiaNativeBridge {
             3 -> 4
             else -> 0
         }
+    }
+
+    fun inputDefaultModeForType(inputType: Int): Int {
+        if (nativeLoaded) return nativeInputDefaultModeForType(inputType)
+        return when (inputType) {
+            1, 2, 4, 5, 6 -> 4 // NUMERIC
+            3, 7, 8 -> 1       // ABC_LOWER
+            else -> 0          // ABC_TITLE
+        }
+    }
+
+    fun inputIsNumericOnlyType(inputType: Int): Boolean {
+        if (nativeLoaded) return nativeInputIsNumericOnlyType(inputType)
+        return inputType == 1 || inputType == 2 || inputType == 4 || inputType == 5 || inputType == 6
+    }
+
+    fun inputIsPasswordType(inputType: Int): Boolean {
+        if (nativeLoaded) return nativeInputIsPasswordType(inputType)
+        return inputType == 3 || inputType == 4
+    }
+
+    fun inputAllowsModeSwitch(inputType: Int): Boolean {
+        if (nativeLoaded) return nativeInputAllowsModeSwitch(inputType)
+        return !inputIsNumericOnlyType(inputType)
+    }
+
+    fun inputTypeFromHtmlType(htmlType: String): Int {
+        if (nativeLoaded) return nativeInputTypeFromHtmlType(htmlType)
+        return when (htmlType.trim().lowercase(java.util.Locale.US)) {
+            "number", "numeric", "decimal" -> 1
+            "tel", "phone" -> 2
+            "password" -> 3
+            "pin", "otp", "one-time-code" -> 4
+            "date" -> 5
+            "time" -> 6
+            "email" -> 7
+            "url" -> 8
+            else -> 0
+        }
+    }
+
+    fun inputFormatDateDigits(rawDigits: String): String {
+        if (nativeLoaded) return nativeInputFormatDateDigits(rawDigits)
+        val digits = rawDigits.filter { it.isDigit() }.take(8)
+        return buildString(10) {
+            digits.forEachIndexed { idx, ch ->
+                if (idx == 2 || idx == 4) append('/')
+                append(ch)
+            }
+        }
+    }
+
+    fun inputFormatTimeDigits(rawDigits: String): String {
+        if (nativeLoaded) return nativeInputFormatTimeDigits(rawDigits)
+        val digits = rawDigits.filter { it.isDigit() }.take(4)
+        return if (digits.length > 2) "${digits.substring(0, 2)}:${digits.substring(2)}" else digits
     }
 
     fun inputBadgeFor(mode: Int, langCode: String): String {

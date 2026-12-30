@@ -184,14 +184,14 @@ enum class S40ThemePreset(
         screenBg = Color(0xFFF2F4F7),
         textPrimary = Color(0xFF151C24),
         textSecondary = Color(0xFF56606D),
-        highlightTop = Color(0xFF4A8FD6),
-        highlightBottom = Color(0xFF245994),
+        highlightTop = Color(0xFF6B7889),
+        highlightBottom = Color(0xFF3A4452),
         highlightText = Color.White,
         dividerColor = Color(0xFFD3DAE3),
         softkeyBgTop = Color(0xFF39424F),
         softkeyBgBottom = Color(0xFF1A2028),
         softkeyText = Color.White,
-        accent = Color(0xFF2F6DB3),
+        accent = Color(0xFF4B5665),
         standbyClockColor = Color.White
     ),
     WARM_AMBER(

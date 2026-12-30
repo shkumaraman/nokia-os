@@ -36,7 +36,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.EventNote
+import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -101,7 +101,7 @@ fun buildMainMenuItems(
     add(MainMenuItem("gallery", str.gallery, Icons.Filled.PhotoLibrary, Color(0xFFEC4899), S40Screen.GalleryHome))
     add(MainMenuItem("files", str.files, Icons.Filled.Folder, Color(0xFF14B8A6), S40Screen.FileManagerHome))
     add(MainMenuItem("media", str.media, Icons.Filled.LibraryMusic, Color(0xFFEF4444), S40Screen.MediaHome))
-    add(MainMenuItem("organiser", str.organiser, Icons.Filled.EventNote, Color(0xFF8B5CF6), S40Screen.OrganiserHome))
+    add(MainMenuItem("organiser", str.organiser, Icons.AutoMirrored.Filled.EventNote, Color(0xFF8B5CF6), S40Screen.OrganiserHome))
     add(MainMenuItem("calendar", "Calendar", Icons.Filled.CalendarMonth, Color(0xFF0EA5E9), S40Screen.CalendarMonth))
     add(MainMenuItem("calculator", "Calculator", Icons.Filled.Calculate, Color(0xFFF97316), S40Screen.Calculator))
     add(MainMenuItem("apps", str.applications, Icons.Filled.Apps, Color(0xFF2563EB), S40Screen.ApplicationsHome))

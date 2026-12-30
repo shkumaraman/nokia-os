@@ -17,6 +17,52 @@ enum class TextInputMode(val badge: String) {
 }
 
 /**
+ * OS-level keypad input type contract (mirrors Android InputType semantics).
+ * Tells the Nokia keypad, header badge, and bottom-sheet dialogs which mode
+ * to start in and whether '#' is allowed to switch into letters.
+ */
+enum class NokiaInputType(val id: Int) {
+    TEXT(0),
+    NUMBER(1),
+    PHONE(2),
+    PASSWORD(3),
+    PIN(4),
+    DATE(5),
+    TIME(6),
+    EMAIL(7),
+    URL(8);
+
+    fun defaultMode(): TextInputMode {
+        val ord = NokiaNativeBridge.inputDefaultModeForType(id)
+        return TextInputMode.entries.getOrNull(ord) ?: TextInputMode.ABC_TITLE
+    }
+
+    val isNumericOnly: Boolean
+        get() = NokiaNativeBridge.inputIsNumericOnlyType(id)
+
+    val isPassword: Boolean
+        get() = NokiaNativeBridge.inputIsPasswordType(id)
+
+    val allowsModeSwitch: Boolean
+        get() = NokiaNativeBridge.inputAllowsModeSwitch(id)
+
+    fun formatDigits(raw: String): String = when (this) {
+        DATE -> NokiaNativeBridge.inputFormatDateDigits(raw)
+        TIME -> NokiaNativeBridge.inputFormatTimeDigits(raw)
+        NUMBER, PIN -> raw.filter { it.isDigit() }
+        PHONE -> raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        else -> raw
+    }
+
+    companion object {
+        fun fromId(id: Int): NokiaInputType = entries.firstOrNull { it.id == id } ?: TEXT
+
+        fun fromHtmlType(htmlType: String): NokiaInputType =
+            fromId(NokiaNativeBridge.inputTypeFromHtmlType(htmlType))
+    }
+}
+
+/**
  * Authentic multi-tap + T9 predictive text engine for S40 numeric keypad input.
  */
 object InputEngine {

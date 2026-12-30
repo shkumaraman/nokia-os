@@ -20,9 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CallMade
-import androidx.compose.material.icons.filled.CallMissed
-import androidx.compose.material.icons.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
@@ -281,18 +281,27 @@ fun ContactEditScreen(
         Triple("Caller group", "◄  ${draft.group}  ►", ""),
         Triple("Save to memory", "◄  ${draft.storage}  ►", "")
     )
+    val listState = rememberLazyListState()
+    LaunchedEffect(draft.focusedField) {
+        listState.ensureVisibleItem(draft.focusedField.coerceIn(0, fields.size))
+    }
 
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
-            .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        fields.forEachIndexed { idx, (label, value, hint) ->
+        itemsIndexed(fields) { idx, (label, value, hint) ->
             val focused = draft.focusedField == idx
             val showCursor = focused && idx <= 2
+            val fieldBadge = when {
+                !showCursor -> ""
+                idx == 1 -> "123"
+                else -> inputModeBadge
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -309,12 +318,27 @@ fun ContactEditScreen(
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = label,
-                    fontSize = 11.sp,
-                    fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
-                    color = if (focused) settings.theme.accent else settings.theme.textSecondary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+                        color = if (focused) settings.theme.accent else settings.theme.textSecondary
+                    )
+                    if (fieldBadge.isNotEmpty()) {
+                        Text(
+                            text = fieldBadge,
+                            fontFamily = S40Mono,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = settings.theme.accent
+                        )
+                    }
+                }
                 Text(
                     text = when {
                         value.isNotEmpty() && showCursor -> "$value|"
@@ -333,27 +357,30 @@ fun ContactEditScreen(
             }
         }
 
-        Spacer(Modifier.height(2.dp))
-        val saveFocused = draft.focusedField == 5
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (saveFocused) settings.theme.accent else settings.theme.accent.copy(alpha = 0.18f))
-                .border(
-                    width = if (saveFocused) 0.dp else 1.dp,
-                    color = settings.theme.accent.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(10.dp)
+        item {
+            Spacer(Modifier.height(2.dp))
+            val saveFocused = draft.focusedField == 5
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (saveFocused) settings.theme.accent else settings.theme.accent.copy(alpha = 0.18f))
+                    .border(
+                        width = if (saveFocused) 0.dp else 1.dp,
+                        color = settings.theme.accent.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Save contact",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (saveFocused) Color.White else settings.theme.accent
                 )
-                .padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Save contact",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (saveFocused) Color.White else settings.theme.accent
-            )
+            }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -438,9 +465,9 @@ fun CallLogListScreen(
                     leading = {
                         Icon(
                             imageVector = when (log.type) {
-                                "MISSED" -> Icons.Filled.CallMissed
-                                "RECEIVED" -> Icons.Filled.CallReceived
-                                else -> Icons.Filled.CallMade
+                                "MISSED" -> Icons.AutoMirrored.Filled.CallMissed
+                                "RECEIVED" -> Icons.AutoMirrored.Filled.CallReceived
+                                else -> Icons.AutoMirrored.Filled.CallMade
                             },
                             contentDescription = null,
                             tint = if (idx == safeIdx) Color.White else if (log.type == "MISSED") Color(0xFFEF5350) else settings.theme.accent,

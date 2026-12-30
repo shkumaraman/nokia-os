@@ -1617,6 +1617,71 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputNextMode(
     return static_cast<jint>(nokia::NokiaOsCore::inputNextMode(static_cast<int32_t>(mode)));
 }
 
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputDefaultModeForType(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint inputType
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::inputDefaultModeForType(static_cast<int32_t>(inputType)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputIsNumericOnlyType(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint inputType
+) {
+    return nokia::NokiaOsCore::inputIsNumericOnlyType(static_cast<int32_t>(inputType)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputIsPasswordType(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint inputType
+) {
+    return nokia::NokiaOsCore::inputIsPasswordType(static_cast<int32_t>(inputType)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputAllowsModeSwitch(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint inputType
+) {
+    return nokia::NokiaOsCore::inputAllowsModeSwitch(static_cast<int32_t>(inputType)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputTypeFromHtmlType(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring htmlType
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::inputTypeFromHtmlType(fromJString(env, htmlType)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputFormatDateDigits(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawDigits
+) {
+    const std::string out = nokia::NokiaOsCore::inputFormatDateDigits(fromJString(env, rawDigits));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputFormatTimeDigits(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawDigits
+) {
+    const std::string out = nokia::NokiaOsCore::inputFormatTimeDigits(fromJString(env, rawDigits));
+    return env->NewStringUTF(out.c_str());
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeInputBadgeFor(
     JNIEnv* env,
