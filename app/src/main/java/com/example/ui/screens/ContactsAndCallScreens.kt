@@ -30,10 +30,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,10 +50,10 @@ import com.example.engine.S40Settings
 import com.example.model.S40Screen
 import com.example.ui.S40ListRow
 import com.example.ui.ensureVisibleItem
+import com.example.ui.s40CaretOverlay
 import com.example.ui.theme.S40Mono
 import com.example.viewmodel.ContactEditDraft
 import com.example.viewmodel.S40ViewModel
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
@@ -84,14 +89,23 @@ fun ContactsListScreen(
                 tint = settings.theme.accent,
                 modifier = Modifier.size(16.dp)
             )
+            var searchTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
             Text(
-                text = if (searchQuery.isEmpty()) "Search" else searchQuery + "|",
+                text = if (searchQuery.isEmpty()) "Search" else searchQuery,
                 fontSize = 12.sp,
                 fontWeight = if (searchQuery.isEmpty()) FontWeight.Normal else FontWeight.SemiBold,
                 color = if (searchQuery.isEmpty()) settings.theme.textSecondary else settings.theme.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                onTextLayout = { searchTextLayout = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .s40CaretOverlay(
+                        textLayout = searchTextLayout,
+                        visible = searchQuery.isNotEmpty(),
+                        caretOffset = searchQuery.length,
+                        color = settings.theme.accent
+                    )
             )
             Text(
                 text = "${filtered.size}",
@@ -339,11 +353,11 @@ fun ContactEditScreen(
                         )
                     }
                 }
+                var fieldTextLayout by remember(idx) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = when {
-                        value.isNotEmpty() && showCursor -> "$value|"
                         value.isNotEmpty() -> value
-                        showCursor -> "|"
+                        showCursor -> ""
                         else -> hint
                     },
                     fontSize = 13.sp,
@@ -352,7 +366,16 @@ fun ContactEditScreen(
                     color = if (value.isNotEmpty() || showCursor) settings.theme.textPrimary
                     else settings.theme.textSecondary.copy(alpha = 0.6f),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { fieldTextLayout = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .s40CaretOverlay(
+                            textLayout = fieldTextLayout,
+                            visible = showCursor,
+                            caretOffset = value.length,
+                            color = settings.theme.accent
+                        )
                 )
             }
         }
@@ -436,8 +459,6 @@ fun CallLogListScreen(
     LaunchedEffect(safeIdx, list.size) {
         if (list.isNotEmpty()) listState.ensureVisibleItem(safeIdx)
     }
-    val df = SimpleDateFormat("dd/MM HH:mm", Locale.US)
-
     if (list.isEmpty()) {
         Box(
             Modifier.fillMaxSize().background(settings.theme.screenBg),
@@ -457,7 +478,7 @@ fun CallLogListScreen(
             itemsIndexed(list) { idx, log ->
                 S40ListRow(
                     title = log.name,
-                    subtitle = "${log.number} • ${df.format(Date(log.timestamp))}",
+                    subtitle = "${log.number} • ${settings.formatDateTime(log.timestamp, includeYear = false)}",
                     trailing = if (log.durationSeconds > 0) S40ViewModel.formatDuration(log.durationSeconds) else "",
                     selected = idx == safeIdx,
                     theme = settings.theme,

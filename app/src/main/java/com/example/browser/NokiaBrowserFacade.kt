@@ -65,7 +65,11 @@ data class BrowserPointerState(
     val hoveredW: Float = 0f,
     val hoveredH: Float = 0f
 ) {
-    val hasHoveredRect: Boolean get() = hoveredW > 0.005f && hoveredH > 0.005f && hoveredW < 0.99f
+    val hasHoveredRect: Boolean
+        get() = hoveredW > 0.005f &&
+            hoveredH > 0.005f &&
+            hoveredW < 0.99f &&
+            !(hoveredW > 0.90f && hoveredH > 0.42f)
 }
 
 data class BrowserSelectionState(
@@ -195,12 +199,33 @@ object NokiaBrowserFacade {
         nodeIds: IntArray,
         rects4f: FloatArray,
         interactives: BooleanArray,
+        editables: BooleanArray,
+        tags: Array<String>,
         labels: Array<String>,
         hrefs: Array<String>
     )
     private external fun nativeOpenMailApp(gmailUrl: String): Boolean
     private external fun nativeSetAppProfile(profileId: Int)
     private external fun nativeResolveCursorKind(isLoading: Boolean, isEditable: Boolean, isInteractive: Boolean): Int
+    private external fun nativeSetPointerMode(enabled: Boolean)
+    private external fun nativeSetPointerSpeed(speed: Float)
+    private external fun nativeResetPointer()
+    private external fun nativeOnPointerViewportScrolled()
+    private external fun nativeMovePointer(halKeyCode: Int, isLongPress: Boolean, repeatTicks: Int): IntArray
+    private external fun nativeUpdatePointerHoverFromDom(
+        tag: String,
+        label: String,
+        href: String,
+        isEditable: Boolean,
+        isInteractive: Boolean,
+        rectX: Float,
+        rectY: Float,
+        rectW: Float,
+        rectH: Float
+    )
+    private external fun nativeGetPointerFloats(): FloatArray
+    private external fun nativeGetPointerFlags(): IntArray
+    private external fun nativeGetPointerStrings(): Array<String>?
 
     private val _tabs = MutableStateFlow(
         listOf(
@@ -377,6 +402,8 @@ object NokiaBrowserFacade {
             val ids = IntArray(candidates.size)
             val rects = FloatArray(candidates.size * 4)
             val inter = BooleanArray(candidates.size)
+            val edits = BooleanArray(candidates.size)
+            val tags = Array(candidates.size) { "" }
             val labels = Array(candidates.size) { "" }
             val hrefs = Array(candidates.size) { "" }
             candidates.forEachIndexed { idx, c ->
@@ -386,10 +413,12 @@ object NokiaBrowserFacade {
                 rects[idx * 4 + 2] = c.normW
                 rects[idx * 4 + 3] = c.normH
                 inter[idx] = true
+                edits[idx] = c.isEditable
+                tags[idx] = c.tagName
                 labels[idx] = c.label
                 hrefs[idx] = c.href
             }
-            nativeUpdateFocusNodes(ids, rects, inter, labels, hrefs)
+            nativeUpdateFocusNodes(ids, rects, inter, edits, tags, labels, hrefs)
         }
 
         val current = _focusHighlight.value
@@ -409,7 +438,11 @@ object NokiaBrowserFacade {
             isEditable = preserved.isEditable
         )
         if (_pointerState.value.isVisible) {
-            updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
+            if (nativeLibLoaded) {
+                syncPointerFromNative()
+            } else {
+                updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
+            }
         }
     }
 
@@ -417,20 +450,25 @@ object NokiaBrowserFacade {
         focusCandidates = emptyList()
         _urlBarFocused.value = false
         _focusHighlight.value = BrowserFocusHighlight()
-        _pointerState.value = _pointerState.value.copy(
-            normX = 0.5f,
-            normY = 0.35f,
-            hoveredNodeId = -1,
-            hoveredTag = "",
-            hoveredLabel = "",
-            hoveredHref = "",
-            hoveredIsEditable = false,
-            hoveredIsInteractive = false,
-            hoveredX = 0f,
-            hoveredY = 0f,
-            hoveredW = 0f,
-            hoveredH = 0f
-        )
+        if (nativeLibLoaded) {
+            nativeResetPointer()
+            syncPointerFromNative()
+        } else {
+            _pointerState.value = _pointerState.value.copy(
+                normX = 0.5f,
+                normY = 0.35f,
+                hoveredNodeId = -1,
+                hoveredTag = "",
+                hoveredLabel = "",
+                hoveredHref = "",
+                hoveredIsEditable = false,
+                hoveredIsInteractive = false,
+                hoveredX = 0f,
+                hoveredY = 0f,
+                hoveredW = 0f,
+                hoveredH = 0f
+            )
+        }
     }
 
     fun setUrlBarFocused(focused: Boolean) {
@@ -463,17 +501,62 @@ object NokiaBrowserFacade {
         }
     }
 
+    private fun syncPointerFromNative() {
+        if (!nativeLibLoaded) return
+        val floats = nativeGetPointerFloats()
+        val flags = nativeGetPointerFlags()
+        val strs = nativeGetPointerStrings()
+        if (floats.size < 7 || flags.size < 4) return
+        val tag = strs?.getOrNull(0).orEmpty()
+        val label = strs?.getOrNull(1).orEmpty()
+        val href = strs?.getOrNull(2).orEmpty()
+        val next = BrowserPointerState(
+            normX = floats[0].coerceIn(0.005f, 0.995f),
+            normY = floats[1].coerceIn(0.005f, 0.995f),
+            speed = floats[2].coerceIn(0.5f, 3.0f),
+            isVisible = flags[0] != 0,
+            hoveredNodeId = flags[1],
+            hoveredTag = tag,
+            hoveredLabel = label,
+            hoveredHref = href,
+            hoveredIsEditable = flags[2] != 0,
+            hoveredIsInteractive = flags[3] != 0,
+            hoveredX = floats[3].coerceIn(0f, 1f),
+            hoveredY = floats[4].coerceIn(0f, 1f),
+            hoveredW = floats[5].coerceIn(0f, (1f - floats[3].coerceIn(0f, 1f)).coerceAtLeast(0f)),
+            hoveredH = floats[6].coerceIn(0f, (1f - floats[4].coerceIn(0f, 1f)).coerceAtLeast(0f))
+        )
+        _pointerState.value = next
+        if (next.hoveredNodeId >= 0 && next.hasHoveredRect) {
+            _focusHighlight.value = BrowserFocusHighlight(
+                nodeId = next.hoveredNodeId,
+                label = next.hoveredLabel,
+                href = next.hoveredHref,
+                normX = next.hoveredX,
+                normY = next.hoveredY,
+                normW = next.hoveredW,
+                normH = next.hoveredH,
+                isEditable = next.hoveredIsEditable
+            )
+        }
+    }
+
     fun setPointerMode(enabled: Boolean) {
-        val current = _pointerState.value
-        _pointerState.value = current.copy(isVisible = enabled)
+        if (nativeLibLoaded) {
+            nativeSetPointerMode(enabled)
+            syncPointerFromNative()
+        } else {
+            val current = _pointerState.value
+            _pointerState.value = current.copy(isVisible = enabled)
+            if (enabled) {
+                updateHoveredCandidateAt(current.normX, current.normY)
+            }
+        }
         _interactionMode.value = when {
             enabled -> BrowserInteractionMode.POINTER
             _selectionState.value.hasSelection -> BrowserInteractionMode.TEXT_SELECTION
             _selectionState.value.isEditableFocused -> BrowserInteractionMode.TEXT_CARET
             else -> BrowserInteractionMode.PAGE_SCROLL
-        }
-        if (enabled) {
-            updateHoveredCandidateAt(current.normX, current.normY)
         }
     }
 
@@ -484,17 +567,41 @@ object NokiaBrowserFacade {
     }
 
     fun setPointerSpeed(speed: Float) {
-        _pointerState.value = _pointerState.value.copy(speed = speed.coerceIn(0.5f, 3.0f))
+        if (nativeLibLoaded) {
+            nativeSetPointerSpeed(speed)
+            syncPointerFromNative()
+        } else {
+            _pointerState.value = _pointerState.value.copy(speed = speed.coerceIn(0.5f, 3.0f))
+        }
     }
 
     /**
-     * Moves the independent D-pad browser pointer by a direction key.
+     * Moves the independent D-pad browser pointer by a direction key via Nokia C++20 core.
      * Returns scroll hints when the pointer reaches viewport edges so the pointer
      * remains predictable across scrolling without clobbering active text selection.
      */
     fun movePointer(key: S40Key, isLongPress: Boolean = false, repeatTicks: Int = 0): BrowserCommandResult {
+        if (nativeLibLoaded) {
+            val halCode = mapHalKey(key)
+            if (halCode == 0) return BrowserCommandResult(BrowserCommandType.NONE)
+            val arr = nativeMovePointer(halCode, isLongPress, repeatTicks)
+            syncPointerFromNative()
+            return if (arr.size >= 5) {
+                BrowserCommandResult(
+                    type = BrowserCommandType.fromId(arr[0]),
+                    scrollDx = arr[1],
+                    scrollDy = arr[2],
+                    targetNodeId = arr[3],
+                    repeatMultiplier = arr[4]
+                )
+            } else {
+                BrowserCommandResult(BrowserCommandType.NONE)
+            }
+        }
+
         val cur = _pointerState.value
-        val baseStep = 0.045f * cur.speed.coerceIn(0.5f, 3.0f)
+        val clampedSpeed = cur.speed.coerceIn(0.5f, 3.0f)
+        val baseStep = 0.045f * clampedSpeed
         val accel = if (isLongPress) (1.0f + repeatTicks.coerceIn(1, 5) * 0.30f) else 1.0f
         val step = (baseStep * accel).coerceAtMost(0.18f)
 
@@ -502,36 +609,36 @@ object NokiaBrowserFacade {
         var ny = cur.normY
         var scrollDx = 0
         var scrollDy = 0
-        val scrollStep = (84f * cur.speed * accel).toInt().coerceIn(48, 280)
+        val scrollStep = (84f * clampedSpeed * accel).toInt().coerceIn(48, 280)
 
         when (key) {
             S40Key.DPAD_UP, S40Key.NUM_2 -> {
-                if (ny - step < 0.06f) {
-                    ny = 0.06f
+                if (ny - step < 0.015f) {
+                    ny = 0.015f
                     scrollDy = -scrollStep
                 } else {
                     ny -= step
                 }
             }
             S40Key.DPAD_DOWN, S40Key.NUM_8 -> {
-                if (ny + step > 0.92f) {
-                    ny = 0.92f
+                if (ny + step > 0.985f) {
+                    ny = 0.985f
                     scrollDy = scrollStep
                 } else {
                     ny += step
                 }
             }
             S40Key.DPAD_LEFT, S40Key.NUM_4 -> {
-                if (nx - step < 0.04f) {
-                    nx = 0.04f
+                if (nx - step < 0.010f) {
+                    nx = 0.010f
                     scrollDx = -scrollStep
                 } else {
                     nx -= step
                 }
             }
             S40Key.DPAD_RIGHT, S40Key.NUM_6 -> {
-                if (nx + step > 0.96f) {
-                    nx = 0.96f
+                if (nx + step > 0.990f) {
+                    nx = 0.990f
                     scrollDx = scrollStep
                 } else {
                     nx += step
@@ -541,8 +648,8 @@ object NokiaBrowserFacade {
         }
 
         _pointerState.value = cur.copy(
-            normX = nx.coerceIn(0.02f, 0.98f),
-            normY = ny.coerceIn(0.02f, 0.98f),
+            normX = nx.coerceIn(0.005f, 0.995f),
+            normY = ny.coerceIn(0.005f, 0.995f),
             isVisible = true
         )
         updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
@@ -560,7 +667,10 @@ object NokiaBrowserFacade {
      * without resetting the pointer coordinates.
      */
     fun onViewportScrolled() {
-        if (_pointerState.value.isVisible) {
+        if (nativeLibLoaded) {
+            nativeOnPointerViewportScrolled()
+            syncPointerFromNative()
+        } else if (_pointerState.value.isVisible) {
             updateHoveredCandidateAt(_pointerState.value.normX, _pointerState.value.normY)
         }
     }
@@ -597,18 +707,44 @@ object NokiaBrowserFacade {
         rectH: Float = 0f,
         isInteractive: Boolean = false
     ) {
+        if (nativeLibLoaded) {
+            nativeUpdatePointerHoverFromDom(
+                tag = tag,
+                label = label,
+                href = href,
+                isEditable = isEditable,
+                isInteractive = isInteractive,
+                rectX = rectX,
+                rectY = rectY,
+                rectW = rectW,
+                rectH = rectH
+            )
+            syncPointerFromNative()
+            if (label.isNotBlank() || href.isNotBlank()) {
+                _focusHighlight.value = _focusHighlight.value.copy(
+                    label = label.ifBlank { tag },
+                    href = href,
+                    isEditable = isEditable
+                )
+            }
+            return
+        }
         val cur = _pointerState.value
         val effectiveInteractive = isInteractive || isEditable || tag.isNotBlank() || label.isNotBlank() || href.isNotBlank()
+        val cx = rectX.coerceIn(0f, 1f)
+        val cy = rectY.coerceIn(0f, 1f)
+        val cw = rectW.coerceIn(0f, (1f - cx).coerceAtLeast(0f))
+        val ch = rectH.coerceIn(0f, (1f - cy).coerceAtLeast(0f))
         _pointerState.value = cur.copy(
             hoveredTag = tag,
             hoveredLabel = label,
             hoveredHref = href,
             hoveredIsEditable = isEditable,
             hoveredIsInteractive = effectiveInteractive,
-            hoveredX = rectX.coerceIn(0f, 1f),
-            hoveredY = rectY.coerceIn(0f, 1f),
-            hoveredW = rectW.coerceIn(0f, 1f),
-            hoveredH = rectH.coerceIn(0f, 1f)
+            hoveredX = cx,
+            hoveredY = cy,
+            hoveredW = cw,
+            hoveredH = ch
         )
         if (label.isNotBlank() || href.isNotBlank()) {
             _focusHighlight.value = _focusHighlight.value.copy(
@@ -624,6 +760,10 @@ object NokiaBrowserFacade {
             normX >= c.normX && normX <= c.normX + c.normW &&
                 normY >= c.normY && normY <= c.normY + c.normH
         }
+        val cx = hit?.normX?.coerceIn(0f, 1f) ?: 0f
+        val cy = hit?.normY?.coerceIn(0f, 1f) ?: 0f
+        val cw = hit?.normW?.coerceIn(0f, (1f - cx).coerceAtLeast(0f)) ?: 0f
+        val ch = hit?.normH?.coerceIn(0f, (1f - cy).coerceAtLeast(0f)) ?: 0f
         _pointerState.value = _pointerState.value.copy(
             hoveredNodeId = hit?.nodeId ?: -1,
             hoveredTag = hit?.tagName.orEmpty(),
@@ -631,20 +771,20 @@ object NokiaBrowserFacade {
             hoveredHref = hit?.href.orEmpty(),
             hoveredIsEditable = hit?.isEditable ?: false,
             hoveredIsInteractive = hit != null,
-            hoveredX = hit?.normX ?: 0f,
-            hoveredY = hit?.normY ?: 0f,
-            hoveredW = hit?.normW ?: 0f,
-            hoveredH = hit?.normH ?: 0f
+            hoveredX = cx,
+            hoveredY = cy,
+            hoveredW = cw,
+            hoveredH = ch
         )
         if (hit != null) {
             _focusHighlight.value = BrowserFocusHighlight(
                 nodeId = hit.nodeId,
                 label = hit.label,
                 href = hit.href,
-                normX = hit.normX,
-                normY = hit.normY,
-                normW = hit.normW,
-                normH = hit.normH,
+                normX = cx,
+                normY = cy,
+                normW = cw,
+                normH = ch,
                 isEditable = hit.isEditable
             )
         }

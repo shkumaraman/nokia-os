@@ -39,8 +39,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Bluetooth
@@ -90,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,11 +110,13 @@ import com.example.model.S40BootStyle
 import com.example.model.S40Dialog
 import com.example.model.S40ProfileId
 import com.example.model.S40ThemePreset
+import com.example.model.SymbolPickerState
 import com.example.ui.theme.KeyCallGreen
 import com.example.ui.theme.KeyEndRed
 import com.example.ui.theme.S40Mono
 import com.example.ui.theme.S40Sans
 import com.example.viewmodel.S40ViewModel
+import com.example.viewmodel.SimPickerState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -616,50 +621,139 @@ fun S40BootOverlay(
         return
     }
 
-    // Play classic 9-frame Nokia handshake sprite sequence on crisp white background
+    // Play compressed Nokia handshake MP4 (512×640, exact 4:5 S40 ratio) with embedded audio;
+    // falls back seamlessly to the matching 9-frame PNG sequence if MediaPlayer fails.
     if (!isShutdown && style == S40BootStyle.CLASSIC_HANDS) {
-        val frames = remember {
-            listOf(
-                com.example.R.drawable.boot_handshake_01,
-                com.example.R.drawable.boot_handshake_02,
-                com.example.R.drawable.boot_handshake_03,
-                com.example.R.drawable.boot_handshake_04,
-                com.example.R.drawable.boot_handshake_05,
-                com.example.R.drawable.boot_handshake_06,
-                com.example.R.drawable.boot_handshake_07,
-                com.example.R.drawable.boot_handshake_08,
-                com.example.R.drawable.boot_handshake_09
-            )
-        }
-        var frameIdx by remember { mutableStateOf(0) }
-        LaunchedEffect(style, isShutdown, isFastBoot) {
-            val delaysMs = longArrayOf(270L, 270L, 270L, 280L, 300L, 360L, 420L, 440L, 520L)
-            for (i in frames.indices) {
-                frameIdx = i
-                kotlinx.coroutines.delay(delaysMs[i])
+        val context = androidx.compose.ui.platform.LocalContext.current
+        if (!videoFailed) {
+            var activePlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+            var activeSurface by remember { mutableStateOf<android.view.Surface?>(null) }
+            val currentOnFinished by androidx.compose.runtime.rememberUpdatedState(onVideoFinished)
+            val currentOnFallback by androidx.compose.runtime.rememberUpdatedState(onVideoFallback)
+            val currentSoundEnabled by androidx.compose.runtime.rememberUpdatedState(soundEnabled)
+
+            LaunchedEffect(soundEnabled, activePlayer) {
+                val vol = if (soundEnabled) 0.90f else 0f
+                runCatching { activePlayer?.setVolume(vol, vol) }
             }
+
+            DisposableEffect(Unit) {
+                onDispose {
+                    runCatching { activePlayer?.stop() }
+                    runCatching { activePlayer?.release() }
+                    activePlayer = null
+                    runCatching { activeSurface?.release() }
+                    activeSurface = null
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("boot_handshake_overlay")
+                    .background(Color.White),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx ->
+                        android.view.TextureView(ctx).apply {
+                            isOpaque = true
+                            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surfaceTexture: android.graphics.SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    var mp: android.media.MediaPlayer? = null
+                                    var surface: android.view.Surface? = null
+                                    try {
+                                        surface = android.view.Surface(surfaceTexture)
+                                        activeSurface = surface
+                                        mp = android.media.MediaPlayer()
+                                        context.resources.openRawResourceFd(com.example.R.raw.nokia_boot).use { afd ->
+                                            mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                                        }
+                                        mp.setSurface(surface)
+                                        mp.isLooping = false
+                                        val vol = if (currentSoundEnabled) 0.90f else 0f
+                                        mp.setVolume(vol, vol)
+                                        mp.setOnPreparedListener { prepared ->
+                                            runCatching { prepared.start() }
+                                        }
+                                        mp.setOnCompletionListener {
+                                            currentOnFinished()
+                                        }
+                                        mp.setOnErrorListener { _, _, _ ->
+                                            runCatching { mp.release() }
+                                            activePlayer = null
+                                            if (!videoFailed) {
+                                                videoFailed = true
+                                                currentOnFallback()
+                                            }
+                                            true
+                                        }
+                                        activePlayer = mp
+                                        mp.prepareAsync()
+                                    } catch (_: Throwable) {
+                                        runCatching { mp?.release() }
+                                        activePlayer = null
+                                        runCatching { surface?.release() }
+                                        activeSurface = null
+                                        if (!videoFailed) {
+                                            videoFailed = true
+                                            currentOnFallback()
+                                        }
+                                    }
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    surface: android.graphics.SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) = Unit
+
+                                override fun onSurfaceTextureDestroyed(
+                                    surface: android.graphics.SurfaceTexture
+                                ): Boolean {
+                                    runCatching { activePlayer?.stop() }
+                                    runCatching { activePlayer?.release() }
+                                    activePlayer = null
+                                    runCatching { activeSurface?.release() }
+                                    activeSurface = null
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(
+                                    surface: android.graphics.SurfaceTexture
+                                ) = Unit
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            return
+        }
+
+        LaunchedEffect(style, isShutdown, isFastBoot, videoFailed) {
+            kotlinx.coroutines.delay(2200L)
             onVideoFinished()
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("boot_handshake_overlay")
-                .background(Color.White),
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            androidx.compose.animation.Crossfade(
-                targetState = frameIdx.coerceIn(0, frames.lastIndex),
-                animationSpec = tween(durationMillis = 150),
-                label = "nokia_handshake_frame"
-            ) { idx ->
-                Image(
-                    painter = painterResource(id = frames[idx]),
-                    contentDescription = "Nokia Connecting People handshake animation",
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            Text(
+                text = "NOKIA",
+                fontFamily = S40Sans,
+                fontWeight = FontWeight.Bold,
+                fontSize = 26.sp,
+                letterSpacing = 6.sp,
+                color = Color.White
+            )
         }
         return
     }
@@ -1272,6 +1366,326 @@ fun S40ContextMenuOverlay(
 }
 
 @Composable
+fun S40SymbolPickerOverlay(
+    state: SymbolPickerState,
+    emojis: List<String>,
+    symbols: List<String>,
+    theme: S40ThemePreset,
+    columns: Int = 5,
+    onSelectTab: (Int) -> Unit,
+    onPickCell: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeItems = if (state.activeTab == 1) symbols else emojis
+    val safeCols = columns.coerceAtLeast(1)
+    val safeIdx = if (activeItems.isNotEmpty()) state.selectedIndex.coerceIn(0, activeItems.lastIndex) else 0
+    val selectedRow = safeIdx / safeCols
+    val totalRows = if (activeItems.isEmpty()) 0 else ((activeItems.size - 1) / safeCols) + 1
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(state.activeTab, state.inTabBar, safeIdx, totalRows) {
+        if (state.inTabBar || selectedRow <= 0 || totalRows <= 3) {
+            scrollState.animateScrollTo(0)
+        } else {
+            val maxPx = scrollState.maxValue
+            if (maxPx > 0) {
+                val targetPx = ((selectedRow.toFloat() / (totalRows - 1).coerceAtLeast(1)) * maxPx).toInt()
+                scrollState.animateScrollTo(targetPx.coerceIn(0, maxPx))
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("symbol_picker_overlay"),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() }
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .background(theme.screenBg)
+                .border(
+                    width = 1.dp,
+                    color = theme.dividerColor.copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                )
+                .pointerInput(Unit) { detectTapGestures { } }
+        ) {
+            // [Emoji] [Symbol] 2-Tab Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(theme.dividerColor.copy(alpha = 0.24f))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val tabs = listOf(0 to "Emoji", 1 to "Symbol")
+                tabs.forEach { (tabIdx, label) ->
+                    val isActiveTab = state.activeTab == tabIdx
+                    val isFocusedOnTab = state.inTabBar && isActiveTab
+                    val tabBg = when {
+                        isFocusedOnTab -> theme.accent
+                        isActiveTab -> theme.accent.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    }
+                    val tabText = when {
+                        isFocusedOnTab -> Color.White
+                        isActiveTab -> theme.accent
+                        else -> theme.textSecondary
+                    }
+                    val tabBorder = when {
+                        isFocusedOnTab -> theme.accent
+                        isActiveTab -> theme.accent.copy(alpha = 0.65f)
+                        else -> theme.dividerColor.copy(alpha = 0.6f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(tabBg)
+                            .border(if (isFocusedOnTab) 1.5.dp else 1.dp, tabBorder, RoundedCornerShape(10.dp))
+                            .clickable { onSelectTab(tabIdx) }
+                            .testTag(if (tabIdx == 0) "symbol_picker_tab_emoji" else "symbol_picker_tab_symbol"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (tabIdx == 0) "😀 $label" else "# $label",
+                            fontSize = 12.sp,
+                            fontWeight = if (isActiveTab) FontWeight.Bold else FontWeight.Medium,
+                            color = tabText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 5-column Symbol / Emoji Grid
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 196.dp)
+                    .testTag("symbol_picker_grid")
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for (rowStart in activeItems.indices step safeCols) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (col in 0 until safeCols) {
+                            val idx = rowStart + col
+                            if (idx < activeItems.size) {
+                                val item = activeItems[idx]
+                                val isCellFocused = !state.inTabBar && idx == safeIdx
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isCellFocused) theme.accent
+                                            else theme.dividerColor.copy(alpha = 0.22f)
+                                        )
+                                        .border(
+                                            width = if (isCellFocused) 1.5.dp else 0.75.dp,
+                                            color = if (isCellFocused) theme.accent else theme.dividerColor.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { onPickCell(idx) }
+                                        .testTag("symbol_picker_cell_$idx"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = item,
+                                        fontSize = if (state.activeTab == 0) 18.sp else 15.sp,
+                                        fontWeight = if (state.activeTab == 1 && isCellFocused) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCellFocused && state.activeTab == 1) Color.White else theme.textPrimary,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Hint footer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(theme.dividerColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (state.inTabBar) "◄ ► Tab • ▼ Enter" else "▲▼◄► Move • OK Insert",
+                    fontSize = 10.sp,
+                    color = theme.textSecondary,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (!state.inTabBar && activeItems.isNotEmpty()) {
+                        "${safeIdx + 1}/${activeItems.size}  *:Close"
+                    } else {
+                        "*:Close"
+                    },
+                    fontFamily = S40Mono,
+                    fontSize = 10.sp,
+                    color = theme.textSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun S40DualSimPickerOverlay(
+    picker: SimPickerState,
+    theme: S40ThemePreset,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (picker.options.isEmpty()) return
+    val safeIdx = picker.selectedIndex.coerceIn(0, picker.options.lastIndex)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+            .testTag("dual_sim_picker"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(theme.screenBg)
+                .border(
+                    width = 1.dp,
+                    color = theme.dividerColor.copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(theme.dividerColor.copy(alpha = 0.24f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = picker.title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (picker.subtitle.isNotBlank()) {
+                    Text(
+                        text = picker.subtitle,
+                        fontSize = 11.sp,
+                        fontFamily = S40Mono,
+                        color = theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp, horizontal = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                picker.options.forEachIndexed { idx, opt ->
+                    val isSelected = idx == safeIdx
+                    val rowBg = if (isSelected) theme.accent else Color.Transparent
+                    val titleColor = if (isSelected) Color.White else theme.textPrimary
+                    val subColor = if (isSelected) Color.White.copy(alpha = 0.85f) else theme.textSecondary
+                    val badgeBg = if (isSelected) Color.White.copy(alpha = 0.22f) else theme.dividerColor.copy(alpha = 0.45f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(rowBg)
+                            .clickable { onSelect(idx) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("dual_sim_option_${opt.slotNumber}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = opt.slotNumber.toString(),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = titleColor
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = opt.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = titleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (opt.subtitle.isNotBlank()) {
+                                Text(
+                                    text = opt.subtitle,
+                                    fontSize = 10.sp,
+                                    color = subColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun S40DialogOverlay(
     dialog: S40Dialog?,
     inputText: String,
@@ -1452,14 +1866,22 @@ fun S40DialogOverlay(
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
+                                var timeTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                                 Text(
-                                    text = if (displayValue.isEmpty()) "--:--" else "$displayValue|",
+                                    text = if (displayValue.isEmpty()) "--:--" else displayValue,
                                     fontFamily = S40Mono,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 2.sp,
-                                    color = theme.textPrimary,
-                                    maxLines = 1
+                                    color = if (displayValue.isEmpty()) theme.textSecondary else theme.textPrimary,
+                                    maxLines = 1,
+                                    onTextLayout = { timeTextLayout = it },
+                                    modifier = Modifier.s40CaretOverlay(
+                                        textLayout = timeTextLayout,
+                                        visible = true,
+                                        caretOffset = if (displayValue.isEmpty()) 0 else displayValue.length,
+                                        color = theme.accent
+                                    )
                                 )
                             }
                             if (!d.is24hTime) {
@@ -1498,7 +1920,7 @@ fun S40DialogOverlay(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (d.is24hTime) "Enter time digits (00:00–23:59)" else "Enter time digits • Up/Down for AM/PM",
+                            text = if (d.is24hTime) "Enter time digits (00:00–23:59)" else "Enter time digits • Up/Down or */# for AM/PM",
                             fontSize = 10.5.sp,
                             color = theme.textSecondary
                         )
@@ -1532,15 +1954,25 @@ fun S40DialogOverlay(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
+                            var inputTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                             Text(
-                                text = if (displayValue.isEmpty()) "|" else "$displayValue|",
+                                text = displayValue,
                                 fontFamily = if (isNumericMode) S40Mono else S40Sans,
                                 fontSize = if (d.isPassword) 18.sp else 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = if (d.isPassword) 3.sp else 0.sp,
                                 color = theme.textPrimary,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { inputTextLayout = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .s40CaretOverlay(
+                                        textLayout = inputTextLayout,
+                                        visible = true,
+                                        caretOffset = displayValue.length,
+                                        color = theme.accent
+                                    )
                             )
                         }
                         if (isNumericMode) {

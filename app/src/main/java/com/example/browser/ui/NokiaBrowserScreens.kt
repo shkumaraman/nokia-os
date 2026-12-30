@@ -1379,7 +1379,7 @@ fun NokiaWebViewportScreen(
                     )
                 }
 
-                // Windows-style dynamic cursor (Arrow, Pointing Hand, Text I-beam, Loading Spinner) — zero circles around arrow/hand
+                // Android-style dynamic pointer (sleek black-fill + crisp white-outline arrow, hand, I-beam, spinner) with tight bounds and zero wasted right gutter
                 if (!hasErrorOverlay && pointerState.isVisible && viewW > 0f && viewH > 0f) {
                     val px = (pointerState.normX * viewW).roundToInt()
                     val py = (pointerState.normY * viewH).roundToInt()
@@ -1394,46 +1394,54 @@ fun NokiaWebViewportScreen(
                         ),
                         label = "browser_spin_angle"
                     )
-                    val cursorSizeDp = when (cursorKind) {
-                        BrowserCursorKind.HAND_POINTER -> 24.dp
-                        BrowserCursorKind.LOADING_SPINNER -> 24.dp
-                        else -> 22.dp
+                    val cursorWidthDp = when (cursorKind) {
+                        BrowserCursorKind.ARROW -> 14.dp
+                        BrowserCursorKind.HAND_POINTER -> 17.dp
+                        BrowserCursorKind.TEXT_IBEAM -> 10.dp
+                        BrowserCursorKind.LOADING_SPINNER -> 18.dp
                     }
-                    val cursorSizePx = with(density) { cursorSizeDp.toPx() }
+                    val cursorHeightDp = when (cursorKind) {
+                        BrowserCursorKind.ARROW -> 21.dp
+                        BrowserCursorKind.HAND_POINTER -> 21.dp
+                        BrowserCursorKind.TEXT_IBEAM -> 20.dp
+                        BrowserCursorKind.LOADING_SPINNER -> 18.dp
+                    }
+                    val cursorWidthPx = with(density) { cursorWidthDp.toPx() }
+                    val cursorHeightPx = with(density) { cursorHeightDp.toPx() }
+                    val arrowInsetPx = with(density) { 1.0.dp.toPx() }
                     val cursorOffsetX = when (cursorKind) {
-                        BrowserCursorKind.TEXT_IBEAM, BrowserCursorKind.LOADING_SPINNER -> (-cursorSizePx * 0.5f).roundToInt()
-                        BrowserCursorKind.HAND_POINTER -> (-cursorSizePx * 0.34f).roundToInt()
-                        BrowserCursorKind.ARROW -> 0
+                        BrowserCursorKind.TEXT_IBEAM, BrowserCursorKind.LOADING_SPINNER -> (-cursorWidthPx * 0.5f).roundToInt()
+                        BrowserCursorKind.HAND_POINTER -> (-cursorWidthPx * 0.30f).roundToInt()
+                        BrowserCursorKind.ARROW -> (-arrowInsetPx).roundToInt()
                     }
                     val cursorOffsetY = when (cursorKind) {
-                        BrowserCursorKind.TEXT_IBEAM, BrowserCursorKind.LOADING_SPINNER -> (-cursorSizePx * 0.5f).roundToInt()
-                        BrowserCursorKind.HAND_POINTER -> (-cursorSizePx * 0.04f).roundToInt()
-                        BrowserCursorKind.ARROW -> 0
+                        BrowserCursorKind.TEXT_IBEAM, BrowserCursorKind.LOADING_SPINNER -> (-cursorHeightPx * 0.5f).roundToInt()
+                        BrowserCursorKind.HAND_POINTER -> (-arrowInsetPx).roundToInt()
+                        BrowserCursorKind.ARROW -> (-arrowInsetPx).roundToInt()
                     }
                     Canvas(
                         modifier = Modifier
                             .offset { IntOffset(px + cursorOffsetX, py + cursorOffsetY) }
-                            .size(cursorSizeDp)
+                            .size(width = cursorWidthDp, height = cursorHeightDp)
                             .testTag("browser_uc_arrow_cursor")
                     ) {
                         val w = size.width
                         val h = size.height
-                        val outlineColor = if (hc) Color.Black else Color(0xFF102030)
-                        val fillColor = if (hc) Color(0xFFFFD600) else Color.White
+                        val fillColor = if (hc) Color(0xFFFFD600) else Color(0xFF111318)
+                        val outlineColor = if (hc) Color.Black else Color.White
                         when (cursorKind) {
                             BrowserCursorKind.LOADING_SPINNER -> {
-                                // Windows-style rotating circular busy ring centered at (px, py)
-                                val pad = 3.dp.toPx()
+                                val pad = 2.dp.toPx()
                                 val arcSize = androidx.compose.ui.geometry.Size(w - pad * 2f, h - pad * 2f)
                                 val topLeft = androidx.compose.ui.geometry.Offset(pad, pad)
                                 drawArc(
-                                    color = if (hc) Color.Black.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.88f),
+                                    color = if (hc) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.90f),
                                     startAngle = 0f,
                                     sweepAngle = 360f,
                                     useCenter = false,
                                     topLeft = topLeft,
                                     size = arcSize,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4.2.dp.toPx())
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.6.dp.toPx())
                                 )
                                 drawArc(
                                     color = if (hc) Color(0xFF424242) else Color(0xFFCFD8DC),
@@ -1442,7 +1450,7 @@ fun NokiaWebViewportScreen(
                                     useCenter = false,
                                     topLeft = topLeft,
                                     size = arcSize,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx())
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.0.dp.toPx())
                                 )
                                 drawArc(
                                     color = if (hc) Color(0xFFFFD600) else settings.theme.accent,
@@ -1452,21 +1460,20 @@ fun NokiaWebViewportScreen(
                                     topLeft = topLeft,
                                     size = arcSize,
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                        width = 2.6.dp.toPx(),
+                                        width = 2.2.dp.toPx(),
                                         cap = androidx.compose.ui.graphics.StrokeCap.Round
                                     )
                                 )
                             }
                             BrowserCursorKind.TEXT_IBEAM -> {
-                                // Classic Windows I-beam text cursor centered at (px, py)
                                 val cx = w * 0.5f
-                                val topY = h * 0.14f
-                                val botY = h * 0.86f
-                                val serifHalf = w * 0.19f
-                                val haloColor = if (hc) Color.Black else Color.White.copy(alpha = 0.94f)
-                                val beamColor = if (hc) Color(0xFFFFD600) else Color(0xFF102030)
-                                val haloStroke = 3.2.dp.toPx()
-                                val beamStroke = 1.6.dp.toPx()
+                                val topY = 2.dp.toPx()
+                                val botY = h - 2.dp.toPx()
+                                val serifHalf = w * 0.36f
+                                val haloColor = if (hc) Color.Black else Color.White.copy(alpha = 0.96f)
+                                val beamColor = if (hc) Color(0xFFFFD600) else Color(0xFF111318)
+                                val haloStroke = 2.8.dp.toPx()
+                                val beamStroke = 1.4.dp.toPx()
                                 val drawIBeam: (Color, Float) -> Unit = { color, strokeWidth ->
                                     drawLine(
                                         color = color,
@@ -1494,96 +1501,98 @@ fun NokiaWebViewportScreen(
                                 drawIBeam(beamColor, beamStroke)
                             }
                             BrowserCursorKind.HAND_POINTER -> {
-                                // Classic Windows pointing hand cursor with index tip at (0.34w, 0.04h) -> (px, py)
+                                // Android-style pointing hand spanning tight horizontal bounds (no empty right margin)
+                                val inset = 1.dp.toPx()
+                                val leftX = inset
+                                val rightX = w - inset
+                                val botY = h - inset
                                 fun buildHandPath(ox: Float, oy: Float): androidx.compose.ui.graphics.Path =
                                     androidx.compose.ui.graphics.Path().apply {
-                                        moveTo(w * 0.27f + ox, h * 0.44f + oy)
-                                        lineTo(w * 0.27f + ox, h * 0.11f + oy)
-                                        quadraticTo(w * 0.27f + ox, h * 0.04f + oy, w * 0.34f + ox, h * 0.04f + oy)
-                                        quadraticTo(w * 0.41f + ox, h * 0.04f + oy, w * 0.41f + ox, h * 0.11f + oy)
-                                        lineTo(w * 0.41f + ox, h * 0.39f + oy)
-                                        quadraticTo(w * 0.47f + ox, h * 0.33f + oy, w * 0.54f + ox, h * 0.37f + oy)
-                                        lineTo(w * 0.54f + ox, h * 0.41f + oy)
-                                        quadraticTo(w * 0.61f + ox, h * 0.36f + oy, w * 0.68f + ox, h * 0.41f + oy)
-                                        lineTo(w * 0.68f + ox, h * 0.45f + oy)
-                                        quadraticTo(w * 0.75f + ox, h * 0.42f + oy, w * 0.80f + ox, h * 0.48f + oy)
-                                        lineTo(w * 0.80f + ox, h * 0.68f + oy)
-                                        quadraticTo(w * 0.79f + ox, h * 0.84f + oy, w * 0.66f + ox, h * 0.90f + oy)
-                                        lineTo(w * 0.34f + ox, h * 0.90f + oy)
-                                        quadraticTo(w * 0.22f + ox, h * 0.80f + oy, w * 0.13f + ox, h * 0.64f + oy)
-                                        quadraticTo(w * 0.07f + ox, h * 0.53f + oy, w * 0.14f + ox, h * 0.49f + oy)
-                                        quadraticTo(w * 0.21f + ox, h * 0.47f + oy, w * 0.27f + ox, h * 0.54f + oy)
+                                        moveTo(w * 0.22f + ox, h * 0.44f + oy)
+                                        lineTo(w * 0.22f + ox, h * 0.11f + oy)
+                                        quadraticTo(w * 0.22f + ox, inset + oy, w * 0.30f + ox, inset + oy)
+                                        quadraticTo(w * 0.39f + ox, inset + oy, w * 0.39f + ox, h * 0.11f + oy)
+                                        lineTo(w * 0.39f + ox, h * 0.39f + oy)
+                                        quadraticTo(w * 0.47f + ox, h * 0.33f + oy, w * 0.56f + ox, h * 0.37f + oy)
+                                        lineTo(w * 0.56f + ox, h * 0.41f + oy)
+                                        quadraticTo(w * 0.65f + ox, h * 0.36f + oy, w * 0.74f + ox, h * 0.41f + oy)
+                                        lineTo(w * 0.74f + ox, h * 0.45f + oy)
+                                        quadraticTo(w * 0.85f + ox, h * 0.42f + oy, rightX + ox, h * 0.48f + oy)
+                                        lineTo(rightX + ox, h * 0.69f + oy)
+                                        quadraticTo(rightX - 1.dp.toPx() + ox, h * 0.86f + oy, w * 0.72f + ox, botY + oy)
+                                        lineTo(w * 0.30f + ox, botY + oy)
+                                        quadraticTo(w * 0.16f + ox, h * 0.80f + oy, leftX + ox, h * 0.63f + oy)
+                                        quadraticTo(leftX + ox, h * 0.51f + oy, w * 0.12f + ox, h * 0.48f + oy)
+                                        quadraticTo(w * 0.17f + ox, h * 0.47f + oy, w * 0.22f + ox, h * 0.53f + oy)
                                         close()
                                     }
                                 drawPath(
-                                    path = buildHandPath(1.3.dp.toPx(), 1.6.dp.toPx()),
+                                    path = buildHandPath(1.1.dp.toPx(), 1.3.dp.toPx()),
                                     color = Color.Black.copy(alpha = 0.28f)
                                 )
                                 val hand = buildHandPath(0f, 0f)
-                                drawPath(path = hand, color = fillColor)
                                 drawPath(
                                     path = hand,
                                     color = outlineColor,
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                        width = 1.4.dp.toPx(),
+                                        width = 2.4.dp.toPx(),
                                         join = androidx.compose.ui.graphics.StrokeJoin.Round
                                     )
                                 )
-                                val lineStroke = 1.05.dp.toPx()
+                                drawPath(path = hand, color = fillColor)
+                                val fingerSeam = 0.9.dp.toPx()
                                 drawLine(
                                     color = outlineColor,
-                                    start = androidx.compose.ui.geometry.Offset(w * 0.41f, h * 0.39f),
-                                    end = androidx.compose.ui.geometry.Offset(w * 0.41f, h * 0.55f),
-                                    strokeWidth = lineStroke,
+                                    start = androidx.compose.ui.geometry.Offset(w * 0.39f, h * 0.39f),
+                                    end = androidx.compose.ui.geometry.Offset(w * 0.39f, h * 0.55f),
+                                    strokeWidth = fingerSeam,
                                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                                 )
                                 drawLine(
                                     color = outlineColor,
-                                    start = androidx.compose.ui.geometry.Offset(w * 0.54f, h * 0.41f),
-                                    end = androidx.compose.ui.geometry.Offset(w * 0.54f, h * 0.57f),
-                                    strokeWidth = lineStroke,
+                                    start = androidx.compose.ui.geometry.Offset(w * 0.56f, h * 0.41f),
+                                    end = androidx.compose.ui.geometry.Offset(w * 0.56f, h * 0.57f),
+                                    strokeWidth = fingerSeam,
                                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                                 )
                                 drawLine(
                                     color = outlineColor,
-                                    start = androidx.compose.ui.geometry.Offset(w * 0.68f, h * 0.45f),
-                                    end = androidx.compose.ui.geometry.Offset(w * 0.68f, h * 0.59f),
-                                    strokeWidth = lineStroke,
+                                    start = androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.45f),
+                                    end = androidx.compose.ui.geometry.Offset(w * 0.74f, h * 0.59f),
+                                    strokeWidth = fingerSeam,
                                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                                 )
                             }
                             BrowserCursorKind.ARROW -> {
-                                // Classic Windows arrow cursor anchored at (0, 0) -> (px, py)
-                                val shadowPath = androidx.compose.ui.graphics.Path().apply {
-                                    val ox = 1.5.dp.toPx()
-                                    val oy = 1.8.dp.toPx()
-                                    moveTo(ox, oy)
-                                    lineTo(ox, h * 0.80f + oy)
-                                    lineTo(w * 0.26f + ox, h * 0.60f + oy)
-                                    lineTo(w * 0.50f + ox, h * 0.90f + oy)
-                                    lineTo(w * 0.66f + ox, h * 0.82f + oy)
-                                    lineTo(w * 0.42f + ox, h * 0.52f + oy)
-                                    lineTo(w * 0.78f + ox, h * 0.52f + oy)
-                                    close()
-                                }
-                                drawPath(path = shadowPath, color = Color.Black.copy(alpha = 0.28f))
-
-                                val arrow = androidx.compose.ui.graphics.Path().apply {
-                                    moveTo(0f, 0f)
-                                    lineTo(0f, h * 0.80f)
-                                    lineTo(w * 0.26f, h * 0.60f)
-                                    lineTo(w * 0.50f, h * 0.90f)
-                                    lineTo(w * 0.66f, h * 0.82f)
-                                    lineTo(w * 0.42f, h * 0.52f)
-                                    lineTo(w * 0.78f, h * 0.52f)
-                                    close()
-                                }
-                                drawPath(path = arrow, color = fillColor)
+                                // Authentic Android pointer arrow: sleek vertical proportions, black fill + crisp white border, zero extra right space
+                                val inset = 1.dp.toPx()
+                                val rightX = w - inset
+                                val botY = h - inset
+                                fun buildAndroidArrow(ox: Float, oy: Float): androidx.compose.ui.graphics.Path =
+                                    androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(inset + ox, inset + oy)
+                                        lineTo(inset + ox, h * 0.79f + oy)
+                                        lineTo(w * 0.34f + ox, h * 0.63f + oy)
+                                        lineTo(w * 0.60f + ox, botY + oy)
+                                        lineTo(w * 0.79f + ox, h * 0.91f + oy)
+                                        lineTo(w * 0.53f + ox, h * 0.57f + oy)
+                                        lineTo(rightX + ox, h * 0.57f + oy)
+                                        close()
+                                    }
+                                drawPath(
+                                    path = buildAndroidArrow(1.0.dp.toPx(), 1.3.dp.toPx()),
+                                    color = Color.Black.copy(alpha = 0.28f)
+                                )
+                                val arrow = buildAndroidArrow(0f, 0f)
                                 drawPath(
                                     path = arrow,
                                     color = outlineColor,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx())
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                        width = 2.4.dp.toPx(),
+                                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                    )
                                 )
+                                drawPath(path = arrow, color = fillColor)
                             }
                         }
                     }

@@ -309,93 +309,97 @@ class BrowserAndTorchFixesTest {
     }
 
     @Test
-    fun gmailWebViewMailAppModeAndNokiaOsMailHelpersWork() {
-        val composeUrl = com.example.nativeos.NokiaNativeBridge.composeGmailUrl(
-            to = "friend@gmail.com",
-            subject = "Hello Nokia",
-            body = "Sent from 112FE"
-        )
-        assertTrue(composeUrl.startsWith("https://mail.google.com/mail/?view=cm&fs=1"))
-        assertTrue(composeUrl.contains("to=friend%40gmail.com"))
-        assertTrue(composeUrl.contains("su=Hello%20Nokia"))
-        assertTrue(composeUrl.contains("body=Sent%20from%20112FE"))
-        assertTrue(com.example.nativeos.NokiaNativeBridge.isGmailComposeUrl(composeUrl))
-        assertTrue(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl(composeUrl))
-        assertTrue(com.example.nativeos.NokiaNativeBridge.isGoogleSignInUrl("https://accounts.google.com/v3/signin"))
-        assertFalse(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl("http://mail.google.com/"))
-        assertFalse(com.example.nativeos.NokiaNativeBridge.isTrustedGmailUrl("https://evil.example.com/mail.google.com"))
+    fun smtpEmailServiceHelpersAndShareEmailRoutingWork() {
+        assertEquals(587, com.example.nativeos.NokiaNativeBridge.mailDefaultPort(com.example.nativeos.NokiaNativeBridge.SMTP_SEC_STARTTLS))
+        assertEquals(465, com.example.nativeos.NokiaNativeBridge.mailDefaultPort(com.example.nativeos.NokiaNativeBridge.SMTP_SEC_SSL_TLS))
+        assertEquals(25, com.example.nativeos.NokiaNativeBridge.mailDefaultPort(com.example.nativeos.NokiaNativeBridge.SMTP_SEC_NONE))
 
-        assertTrue(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("SID=abc123; HSID=xyz"))
-        assertTrue(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("__Secure-1PSID=tok; Path=/"))
-        assertFalse(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie("NID=only; CONSENT=YES+"))
-        assertFalse(com.example.nativeos.NokiaNativeBridge.hasGoogleSessionCookie(""))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.mailIsValidEmail("friend@example.com"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.mailIsValidEmail("bad\r\nuser@example.com"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.mailIsValidEmail("not-an-email"))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpHost("smtp.example.com"))
+        assertTrue(com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpHost("[::1]"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpHost("[not an ipv6!]"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpHost("https://smtp.example.com"))
+        assertTrue(
+            com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpConfig(
+                senderEmail = "me@example.com",
+                senderName = "Nokia User",
+                smtpHost = "smtp.example.com",
+                smtpPort = 587
+            )
+        )
+        assertFalse(
+            com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpConfig(
+                senderEmail = "me@example.com",
+                senderName = "Bad\r\nName",
+                smtpHost = "smtp.example.com",
+                smtpPort = 587
+            )
+        )
+        assertEquals(
+            "Hi  Bcc: evil@x.com",
+            com.example.nativeos.NokiaNativeBridge.mailSanitizeHeader("Hi\r\nBcc: evil@x.com")
+        )
+        assertEquals(
+            "..dotline\r\nplain\r\n...double",
+            com.example.nativeos.NokiaNativeBridge.mailDotStuffBody(".dotline\nplain\r\n..double")
+        )
+        assertEquals(250, com.example.nativeos.NokiaNativeBridge.mailParseReplyCode("250-PIPELINING"))
+        assertEquals(250, com.example.nativeos.NokiaNativeBridge.mailParseReplyCode("250 OK"))
+        assertEquals(-1, com.example.nativeos.NokiaNativeBridge.mailParseReplyCode("bad"))
+
+        val rfcMsg = com.example.nativeos.NokiaNativeBridge.mailBuildRfc5322(
+            fromEmail = "me@example.com",
+            fromName = "Nokia User",
+            toEmail = "friend@example.com",
+            subject = "Hello\r\nWorld",
+            body = ".First line\nSecond",
+            dateRfc2822 = "Wed, 30 Dec 2026 06:00:00 +0000"
+        )
+        assertTrue(rfcMsg.contains("From: \"Nokia User\" <me@example.com>\r\n"))
+        assertTrue(rfcMsg.contains("Subject: Hello  World\r\n"))
+        assertTrue(rfcMsg.contains("\r\n\r\n..First line\r\nSecond"))
 
         val vm = S40ViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
         vm.skipBoot()
         shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
 
-        vm.openGmailInbox()
-        val mailView = vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView
-        assertTrue(mailView.isMailApp)
-        assertEquals("https://mail.google.com/", mailView.initialUrl)
+        // Share EMAIL always routes to native Nokia Mail compose screen
+        com.example.platform.NokiaShare.shareText("Meet at 6pm", title = "Plan")
+        vm.executeShareTarget(com.example.platform.ShareTarget.EMAIL)
+        val sharedCompose = vm.currentScreen.value as com.example.model.S40Screen.MessageCompose
+        assertEquals("EMAIL", sharedCompose.type)
+        assertEquals("Plan", vm.composeSubject.value)
 
-        // Pressing UP inside Gmail WebView must not focus a browser URL bar
-        vm.updateBrowserScrollY(0)
-        com.example.browser.NokiaBrowserFacade.setUrlBarFocused(false)
-        vm.handleBrowserPageKey(S40Key.DPAD_UP, isLongPress = false, repeatTicks = 0)
-        assertFalse(vm.browserUrlBarFocused.value)
+        // Reply to EMAIL preserves EMAIL type and Re: subject
+        vm.replyToMessage(
+            com.example.data.MessageEntity(
+                folder = "EMAIL",
+                senderOrRecipient = "friend@example.com",
+                subject = "Meeting",
+                body = "See you",
+                type = "EMAIL"
+            )
+        )
+        val replyCompose = vm.currentScreen.value as com.example.model.S40Screen.MessageCompose
+        assertEquals("EMAIL", replyCompose.type)
+        assertEquals("Re: Meeting", vm.composeSubject.value)
+        assertEquals("friend@example.com", vm.composeRecipient.value)
 
-        // Password field inside Google Sign-In masks input
+        // Password field dialog masks input
         vm.openBrowserEditableInputDialog("Enter your password")
         assertTrue(vm.dialog.value?.isPassword == true)
         vm.dismissDialog()
-
-        // Share EMAIL routes to Gmail Compose WebView when online with no attachment
-        vm.setSetting("mobile_data_enabled", "true")
-        vm.setSetting("flight_mode", "false")
-        val deadline1 = System.currentTimeMillis() + 2000L
-        while ((!vm.settings.value.mobileDataEnabled || vm.settings.value.flightMode) && System.currentTimeMillis() < deadline1) {
-            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
-        }
-        com.example.platform.NokiaShare.shareText("Meet at 6pm", title = "Plan")
-        vm.executeShareTarget(com.example.platform.ShareTarget.EMAIL)
-        val sharedCompose = vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView
-        assertTrue(sharedCompose.isMailApp)
-        assertTrue(sharedCompose.initialUrl.contains("view=cm"))
-
-        // Offline fallback routes Share EMAIL to local MessageCompose("EMAIL")
-        vm.setSetting("mobile_data_enabled", "false")
-        val deadline2 = System.currentTimeMillis() + 2000L
-        while (vm.settings.value.mobileDataEnabled && System.currentTimeMillis() < deadline2) {
-            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
-        }
-        com.example.platform.NokiaShare.shareText("Offline draft", title = "Note")
-        vm.executeShareTarget(com.example.platform.ShareTarget.EMAIL)
-        val offlineCompose = vm.currentScreen.value as com.example.model.S40Screen.MessageCompose
-        assertEquals("EMAIL", offlineCompose.type)
     }
 
     @Test
-    fun noImeWebViewBlocksSystemKeyboardAndMailAppHasNoHeader() {
+    fun noImeWebViewBlocksSystemKeyboardAndKeepsMailProfileFlagSafe() {
         val webView = com.example.browser.ui.NoImeWebView(app)
         assertFalse("WebView must never report itself as an Android text editor", webView.onCheckIsTextEditor())
         assertNull("WebView must return null InputConnection so phone keyboard never opens", webView.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
         assertFalse(webView.isFocusableInTouchMode)
-
-        val vm = S40ViewModel(app)
-        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-        vm.skipBoot()
-        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-
-        vm.openGmailInbox()
-        vm.onKeyPress(S40Key.NUM_0)
-        assertTrue(
-            "Pressing 0 inside Gmail must keep fullscreen Gmail active instead of opening browser URL bar",
-            vm.currentScreen.value is com.example.model.S40Screen.WebBrowserView &&
-                (vm.currentScreen.value as com.example.model.S40Screen.WebBrowserView).isMailApp
-        )
-        assertTrue(com.example.browser.NokiaBrowserFacade.openMailApp("https://mail.google.com/"))
     }
 
     @Test

@@ -12,6 +12,7 @@
 
 #include "../../core/NokiaJvmCore.hpp"
 #include "../../core/NokiaJvmInterpreter.hpp"
+#include "nokia_jni_utf.hpp"
 
 #define LOG_TAG "NokiaJvmBridge"
 
@@ -149,11 +150,7 @@ private:
 };
 
 std::string fromJString(JNIEnv* env, jstring value) {
-    if (!value) return {};
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    std::string out = chars ? chars : "";
-    if (chars) env->ReleaseStringUTFChars(value, chars);
-    return out;
+    return nokia::jni::fromJString(env, value);
 }
 
 jbyteArray toJByteArray(JNIEnv* env, const std::vector<uint8_t>& data) {
@@ -459,7 +456,7 @@ public:
         ScopedJniEnv jni(vm_);
         if (!jni.env || !mLoadRawClass_) return nullptr;
 
-        jstring jName = jni.env->NewStringUTF(norm.c_str());
+        jstring jName = nokia::jni::toJString(jni.env, norm);
         auto rawArr = static_cast<jbyteArray>(jni.env->CallObjectMethod(callbackGlobal_, mLoadRawClass_, jName));
         jni.env->DeleteLocalRef(jName);
         if (jni.env->ExceptionCheck()) {
@@ -491,8 +488,8 @@ public:
     bool isSubclassOf(const std::string& subName, const std::string& superName) override {
         ScopedJniEnv jni(vm_);
         if (!jni.env || !mIsSubclass_) return subName == superName || superName == "java/lang/Object";
-        jstring jSub = jni.env->NewStringUTF(subName.c_str());
-        jstring jSup = jni.env->NewStringUTF(superName.c_str());
+        jstring jSub = nokia::jni::toJString(jni.env, subName);
+        jstring jSup = nokia::jni::toJString(jni.env, superName);
         const jboolean res = jni.env->CallBooleanMethod(callbackGlobal_, mIsSubclass_, jSub, jSup);
         jni.env->DeleteLocalRef(jSub);
         jni.env->DeleteLocalRef(jSup);
@@ -527,9 +524,9 @@ public:
             encodeValue(rw, receiver);
         }
 
-        jstring jOwner = jni.env->NewStringUTF(owner.c_str());
-        jstring jName = jni.env->NewStringUTF(name.c_str());
-        jstring jDesc = jni.env->NewStringUTF(descriptor.c_str());
+        jstring jOwner = nokia::jni::toJString(jni.env, owner);
+        jstring jName = nokia::jni::toJString(jni.env, name);
+        jstring jDesc = nokia::jni::toJString(jni.env, descriptor);
         jbyteArray jReceiver = toJByteArray(jni.env, rw.data());
         jbyteArray jArgs = toJByteArray(jni.env, aw.data());
 
@@ -626,9 +623,9 @@ public:
         ScopedJniEnv jni(vm_);
         if (!jni.env || !mReadStatic_) return out;
 
-        jstring jOwner = jni.env->NewStringUTF(owner.c_str());
-        jstring jName = jni.env->NewStringUTF(name.c_str());
-        jstring jDesc = jni.env->NewStringUTF(descriptor.c_str());
+        jstring jOwner = nokia::jni::toJString(jni.env, owner);
+        jstring jName = nokia::jni::toJString(jni.env, name);
+        jstring jDesc = nokia::jni::toJString(jni.env, descriptor);
         auto jResp = static_cast<jbyteArray>(jni.env->CallObjectMethod(
             callbackGlobal_, mReadStatic_, jOwner, jName, jDesc
         ));
@@ -658,9 +655,9 @@ public:
     ) override {
         ScopedJniEnv jni(vm_);
         if (!jni.env || !mUnsupported_) return;
-        jstring jOwner = jni.env->NewStringUTF(owner.c_str());
-        jstring jName = jni.env->NewStringUTF(name.c_str());
-        jstring jDesc = jni.env->NewStringUTF(descriptor.c_str());
+        jstring jOwner = nokia::jni::toJString(jni.env, owner);
+        jstring jName = nokia::jni::toJString(jni.env, name);
+        jstring jDesc = nokia::jni::toJString(jni.env, descriptor);
         jni.env->CallVoidMethod(callbackGlobal_, mUnsupported_, jOwner, jName, jDesc);
         jni.env->DeleteLocalRef(jOwner);
         jni.env->DeleteLocalRef(jName);

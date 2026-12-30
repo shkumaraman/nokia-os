@@ -198,7 +198,7 @@ public:
     explicit NokiaJvmInterpreter(INokiaJvmHost& host);
 
     void setMaxStepsPerCall(uint64_t maxSteps) noexcept {
-        maxStepsPerCall_.store(maxSteps > 0 ? maxSteps : 600000ULL, std::memory_order_relaxed);
+        maxStepsPerCall_.store(maxSteps > 0 ? maxSteps : 8000000ULL, std::memory_order_relaxed);
     }
     [[nodiscard]] uint64_t maxStepsPerCall() const noexcept {
         return maxStepsPerCall_.load(std::memory_order_relaxed);
@@ -247,7 +247,7 @@ public:
 
 private:
     struct StepBudget {
-        uint64_t limit = 600000ULL;
+        uint64_t limit = 8000000ULL;
         uint64_t steps = 0ULL;
     };
 
@@ -290,7 +290,7 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, JvmValue>> staticFields_;
     std::unordered_set<std::string> initializedClasses_;
     std::unordered_map<std::string, std::thread::id> initializingByThread_;
-    std::atomic<uint64_t> maxStepsPerCall_{600000ULL};
+    std::atomic<uint64_t> maxStepsPerCall_{8000000ULL};
     std::atomic<uint64_t> totalStepsExecuted_{0ULL};
     std::atomic<int64_t> nextObjectId_{1};
     std::atomic<int64_t> nextArrayId_{1};

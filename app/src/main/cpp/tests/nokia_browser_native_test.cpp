@@ -98,6 +98,19 @@ int main() {
     assert(NokiaBrowserController::resolveCursorKind(false, false, true) == BrowserCursorKind::HAND_POINTER);
     assert(NokiaBrowserController::resolveCursorKind(false, false, false) == BrowserCursorKind::ARROW);
 
+    // 8. C++20 D-pad Pointer Engine: right/bottom tight reachability + DOM hover rect clamping
+    ctrl.setPointerSpeed(2.0f);
+    ctrl.setPointerMode(true);
+    for (int i = 0; i < 12; ++i) {
+        ctrl.movePointer(NOKIA_KEY_RIGHT, false, 0);
+    }
+    const auto ptrRight = ctrl.pointerState();
+    assert(ptrRight.visible);
+    assert(ptrRight.normX >= 0.985f && ptrRight.normX <= 0.995f);
+    ctrl.updatePointerHoverFromDom("A", "Edge Link", "https://example.com", false, true, {0.85f, 0.2f, 0.5f, 0.05f});
+    const auto ptrHover = ctrl.pointerState();
+    assert(ptrHover.hoveredRect.w <= 0.16f);
+
     std::cout << "NokiaBrowser C++20 native tests PASSED\n";
     return 0;
 }

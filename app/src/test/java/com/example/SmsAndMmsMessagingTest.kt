@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ContactEntity
 import com.example.data.MessageEntity
@@ -14,17 +15,24 @@ import com.example.engine.BootCrashManager
 import com.example.engine.DeviceSimInfo
 import com.example.engine.DeviceSimStatus
 import com.example.engine.FileStorageEngine
+import com.example.engine.InputEngine
 import com.example.engine.S40Settings
 import com.example.engine.S40SystemActions
 import com.example.engine.SmsMmsUtils
 import com.example.engine.TextInputMode
+import com.example.model.S40Key
 import com.example.model.S40Screen
+import com.example.model.SymbolPickerState
+import com.example.nativeos.NokiaNativeBridge
+import com.example.ui.S40SymbolPickerOverlay
 import com.example.ui.screens.MessageComposeScreen
 import com.example.ui.screens.MessageReadScreen
 import com.example.viewmodel.S40ViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -274,5 +282,132 @@ class SmsAndMmsMessagingTest {
         awaitCondition { vm.composeAttachment.value?.mimeType == "text/x-vcard" }
         assertEquals("MMS", vm.effectiveComposeType("SMS"))
         assertTrue(vm.composeAttachment.value!!.name.endsWith(".vcf"))
+    }
+
+    @Test
+    fun starKeyOpens2TabEmojiSymbolPickerWithDpadNavigationAndTextInputSupport() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        vm.navigateTo(S40Screen.MessageCompose("SMS", initialRecipient = "9811001100", initialBody = "Hi "))
+        shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS)
+
+        // 1. Pressing '*' in MessageCompose body opens 2-tab [Emoji][Symbol] picker focused on tab bar
+        vm.onKeyPress(S40Key.STAR)
+        var picker = vm.symbolPicker.value
+        assertNotNull(picker)
+        assertEquals(NokiaNativeBridge.SYMBOL_TAB_EMOJI, picker!!.activeTab)
+        assertTrue(picker.inTabBar)
+
+        // 2. DPAD_RIGHT in tab bar switches to Symbol tab while staying in tab bar
+        vm.onKeyPress(S40Key.DPAD_RIGHT)
+        picker = vm.symbolPicker.value!!
+        assertEquals(NokiaNativeBridge.SYMBOL_TAB_SYMBOL, picker.activeTab)
+        assertTrue(picker.inTabBar)
+
+        // 3. DPAD_DOWN enters 1st item of Symbol grid (index 0)
+        vm.onKeyPress(S40Key.DPAD_DOWN)
+        picker = vm.symbolPicker.value!!
+        assertFalse(picker.inTabBar)
+        assertEquals(0, picker.selectedIndex)
+
+        // 4. Grid navigation: DPAD_RIGHT -> index 1, DPAD_DOWN -> index 6, DPAD_UP -> index 1, DPAD_UP (from 1st row) -> back to tab bar
+        vm.onKeyPress(S40Key.DPAD_RIGHT)
+        assertEquals(1, vm.symbolPicker.value!!.selectedIndex)
+        vm.onKeyPress(S40Key.DPAD_DOWN)
+        assertEquals(1 + InputEngine.SYMBOL_PICKER_COLUMNS, vm.symbolPicker.value!!.selectedIndex)
+        vm.onKeyPress(S40Key.DPAD_UP)
+        assertEquals(1, vm.symbolPicker.value!!.selectedIndex)
+        assertFalse(vm.symbolPicker.value!!.inTabBar)
+        vm.onKeyPress(S40Key.DPAD_UP)
+        assertTrue(vm.symbolPicker.value!!.inTabBar)
+
+        // 5. Switch back to Emoji tab, enter grid, select 1st emoji ('😀')
+        vm.onKeyPress(S40Key.DPAD_LEFT)
+        assertEquals(NokiaNativeBridge.SYMBOL_TAB_EMOJI, vm.symbolPicker.value!!.activeTab)
+        vm.onKeyPress(S40Key.DPAD_DOWN)
+        assertFalse(vm.symbolPicker.value!!.inTabBar)
+        vm.onKeyPress(S40Key.SELECT)
+        assertNull(vm.symbolPicker.value)
+        assertEquals("Hi 😀", vm.bodyEditorState.value.text)
+
+        // 6. Reopen with '*' and press '*' again -> closes picker cleanly without modifying text
+        vm.onKeyPress(S40Key.STAR)
+        assertNotNull(vm.symbolPicker.value)
+        vm.onKeyPress(S40Key.STAR)
+        assertNull(vm.symbolPicker.value)
+        assertEquals("Hi 😀", vm.bodyEditorState.value.text)
+
+        // 7. Pick Symbol '₹' via grid click helper
+        vm.onKeyPress(S40Key.STAR)
+        vm.selectSymbolPickerTab(NokiaNativeBridge.SYMBOL_TAB_SYMBOL)
+        val rupeeIdx = InputEngine.commonSymbols.indexOf("₹")
+        assertTrue(rupeeIdx >= 0)
+        vm.pickSymbolPickerCell(rupeeIdx)
+        assertNull(vm.symbolPicker.value)
+        assertEquals("Hi 😀₹", vm.bodyEditorState.value.text)
+
+        // 8. General text input dialog also supports '*' 2-tab picker while keeping dialog open
+        vm.openBrowserEditableInputDialog(
+            fieldLabel = "Search query",
+            initialValue = "test",
+            htmlInputType = "text"
+        )
+        assertNotNull(vm.dialog.value)
+        vm.onKeyPress(S40Key.STAR)
+        assertNotNull(vm.symbolPicker.value)
+        vm.selectSymbolPickerTab(NokiaNativeBridge.SYMBOL_TAB_SYMBOL)
+        val atIdx = InputEngine.commonSymbols.indexOf("@")
+        assertTrue(atIdx >= 0)
+        vm.pickSymbolPickerCell(atIdx)
+        assertNull(vm.symbolPicker.value)
+        assertNotNull(vm.dialog.value)
+        assertEquals("test@", vm.dialogInput.value)
+        vm.dismissDialog()
+
+        // 9. ContactEdit Name field (0) also opens 2-tab picker on '*'
+        vm.navigateTo(S40Screen.ContactEdit())
+        assertEquals(0, vm.contactEditDraft.value.focusedField)
+        vm.onKeyPress(S40Key.STAR)
+        assertNotNull(vm.symbolPicker.value)
+        vm.pickSymbolPickerCell(0) // '😀'
+        assertNull(vm.symbolPicker.value)
+        assertEquals("😀", vm.contactEditDraft.value.name)
+
+        // 10. Verify UTF-8 Devanagari + supplementary 4-byte emoji segmentation
+        val utfSeg = SmsMmsUtils.calculateSmsSegments("नमस्ते 😀")
+        assertTrue(utfSeg.isUnicode)
+        assertEquals(1, utfSeg.parts)
+        assertEquals(9, utfSeg.septetOrUnitCount)
+    }
+
+    @Test
+    fun symbolPickerOverlayRendersTabsAndGridCells() {
+        var selectedTab = -1
+        var pickedCell = -1
+        composeRule.setContent {
+            S40SymbolPickerOverlay(
+                state = SymbolPickerState(activeTab = 0, inTabBar = true, selectedIndex = 0),
+                emojis = InputEngine.emojiPalette,
+                symbols = InputEngine.commonSymbols,
+                theme = S40Settings().theme,
+                columns = InputEngine.SYMBOL_PICKER_COLUMNS,
+                onSelectTab = { selectedTab = it },
+                onPickCell = { pickedCell = it },
+                onDismiss = {}
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("symbol_picker_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("symbol_picker_tab_emoji").assertIsDisplayed()
+        composeRule.onNodeWithTag("symbol_picker_tab_symbol").assertIsDisplayed()
+        composeRule.onNodeWithTag("symbol_picker_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("symbol_picker_cell_0").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("symbol_picker_tab_symbol").performClick()
+        assertEquals(1, selectedTab)
+        composeRule.onNodeWithTag("symbol_picker_cell_0").performClick()
+        assertEquals(0, pickedCell)
     }
 }

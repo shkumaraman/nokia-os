@@ -47,7 +47,7 @@ static LinuxHwState g_hw = {
     -1, -1, NULL, 0, 240, 320, 160, 100, 75, NOKIA_HW_POWER_ACTIVE, false, NOKIA_USB_MODE_NONE,
     NOKIA_MEDIA_NONE, NOKIA_MEDIA_IDLE, 0ULL, 0ULL, 80, false,
     false, false, false, 1.0f, NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
-    NOKIA_MAIL_MODE_GMAIL_WEB
+    NOKIA_MAIL_MODE_SMTP
 };
 
 /* --- 1. Display HAL --- */
@@ -487,7 +487,7 @@ static void linux_cam_flash(void* ctx, bool enabled) {
     g_hw.camera_flash = enabled;
 }
 
-/* --- 10. Mail / Gmail WebApp HAL --- */
+/* --- 10. SMTP Email HAL --- */
 static NokiaMailAppMode linux_mail_get_mode(void* ctx) {
     (void)ctx;
     return g_hw.mail_mode;
@@ -499,28 +499,9 @@ static bool linux_mail_set_mode(void* ctx, NokiaMailAppMode mode) {
     return true;
 }
 
-static bool linux_mail_has_session_cookie(void* ctx, const char* raw_cookie_header) {
+static bool linux_mail_is_smtp_configured(void* ctx) {
     (void)ctx;
-    if (!raw_cookie_header || !raw_cookie_header[0]) return false;
-    return strstr(raw_cookie_header, "SID=") != NULL ||
-           strstr(raw_cookie_header, "HSID=") != NULL ||
-           strstr(raw_cookie_header, "SSID=") != NULL ||
-           strstr(raw_cookie_header, "APISID=") != NULL ||
-           strstr(raw_cookie_header, "SAPISID=") != NULL ||
-           strstr(raw_cookie_header, "__Secure-1PSID=") != NULL ||
-           strstr(raw_cookie_header, "__Secure-3PSID=") != NULL;
-}
-
-static bool linux_mail_is_trusted_origin(void* ctx, const char* url) {
-    (void)ctx;
-    if (!url || strncmp(url, "https://", 8) != 0) return false;
-    return strstr(url, "https://mail.google.com") == url ||
-           strstr(url, "https://accounts.google.com") == url ||
-           strstr(url, "https://accounts.youtube.com") == url ||
-           strstr(url, "https://myaccount.google.com") == url ||
-           strstr(url, "https://gds.google.com") == url ||
-           strstr(url, "https://www.google.com") == url ||
-           strstr(url, "https://workspace.google.com") == url;
+    return false;
 }
 
 NokiaHalDevice nokia_hal_create_platform_device(void) {
@@ -591,7 +572,6 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
 
     dev.mail.get_mode = linux_mail_get_mode;
     dev.mail.set_mode = linux_mail_set_mode;
-    dev.mail.has_session_cookie = linux_mail_has_session_cookie;
-    dev.mail.is_trusted_origin = linux_mail_is_trusted_origin;
+    dev.mail.is_smtp_configured = linux_mail_is_smtp_configured;
     return dev;
 }

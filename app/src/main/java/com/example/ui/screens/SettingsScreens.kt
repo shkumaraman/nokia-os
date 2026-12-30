@@ -25,10 +25,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -77,6 +81,7 @@ fun SettingsHomeScreen(
         ("Connectivity" to com.example.nativeos.NokiaNativeBridge.connStatusSummary()) to { onNavigate(S40Screen.ConnectivitySettings) },
         ("Location" to if (settings.locationEnabled && !settings.flightMode) settings.locationMode else "Off") to { onNavigate(S40Screen.LocationSettings) },
         ("Call settings" to "") to { onNavigate(S40Screen.CallSettings) },
+        ("Dual SIM" to settings.dualSimMode) to { onNavigate(S40Screen.DualSimSettings) },
         ("Phone settings" to settings.language.label) to { onNavigate(S40Screen.PhoneSettings) },
         ("Enhancements" to "") to { onNavigate(S40Screen.EnhancementsSettings) },
         ("Configuration" to settings.configApn) to { onNavigate(S40Screen.ConfigSettings) },
@@ -124,6 +129,82 @@ fun SimpleSettingsListScreen(
                 theme = settings.theme,
                 fontScale = settings.fontScale,
                 onClick = { onSelect(idx); action() }
+            )
+        }
+    }
+}
+
+@Composable
+fun TonePickerScreen(
+    tones: List<String>,
+    currentTone: String,
+    settings: S40Settings,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onPreview: (String) -> Unit,
+    onStopPreview: () -> Unit,
+    onChoose: (String) -> Unit
+) {
+    val safeIdx = if (tones.isEmpty()) 0 else selectedIndex.coerceIn(0, tones.lastIndex)
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(safeIdx, tones) {
+        if (tones.isNotEmpty()) {
+            listState.ensureVisibleItem(safeIdx)
+            // Small debounce so rapid D-Pad scrolling doesn't spam MediaPlayer
+            kotlinx.coroutines.delay(90L)
+            onPreview(tones[safeIdx])
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onStopPreview() }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .padding(vertical = 4.dp)
+    ) {
+        itemsIndexed(tones) { idx, tone ->
+            val isSel = idx == safeIdx
+            val isCurrent = tone.equals(currentTone, ignoreCase = true)
+            val isSilent = tone.equals("Silent", ignoreCase = true)
+            S40ListRow(
+                title = tone,
+                trailing = if (isCurrent) "Active" else "",
+                selected = isSel,
+                theme = settings.theme,
+                fontScale = settings.fontScale,
+                leading = {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isSel) Color.White.copy(alpha = 0.22f)
+                                else settings.theme.accent.copy(alpha = 0.12f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isCurrent && isSel -> Icons.Filled.Check
+                                isSilent -> Icons.AutoMirrored.Filled.VolumeOff
+                                else -> Icons.Filled.MusicNote
+                            },
+                            contentDescription = tone,
+                            tint = if (isSel) Color.White else settings.theme.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                },
+                onClick = {
+                    if (isSel) onChoose(tone)
+                    else onSelect(idx)
+                }
             )
         }
     }

@@ -85,6 +85,7 @@ import com.example.sdk.NokiaScaleMode
 import com.example.model.S40Screen
 import com.example.model.S40ThemePreset
 import com.example.model.S40Wallpaper
+import com.example.model.SymbolPickerState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -175,6 +176,20 @@ data class ProgressOverlayState(
     val title: String,
     val subtitle: String,
     val progress: Float
+)
+
+data class SimPickerOption(
+    val slotNumber: Int, // 1 or 2
+    val label: String,
+    val subtitle: String = ""
+)
+
+data class SimPickerState(
+    val title: String,
+    val subtitle: String,
+    val options: List<SimPickerOption>,
+    val selectedIndex: Int = 0,
+    val onConfirm: (SimPickerOption) -> Unit
 )
 
 enum class InstallStage { INSTALLING, DONE, ERROR }
@@ -309,6 +324,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val dialogInput: StateFlow<String> = _dialogInput.asStateFlow()
     private val _dialogTimeAmPm = MutableStateFlow("AM")
     val dialogTimeAmPm: StateFlow<String> = _dialogTimeAmPm.asStateFlow()
+    private val _symbolPicker = MutableStateFlow<SymbolPickerState?>(null)
+    val symbolPicker: StateFlow<SymbolPickerState?> = _symbolPicker.asStateFlow()
     private val _storageRevision = MutableStateFlow(0)
     val storageRevision: StateFlow<Int> = _storageRevision.asStateFlow()
 
@@ -326,6 +343,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _progressOverlay = MutableStateFlow<ProgressOverlayState?>(null)
     val progressOverlay: StateFlow<ProgressOverlayState?> = _progressOverlay.asStateFlow()
+
+    private val _simPickerPrompt = MutableStateFlow<SimPickerState?>(null)
+    val simPickerPrompt: StateFlow<SimPickerState?> = _simPickerPrompt.asStateFlow()
 
     private val _installOverlay = MutableStateFlow<InstallOverlayState?>(null)
     val installOverlay: StateFlow<InstallOverlayState?> = _installOverlay.asStateFlow()
@@ -512,6 +532,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private var lastTapKey: S40Key? = null
     private var lastTapTime = 0L
     private var lastTapCount = 0
+    private var lastDialKey: S40Key? = null
+    private var lastDialKeyTime = 0L
     private var toastJob: Job? = null
     private var lastTriggeredAlarmMinute = ""
 
@@ -522,28 +544,63 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     init {
         NokiaNativeBridge.initialize()
+        NokiaNativeBridge.musicResetSessionDefaults()
         soundEngine.setMusicInterruptedListener {
             val cur = _mediaState.value
             if (cur.isPlaying || cur.musicPaused) {
+                NokiaNativeBridge.musicStop()
                 _mediaState.value = cur.copy(isPlaying = false, musicPaused = false)
             }
         }
         NokiaClipboard.installAndroidBackend(application)
         NokiaShare.installNokiaOsProvider { req -> openShareSheet(req) }
         NokiaAccessibility.installAndroidProvider(application)
+        NokiaAccessibility.updateConfig(AccessibilityConfig.fromSettings(settings.value))
         NokiaClipboard.onClipboardEvent = { msg ->
             NokiaAccessibility.announceClipboardAction(msg)
         }
         NokiaBrowserFacade.initialize(application, settings.value)
+        NokiaBrowserFacade.setPointerSpeed(settings.value.a11yPointerSpeed)
         viewModelScope.launch {
             settings.collect { updated ->
                 NokiaBrowserFacade.syncSettings(updated)
                 val a11yCfg = AccessibilityConfig.fromSettings(updated)
                 NokiaAccessibility.updateConfig(a11yCfg)
-                NokiaNativeBridge.syncAccessibilityConfig(a11yCfg)
+                val smtp = com.example.engine.SmtpConfig.fromSettings(updated)
+                NokiaNativeBridge.mailSetSmtpConfig(
+                    senderEmail = smtp.senderEmail,
+                    senderName = smtp.senderName,
+                    smtpHost = smtp.host,
+                    smtpPort = smtp.port,
+                    securityMode = smtp.securityMode,
+                    username = smtp.username,
+                    password = smtp.password
+                )
                 NokiaNativeBridge.themeSetActive(updated.theme.id)
                 NokiaNativeBridge.themeSetActiveWallpaper(updated.wallpaper.id)
                 syncConnectivityToOs(updated)
+                NokiaNativeBridge.settingsSyncState(
+                    languageCode = updated.language.code,
+                    time24h = updated.time24h,
+                    dateFormat = updated.dateFormat,
+                    autoTimeUpdate = updated.autoTimeUpdate,
+                    timeZone = updated.timeZone,
+                    dualSimMode = updated.dualSimMode,
+                    sim1Name = updated.sim1Name,
+                    sim2Name = updated.sim2Name,
+                    defaultCallSim = updated.defaultCallSim,
+                    defaultSmsSim = updated.defaultSmsSim,
+                    defaultDataSim = updated.defaultDataSim,
+                    configDefaultName = updated.configDefaultName,
+                    configApn = updated.configApn,
+                    configProxy = updated.configProxy,
+                    configProxyPort = updated.configProxyPort,
+                    configApnUser = updated.configApnUser,
+                    configApnAuth = updated.configApnAuth,
+                    configPreferredBrowser = updated.configPreferredBrowser,
+                    configTlsRequired = updated.configTlsRequired,
+                    configActive = updated.configActive
+                )
                 NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
                 soundEngine.setMusicVolume(_mediaState.value.musicVolumePercent, silent = updated.isSilent)
             }
@@ -668,6 +725,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     !_usbPromptVisible.value &&
                     _shareSheetRequest.value == null &&
                     _installOverlay.value == null &&
+                    _simPickerPrompt.value == null &&
                     _contextMenu.value.isEmpty()
                 if (isIdleStandby && idleMs >= timeoutMs) {
                     if (st.autoKeyguard && !_keyguardLocked.value) {
@@ -723,6 +781,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.add(0)
         _selectedIndex.value = 0
         _contextMenu.value = emptyList()
+        _simPickerPrompt.value = null
         _dialog.value = null
         _inCall.value = null
         _keyguardLocked.value = false
@@ -777,9 +836,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     _bootStatusText.value = "STARTING NOKIA OS"
                     _bootState.value = S40BootState.BOOTING
                     bootJob = viewModelScope.launch {
-                        delay(180L)
-                        soundEngine.playBootChime(settings.value.bootSoundEnabled)
-                        delay(3180L)
+                        if (settings.value.bootStyle != S40BootStyle.CLASSIC_HANDS) {
+                            delay(180L)
+                            soundEngine.playBootChime(settings.value.bootSoundEnabled)
+                            delay(3180L)
+                        } else {
+                            // Safety timeout slightly above the 3.47s nokia_boot.mp4 duration
+                            delay(4000L)
+                        }
                         finishBootFromVideo()
                     }
                 }
@@ -1489,6 +1553,30 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _t9Candidates.value = emptyList()
         } else if (screen is S40Screen.ServiceCommands) {
             if (_ussdCode.value.isBlank()) _ussdCode.value = "*#06#"
+        } else if (screen is S40Screen.TonePicker) {
+            val tones = when (screen.kind) {
+                "message", "profile_message" -> com.example.engine.ProfileConfig.MESSAGE_TONES
+                else -> com.example.engine.SoundEngine.RINGTONE_NAMES
+            }
+            val currentTone = when (screen.kind) {
+                "message" -> settings.value.effectiveMessageTone
+                "profile_message" -> {
+                    val prof = S40ProfileId.fromId(screen.targetId)
+                    (_profileDraft.value?.takeIf { it.first == prof }?.second ?: settings.value.profileConfig(prof)).messageTone
+                }
+                "profile_ringtone" -> {
+                    val prof = S40ProfileId.fromId(screen.targetId)
+                    (_profileDraft.value?.takeIf { it.first == prof }?.second ?: settings.value.profileConfig(prof)).ringtone
+                }
+                "alarm" -> {
+                    val id = screen.targetId.toLongOrNull()
+                    alarms.value.find { it.id == id }?.ringtone ?: "Nokia Tune"
+                }
+                else -> settings.value.effectiveRingtone
+            }
+            val idx = tones.indexOfFirst { it.equals(currentTone, ignoreCase = true) }.coerceAtLeast(0)
+            _selectedIndex.value = idx
+            if (_selectionHistory.isNotEmpty()) _selectionHistory[_selectionHistory.lastIndex] = idx
         } else if (screen is S40Screen.WebBrowserView) {
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
             _browserUrl.value = normalized
@@ -1503,7 +1591,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             NokiaBrowserFacade.updateSelectionAndCaretState(false, "", false)
             NokiaBrowserFacade.onNavigationUpdate(
                 url = normalized,
-                title = if (screen.isMailApp) "Gmail" else null,
+                title = null,
                 isLoading = true
             )
             if (!screen.isMailApp) {
@@ -1613,11 +1701,39 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             return
         }
+        if (_pendingPermission.value != null) {
+            respondPermission(com.example.engine.PermissionDecision.DONT_ALLOW)
+            return
+        }
+        if (_usbPromptVisible.value) {
+            respondUsbPrompt(fileStorage = false)
+            return
+        }
+        if (_shareSheetRequest.value != null) {
+            if (_shareSheetPickingContact.value) backShareSheetToTargets() else closeShareSheet()
+            return
+        }
+        if (_symbolPicker.value != null) {
+            closeSymbolPicker()
+            return
+        }
+        if (_dialog.value != null) {
+            dismissDialog()
+            return
+        }
+        if (_simPickerPrompt.value != null) {
+            dismissSimPicker()
+            return
+        }
         if (_contextMenu.value.isNotEmpty()) {
             _contextMenu.value = emptyList()
             return
         }
         val cur = currentScreen.value
+        if (cur is S40Screen.Standby && _standbyFocusIdx.value >= 0) {
+            _standbyFocusIdx.value = -1
+            return
+        }
         if (cur is S40Screen.SimServices && _stkPath.value.isNotEmpty()) {
             _stkPath.value = _stkPath.value.dropLast(1)
             _selectedIndex.value = 0
@@ -1625,6 +1741,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         if (cur is S40Screen.ProfileEdit) {
             _profileDraft.value = null
+        }
+        if (cur is S40Screen.TonePicker) {
+            soundEngine.stopMelody()
         }
         if (cur is S40Screen.J2meRunner) {
             j2meJob?.cancel()
@@ -1651,9 +1770,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             permissionManager.clearSessionForApp(cur.appId)
             j2meRuntime.destroyApp()
         }
+        if (cur is S40Screen.TonePicker) {
+            soundEngine.stopMelody()
+        }
         _contextMenu.value = emptyList()
+        _symbolPicker.value = null
         _dialog.value = null
         _dialBuffer.value = ""
+        lastDialKey = null
+        lastDialKeyTime = 0L
         _backstack.value = listOf(S40Screen.Standby)
         _selectionHistory.clear()
         _selectionHistory.add(0)
@@ -1912,27 +2037,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             com.example.platform.ShareTarget.EMAIL -> {
                 closeShareSheet()
-                val st = settings.value
                 val hasAttachment = req.filePath.isNotBlank() && FileStorageEngine.isRealFilePath(req.filePath)
-                if (st.mobileDataEnabled && !st.flightMode && !hasAttachment) {
-                    openGmailCompose(
-                        to = "",
-                        subject = req.title.ifBlank { "Shared from Nokia 112FE" },
-                        body = payload
+                navigateTo(
+                    S40Screen.MessageCompose(
+                        type = "EMAIL",
+                        initialSubject = req.title.ifBlank { "Shared from Nokia" },
+                        initialBody = payload,
+                        initialAttachmentPath = if (hasAttachment) req.filePath else "",
+                        initialAttachmentName = req.fileName,
+                        initialAttachmentMime = req.mimeType,
+                        initialAttachmentSizeKb = req.fileSizeKb
                     )
-                } else {
-                    navigateTo(
-                        S40Screen.MessageCompose(
-                            type = "EMAIL",
-                            initialSubject = req.title.ifBlank { "Shared" },
-                            initialBody = payload,
-                            initialAttachmentPath = if (hasAttachment) req.filePath else "",
-                            initialAttachmentName = req.fileName,
-                            initialAttachmentMime = req.mimeType,
-                            initialAttachmentSizeKb = req.fileSizeKb
-                        )
-                    )
-                }
+                )
             }
             com.example.platform.ShareTarget.NOTES -> {
                 closeShareSheet()
@@ -2042,6 +2158,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _contextMenuIdx.value = 0
     }
     fun closeContextMenu() { _contextMenu.value = emptyList() }
+    fun moveSimPicker(delta: Int) {
+        val cur = _simPickerPrompt.value ?: return
+        if (cur.options.isEmpty()) return
+        val next = (cur.selectedIndex + delta + cur.options.size) % cur.options.size
+        _simPickerPrompt.value = cur.copy(selectedIndex = next)
+    }
+    fun selectSimPickerOption(index: Int) {
+        val cur = _simPickerPrompt.value ?: return
+        val chosen = cur.options.getOrNull(index.coerceIn(0, cur.options.lastIndex)) ?: return
+        _simPickerPrompt.value = null
+        cur.onConfirm(chosen)
+    }
+    fun dismissSimPicker() { _simPickerPrompt.value = null }
     fun setDialogTimeAmPm(period: String) {
         wakeScreen()
         _dialogTimeAmPm.value = if (period.equals("PM", ignoreCase = true)) "PM" else "AM"
@@ -2072,11 +2201,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _dialog.value = dialog
     }
     fun dismissDialog() {
+        _symbolPicker.value = null
         val d = _dialog.value
         _dialog.value = null
         d?.onDismiss?.invoke()
     }
     fun confirmDialog() {
+        _symbolPicker.value = null
         val d = _dialog.value ?: return
         val inputVal = _dialogInput.value
         if (d.isTimeInput) {
@@ -2242,6 +2373,43 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
+        // Authentic Nokia S40 2-tab [Emoji] [Symbol] grid picker overlay (above dialogs & textareas)
+        val activeSymbolPicker = _symbolPicker.value
+        if (activeSymbolPicker != null) {
+            val nav = NokiaNativeBridge.inputSymbolPickerHandleKey(
+                activeTab = activeSymbolPicker.activeTab,
+                inTabBar = activeSymbolPicker.inTabBar,
+                selectedIndex = activeSymbolPicker.selectedIndex,
+                key = key
+            )
+            when (nav.action) {
+                NokiaNativeBridge.SymbolPickerAction.CLOSE -> {
+                    _symbolPicker.value = null
+                }
+                NokiaNativeBridge.SymbolPickerAction.UPDATE -> {
+                    _symbolPicker.value = activeSymbolPicker.copy(
+                        activeTab = nav.activeTab,
+                        inTabBar = nav.inTabBar,
+                        selectedIndex = nav.selectedIndex
+                    )
+                }
+                NokiaNativeBridge.SymbolPickerAction.INSERT -> {
+                    val palette = if (nav.activeTab == NokiaNativeBridge.SYMBOL_TAB_SYMBOL) {
+                        InputEngine.commonSymbols
+                    } else {
+                        InputEngine.emojiPalette
+                    }
+                    val chosen = palette.getOrNull(nav.selectedIndex)
+                    _symbolPicker.value = null
+                    if (!chosen.isNullOrEmpty()) {
+                        activeSymbolPicker.onInsert(chosen)
+                    }
+                }
+                NokiaNativeBridge.SymbolPickerAction.NONE -> Unit
+            }
+            return
+        }
+
         // Modal dialog overlay (with full physical keypad input support for isInput / isTimeInput prompts)
         val activeDialog = _dialog.value
         if (activeDialog != null) {
@@ -2274,10 +2442,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     S40Key.DPAD_DOWN -> {
                         if (!activeDialog.is24hTime) setDialogTimeAmPm("PM")
                     }
-                    S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT -> {
+                    S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT, S40Key.HASH, S40Key.STAR -> {
                         if (!activeDialog.is24hTime) toggleDialogTimeAmPm()
                     }
-                    else -> Unit
                 }
             } else if (activeDialog.isInput) {
                 val inputType = activeDialog.resolvedInputType()
@@ -2317,6 +2484,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         }
                     }
                     S40Key.STAR -> {
+                        lastTapKey = null
                         when {
                             isDateDialog -> Unit // Auto-inserts '/' as digits are typed
                             lbl.contains("hh:mm") || lbl.contains("time") -> _dialogInput.value += ":"
@@ -2326,7 +2494,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                                 val cur = _dialogInput.value
                                 _dialogInput.value = if (cur.endsWith("@")) cur.dropLast(1) + "." else cur + "@"
                             }
-                            else -> _dialogInput.value += "."
+                            inputType == com.example.engine.NokiaInputType.URL -> {
+                                _dialogInput.value += "."
+                            }
+                            else -> {
+                                openSymbolPicker { chosen -> _dialogInput.value += chosen }
+                            }
                         }
                     }
                     S40Key.HASH -> {
@@ -2344,12 +2517,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                             }
                         }
                     }
-                    else -> Unit
-                }
-            } else if (activeDialog.confirmOnRight) {
-                when (key) {
-                    S40Key.SOFT_LEFT, S40Key.END_POWER -> dismissDialog()
-                    S40Key.SOFT_RIGHT, S40Key.SELECT -> confirmDialog()
                     else -> Unit
                 }
             } else if (activeDialog.confirmOnRight) {
@@ -2393,6 +2560,25 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         _recoverySelectedIdx.value = idx
                         executeRecoveryOption(idx)
                     }
+                }
+                else -> Unit
+            }
+            return
+        }
+
+        // Nokia Dual SIM stacked picker overlay (Up/Down choose SIM 1 / SIM 2, OK dials/sends)
+        val simPicker = _simPickerPrompt.value
+        if (simPicker != null) {
+            when (key) {
+                S40Key.DPAD_UP -> moveSimPicker(-1)
+                S40Key.DPAD_DOWN -> moveSimPicker(1)
+                S40Key.NUM_1 -> selectSimPickerOption(0)
+                S40Key.NUM_2 -> if (simPicker.options.size > 1) selectSimPickerOption(1)
+                S40Key.SELECT, S40Key.SOFT_LEFT, S40Key.CALL -> selectSimPickerOption(simPicker.selectedIndex)
+                S40Key.SOFT_RIGHT -> dismissSimPicker()
+                S40Key.END_POWER -> {
+                    dismissSimPicker()
+                    goHomeStandby()
                 }
                 else -> Unit
             }
@@ -2519,6 +2705,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     S40Key.STAR, S40Key.HASH -> {
                         _standbyFocusIdx.value = -1
                         _dialBuffer.value = key.label
+                        lastDialKey = key
+                        lastDialKeyTime = System.currentTimeMillis()
                         navigateTo(S40Screen.Dialer)
                     }
                     else -> Unit
@@ -2541,6 +2729,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
                 S40Key.STAR, S40Key.HASH -> {
                     _dialBuffer.value = key.label
+                    lastDialKey = key
+                    lastDialKeyTime = System.currentTimeMillis()
                     navigateTo(S40Screen.Dialer)
                 }
             }
@@ -2551,22 +2741,38 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (screen is S40Screen.Dialer) {
             when (key) {
                 S40Key.CALL, S40Key.SELECT -> {
+                    lastDialKey = null
+                    lastDialKeyTime = 0L
                     if (_dialBuffer.value.isNotEmpty()) placeCall(_dialBuffer.value)
                 }
                 S40Key.SOFT_RIGHT -> {
+                    lastDialKey = null
+                    lastDialKeyTime = 0L
                     val next = _dialBuffer.value.dropLast(1)
                     _dialBuffer.value = next
                     if (next.isEmpty()) navigateBack()
                 }
-                S40Key.SOFT_LEFT -> openDialerOptions()
+                S40Key.SOFT_LEFT -> {
+                    lastDialKey = null
+                    lastDialKeyTime = 0L
+                    openDialerOptions()
+                }
+                S40Key.STAR -> {
+                    handleDialerStarPress()
+                }
                 S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                 S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
-                S40Key.STAR, S40Key.HASH -> {
+                S40Key.HASH -> {
+                    val now = System.currentTimeMillis()
                     val next = _dialBuffer.value + key.label
                     _dialBuffer.value = next
+                    lastDialKey = key
+                    lastDialKeyTime = now
                     if (key == S40Key.HASH && (next == "*#06#" || next == "*#0000#")) {
                         if (handleGsmMmiCommand(next)) {
                             _dialBuffer.value = ""
+                            lastDialKey = null
+                            lastDialKeyTime = 0L
                         }
                     }
                 }
@@ -2830,8 +3036,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 S40Key.STAR -> {
                     lastTapKey = null
-                    _contactSearch.value += if (_inputMode.value == TextInputMode.NUMERIC) "+" else " "
-                    _selectedIndex.value = 0
+                    if (_inputMode.value == TextInputMode.NUMERIC) {
+                        _contactSearch.value += "+"
+                        _selectedIndex.value = 0
+                    } else {
+                        openSymbolPicker { chosen ->
+                            _contactSearch.value += chosen
+                            _selectedIndex.value = 0
+                        }
+                    }
                     return
                 }
                 S40Key.SOFT_RIGHT -> {
@@ -2883,41 +3096,40 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Real Video Player keypad controls
+        // Real Video Player keypad controls (mapped by C++20 NokiaMediaPlayerService)
         if (screen is S40Screen.VideoPlayer) {
-            when (key) {
-                S40Key.SELECT -> activeScreenPrimaryAction?.invoke(false)
-                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
-                S40Key.SOFT_RIGHT -> navigateBack()
-                S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT, S40Key.STAR, S40Key.HASH -> {
-                    activeScreenDirectionAction?.invoke(key)
-                }
-                S40Key.DPAD_UP -> adjustVideoVolume(+10)
-                S40Key.DPAD_DOWN -> adjustVideoVolume(-10)
-                S40Key.NUM_4 -> activeScreenDirectionAction?.invoke(S40Key.DPAD_LEFT)
-                S40Key.NUM_6 -> activeScreenDirectionAction?.invoke(S40Key.DPAD_RIGHT)
+            when (NokiaNativeBridge.mediaHandleVideoKey(key, isLongPress = false, isRepeat = false)) {
+                NokiaNativeBridge.MediaKeyAction.TOGGLE_PLAY_PAUSE -> activeScreenPrimaryAction?.invoke(false)
+                NokiaNativeBridge.MediaKeyAction.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
+                NokiaNativeBridge.MediaKeyAction.BACK -> navigateBack()
+                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> activeScreenDirectionAction?.invoke(S40Key.DPAD_LEFT)
+                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> activeScreenDirectionAction?.invoke(S40Key.DPAD_RIGHT)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_UP -> adjustVideoVolume(+10)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_DOWN -> adjustVideoVolume(-10)
+                NokiaNativeBridge.MediaKeyAction.TOGGLE_MUTE -> activeScreenDirectionAction?.invoke(S40Key.STAR)
+                NokiaNativeBridge.MediaKeyAction.RESTART -> activeScreenDirectionAction?.invoke(S40Key.HASH)
                 else -> Unit
             }
             return
         }
 
-        // Real Music Player keypad controls
+        // Real Music Player keypad controls (mapped by C++20 NokiaMediaPlayerService)
         if (screen is S40Screen.MusicPlayer) {
-            when (key) {
-                S40Key.SELECT -> toggleMusicPlay()
-                S40Key.SOFT_LEFT -> activeScreenPrimaryAction?.invoke(true)
-                S40Key.SOFT_RIGHT -> navigateBack()
-                S40Key.DPAD_LEFT -> nextMusicTrack(-1)
-                S40Key.DPAD_RIGHT -> nextMusicTrack(+1)
-                S40Key.DPAD_UP -> adjustMusicVolume(+10)
-                S40Key.DPAD_DOWN -> adjustMusicVolume(-10)
-                S40Key.NUM_4 -> seekMusicBy(-5000)
-                S40Key.NUM_6 -> seekMusicBy(+5000)
-                S40Key.STAR -> {
+            when (NokiaNativeBridge.mediaHandleMusicKey(key, isLongPress = false, isRepeat = false)) {
+                NokiaNativeBridge.MediaKeyAction.TOGGLE_PLAY_PAUSE -> toggleMusicPlay()
+                NokiaNativeBridge.MediaKeyAction.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
+                NokiaNativeBridge.MediaKeyAction.BACK -> navigateBack()
+                NokiaNativeBridge.MediaKeyAction.PREV_ITEM -> nextMusicTrack(-1)
+                NokiaNativeBridge.MediaKeyAction.NEXT_ITEM -> nextMusicTrack(+1)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_UP -> adjustMusicVolume(+10)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_DOWN -> adjustMusicVolume(-10)
+                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(false, false))
+                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(true, false))
+                NokiaNativeBridge.MediaKeyAction.TOGGLE_REPEAT -> {
                     toggleRepeat()
                     showToast("Repeat ${if (_mediaState.value.repeatOn) "ON" else "OFF"}", 800L)
                 }
-                S40Key.HASH -> {
+                NokiaNativeBridge.MediaKeyAction.TOGGLE_SHUFFLE -> {
                     toggleShuffle()
                     showToast("Shuffle ${if (_mediaState.value.shuffleOn) "ON" else "OFF"}", 800L)
                 }
@@ -3041,6 +3253,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     var activeScreenPrimaryAction: ((Boolean) -> Unit)? = null
     var activeScreenItemCount: (() -> Int)? = null
     var activeScreenDirectionAction: ((S40Key) -> Boolean)? = null
+    var activeScreenLongPressAction: ((S40Key, Boolean) -> Boolean)? = null
 
     fun onKeyRelease(key: S40Key) {
         if (key == S40Key.DPAD_UP) {
@@ -3127,6 +3340,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 else -> Unit
             }
+        } else if (screen is S40Screen.Dialer) {
+            if (!isRepeat && (key == S40Key.STAR || key == S40Key.NUM_0)) {
+                val now = System.currentTimeMillis()
+                val cur = _dialBuffer.value
+                val next = if (
+                    lastDialKey == key &&
+                    (now - lastDialKeyTime) < 900L &&
+                    cur.endsWith(key.label)
+                ) {
+                    cur.dropLast(1) + "+"
+                } else {
+                    "$cur+"
+                }
+                _dialBuffer.value = next
+                lastDialKey = null
+                lastDialKeyTime = 0L
+            } else if (!isRepeat && key == S40Key.SOFT_RIGHT) {
+                _dialBuffer.value = ""
+                lastDialKey = null
+                lastDialKeyTime = 0L
+                navigateBack()
+            }
         } else if (
             screen is S40Screen.MessageCompose ||
             screen is S40Screen.NoteEdit ||
@@ -3194,6 +3429,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             lastBrowserLongPressKey = key
             browserLongPressTicks = nextTick
             handleBrowserPageKey(key = key, isLongPress = true, repeatTicks = nextTick)
+        } else if (screen is S40Screen.MusicPlayer) {
+            when (NokiaNativeBridge.mediaHandleMusicKey(key, isLongPress = true, isRepeat = isRepeat)) {
+                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(false, isRepeat))
+                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(true, isRepeat))
+                NokiaNativeBridge.MediaKeyAction.VOLUME_UP -> adjustMusicVolume(5)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_DOWN -> adjustMusicVolume(-5)
+                else -> Unit
+            }
+        } else if (screen is S40Screen.VideoPlayer) {
+            when (NokiaNativeBridge.mediaHandleVideoKey(key, isLongPress = true, isRepeat = isRepeat)) {
+                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> activeScreenLongPressAction?.invoke(S40Key.DPAD_LEFT, isRepeat)
+                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> activeScreenLongPressAction?.invoke(S40Key.DPAD_RIGHT, isRepeat)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_UP -> adjustVideoVolume(5)
+                NokiaNativeBridge.MediaKeyAction.VOLUME_DOWN -> adjustVideoVolume(-5)
+                else -> Unit
+            }
         } else if (screen is S40Screen.BrowserAddressBar) {
             when (key) {
                 S40Key.SOFT_RIGHT -> {
@@ -3266,18 +3517,71 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _t9CandidateIdx.value = 0
     }
 
+    private fun handleDialerStarPress() {
+        val now = System.currentTimeMillis()
+        val cur = _dialBuffer.value
+        val withinCycle = lastDialKey == S40Key.STAR && (now - lastDialKeyTime) < 1100L
+        val next = if (withinCycle && cur.isNotEmpty()) {
+            when (cur.last()) {
+                '*' -> cur.dropLast(1) + "+"
+                '+' -> cur.dropLast(1) + "p"
+                'p' -> cur.dropLast(1) + "w"
+                'w' -> cur.dropLast(1) + "*"
+                else -> "$cur*"
+            }
+        } else {
+            "$cur*"
+        }
+        _dialBuffer.value = next
+        lastDialKey = S40Key.STAR
+        lastDialKeyTime = now
+    }
+
     fun insertSymbol(sym: String) {
         commitT9Word()
         bodyEditor.insertText(sym)
         syncEditorStates()
     }
 
-    private fun openSymbolPicker() {
-        setContextMenu(
-            InputEngine.commonSymbols.take(12).map { sym ->
-                ContextOption("sym_$sym", "Insert '$sym'") { insertSymbol(sym) }
-            }
+    private fun openSymbolPicker(
+        initialTab: Int = NokiaNativeBridge.SYMBOL_TAB_EMOJI,
+        onInsert: (String) -> Unit = { sym -> insertSymbol(sym) }
+    ) {
+        lastTapKey = null
+        _symbolPicker.value = SymbolPickerState(
+            activeTab = initialTab,
+            inTabBar = true,
+            selectedIndex = 0,
+            onInsert = onInsert
         )
+    }
+
+    fun closeSymbolPicker() {
+        _symbolPicker.value = null
+    }
+
+    fun selectSymbolPickerTab(tabIndex: Int) {
+        val current = _symbolPicker.value ?: return
+        val safeTab = if (tabIndex == NokiaNativeBridge.SYMBOL_TAB_SYMBOL) {
+            NokiaNativeBridge.SYMBOL_TAB_SYMBOL
+        } else {
+            NokiaNativeBridge.SYMBOL_TAB_EMOJI
+        }
+        _symbolPicker.value = current.copy(activeTab = safeTab, inTabBar = true, selectedIndex = 0)
+    }
+
+    fun pickSymbolPickerCell(cellIndex: Int) {
+        val current = _symbolPicker.value ?: return
+        val palette = if (current.activeTab == NokiaNativeBridge.SYMBOL_TAB_SYMBOL) {
+            InputEngine.commonSymbols
+        } else {
+            InputEngine.emojiPalette
+        }
+        val chosen = palette.getOrNull(cellIndex)
+        _symbolPicker.value = null
+        if (!chosen.isNullOrEmpty()) {
+            current.onInsert(chosen)
+        }
     }
 
     // Shortcuts router
@@ -3552,10 +3856,57 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val name = knownName?.takeIf { it.isNotBlank() } ?: contacts.value.find {
             it.phone.replace(" ", "") == cleanNum
         }?.name ?: cleanNum
-        val slotLabel = explicitSim ?: if (!sim.hasReadySim && isEmergency) {
-            "Emergency"
-        } else {
-            sim.operatorLabel.ifBlank { st.sim1Name }
+        val s1Display = displaySimLabel(1, st, sim)
+        val s2Display = displaySimLabel(2, st, sim)
+        val slotLabel = when {
+            !explicitSim.isNullOrBlank() -> explicitSim
+            !sim.hasReadySim && isEmergency -> "Emergency"
+            else -> {
+                when (
+                    NokiaNativeBridge.settingsResolveSimSlot(
+                        kind = NokiaNativeBridge.SimActionKind.CALL,
+                        dualSimMode = st.dualSimMode,
+                        defaultPref = st.defaultCallSim,
+                        sim1Ready = sim.sim1Ready,
+                        sim2Ready = sim.sim2Ready
+                    )
+                ) {
+                    NokiaNativeBridge.SimSlotResolution.ASK -> {
+                        val s1Sub = sim.sim1Label.takeIf { it.isNotBlank() && it != s1Display } ?: "Slot 1"
+                        val s2Sub = sim.sim2Label.takeIf { it.isNotBlank() && it != s2Display } ?: "Slot 2"
+                        _simPickerPrompt.value = SimPickerState(
+                            title = "Select SIM to call",
+                            subtitle = cleanNum,
+                            options = listOf(
+                                SimPickerOption(1, s1Display, s1Sub),
+                                SimPickerOption(2, s2Display, s2Sub)
+                            ),
+                            selectedIndex = 0,
+                            onConfirm = { chosen ->
+                                placeCall(number = cleanNum, knownName = knownName, explicitSim = chosen.label)
+                            }
+                        )
+                        return
+                    }
+                    NokiaNativeBridge.SimSlotResolution.SIM_1 -> s1Display
+                    NokiaNativeBridge.SimSlotResolution.SIM_2 -> s2Display
+                    NokiaNativeBridge.SimSlotResolution.NONE -> {
+                        if (isEmergency) {
+                            "Emergency"
+                        } else {
+                            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                            showDialog(
+                                S40Dialog(
+                                    title = "SIM not available",
+                                    message = "Active SIM mode (${st.dualSimMode}) has no ready SIM. Change Dual SIM in Settings.",
+                                    isError = true
+                                )
+                            )
+                            return
+                        }
+                    }
+                }
+            }
         }
         val firstParticipant = CallParticipant(
             id = 1,
@@ -4206,8 +4557,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun replyToMessage(msg: MessageEntity, asMms: Boolean = false) {
-        val targetType = if (asMms) "MMS" else "SMS"
-        val replySubject = if (asMms && msg.subject.isNotBlank()) {
+        val isEmail = msg.type.equals("EMAIL", ignoreCase = true) && !asMms
+        val targetType = when {
+            isEmail -> "EMAIL"
+            asMms -> "MMS"
+            else -> "SMS"
+        }
+        val replySubject = if ((asMms || isEmail) && msg.subject.isNotBlank()) {
             if (msg.subject.startsWith("Re:", ignoreCase = true)) msg.subject else "Re: ${msg.subject}"
         } else ""
         navigateTo(
@@ -4325,12 +4681,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         return sim
     }
 
-    private fun resolveActiveSimSlot(st: S40Settings, sim: com.example.engine.DeviceSimInfo?, explicitSim: String?): String {
-        if (!explicitSim.isNullOrBlank()) return explicitSim
-        return when (st.defaultSmsSim) {
-            "SIM 1" -> st.sim1Name
-            "SIM 2" -> st.sim2Name
-            else -> sim?.operatorLabel?.ifBlank { st.sim1Name } ?: st.sim1Name
+    fun displaySimLabel(slot: Int, st: S40Settings, sim: com.example.engine.DeviceSimInfo?): String {
+        return if (slot == 2) {
+            if (st.sim2Name.isNotBlank() && st.sim2Name != "SIM 2") {
+                st.sim2Name
+            } else {
+                sim?.sim2Label?.ifBlank { st.sim2Name.ifBlank { "SIM 2" } } ?: st.sim2Name.ifBlank { "SIM 2" }
+            }
+        } else {
+            if (st.sim1Name.isNotBlank() && st.sim1Name != "SIM 1") {
+                st.sim1Name
+            } else {
+                sim?.sim1Label?.ifBlank { sim.operatorLabel }?.ifBlank { st.sim1Name.ifBlank { "SIM 1" } }
+                    ?: st.sim1Name.ifBlank { "SIM 1" }
+            }
         }
     }
 
@@ -4346,7 +4710,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val att = _composeAttachment.value
         val subj = _composeSubject.value.trim()
         val to = recipient.trim()
-        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO")
+        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO", "EMAIL")
         if (body.isEmpty() && (!allowsAttachmentOnly || (att == null && subj.isEmpty()))) {
             showToast("Empty message")
             return
@@ -4397,9 +4761,110 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
 
         val draftIdToRemove = _composeEditDraftId.value
-        val simSlotLabel = resolveActiveSimSlot(st, sim, explicitSim)
+        val simSlotLabel = if (effectiveType == "EMAIL") {
+            "SMTP"
+        } else if (!explicitSim.isNullOrBlank()) {
+            explicitSim
+        } else {
+            val s1Ready = sim?.sim1Ready ?: false
+            val s2Ready = sim?.sim2Ready ?: false
+            val s1Display = displaySimLabel(1, st, sim)
+            val s2Display = displaySimLabel(2, st, sim)
+            when (
+                NokiaNativeBridge.settingsResolveSimSlot(
+                    kind = NokiaNativeBridge.SimActionKind.SMS,
+                    dualSimMode = st.dualSimMode,
+                    defaultPref = st.defaultSmsSim,
+                    sim1Ready = s1Ready,
+                    sim2Ready = s2Ready
+                )
+            ) {
+                NokiaNativeBridge.SimSlotResolution.ASK -> {
+                    val s1Sub = sim?.sim1Label?.takeIf { it.isNotBlank() && it != s1Display } ?: "Slot 1"
+                    val s2Sub = sim?.sim2Label?.takeIf { it.isNotBlank() && it != s2Display } ?: "Slot 2"
+                    _simPickerPrompt.value = SimPickerState(
+                        title = "Select SIM to send",
+                        subtitle = to,
+                        options = listOf(
+                            SimPickerOption(1, s1Display, s1Sub),
+                            SimPickerOption(2, s2Display, s2Sub)
+                        ),
+                        selectedIndex = 0,
+                        onConfirm = { chosen ->
+                            sendMessageToRecipient(
+                                type = effectiveType,
+                                recipient = to,
+                                popTwice = popTwice,
+                                explicitSim = chosen.label
+                            )
+                        }
+                    )
+                    return
+                }
+                NokiaNativeBridge.SimSlotResolution.SIM_1 -> s1Display
+                NokiaNativeBridge.SimSlotResolution.SIM_2 -> s2Display
+                NokiaNativeBridge.SimSlotResolution.NONE -> {
+                    soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                    showDialog(
+                        S40Dialog(
+                            title = "SIM not available",
+                            message = "Active SIM mode (${st.dualSimMode}) has no ready SIM. Change Dual SIM in Settings.",
+                            isError = true
+                        )
+                    )
+                    return
+                }
+            }
+        }
+        val smtpConfig = if (effectiveType == "EMAIL") com.example.engine.SmtpConfig.fromSettings(st) else null
+        val isSmtpReady = smtpConfig != null && smtpConfig.isValid()
+
+        if (effectiveType == "EMAIL" && isSmtpReady && !NokiaNativeBridge.mailIsValidEmail(to)) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Enter a valid email address")
+            return
+        }
+
+        if (effectiveType == "EMAIL" && isSmtpReady) {
+            if (st.flightMode) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                queuedOutboxStatus = "Failed: Flight mode on"
+            } else if (!st.mobileDataEnabled) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                queuedOutboxStatus = "Failed: Packet data off"
+            }
+        }
 
         viewModelScope.launch {
+            var smtpToast: String? = null
+            var emailSentViaSmtp = false
+            if (effectiveType == "EMAIL" && isSmtpReady && queuedOutboxStatus == null) {
+                showToast("Sending via SMTP...", 1800L)
+                val emailSubj = subj.ifBlank { "Mail" }
+                val attFile = att?.path?.takeIf { FileStorageEngine.isRealFilePath(it) }?.let { File(it) }
+                val smtpRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.engine.SmtpEmailClient.send(
+                        config = smtpConfig,
+                        toEmail = to,
+                        subject = emailSubj,
+                        body = body,
+                        attachmentFile = attFile,
+                        attachmentName = att?.name.orEmpty(),
+                        attachmentMime = att?.mimeType.orEmpty()
+                    )
+                }
+                when (smtpRes) {
+                    is com.example.engine.SmtpResult.Success -> {
+                        emailSentViaSmtp = true
+                        smtpToast = "Email sent via SMTP"
+                    }
+                    is com.example.engine.SmtpResult.Error -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        queuedOutboxStatus = "Failed: ${smtpRes.message}"
+                    }
+                }
+            }
+
             val folder = when {
                 queuedOutboxStatus != null -> "OUTBOX"
                 effectiveType == "EMAIL" -> "EMAIL"
@@ -4407,6 +4872,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 else -> "SENT"
             }
             val finalStatus = queuedOutboxStatus ?: when {
+                effectiveType == "EMAIL" && emailSentViaSmtp -> "Sent (SMTP)"
+                effectiveType == "EMAIL" -> "Saved locally"
                 effectiveType in setOf("SMS", "FLASH") -> if (st.smsDeliveryReports) "Delivered" else "Sent"
                 isMultimedia -> if (st.mmsDeliveryReports) "Delivered" else "Sent"
                 else -> "Sent"
@@ -4428,7 +4895,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     attachmentMime = att?.mimeType.orEmpty(),
                     attachmentSizeKb = att?.sizeKb ?: 0,
                     deliveryStatus = finalStatus,
-                    simSlot = simSlotLabel
+                    simSlot = if (effectiveType == "EMAIL" && !emailSentViaSmtp && queuedOutboxStatus == null) "Local" else simSlotLabel
                 )
             )
             if (draftIdToRemove != null) {
@@ -4443,6 +4910,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             when {
                 queuedOutboxStatus != null ->
                     showToast("Queued in Outbox ($queuedOutboxStatus)")
+                smtpToast != null ->
+                    showToast(smtpToast)
+                effectiveType == "EMAIL" ->
+                    showToast("Saved locally (set SMTP in Mail settings)")
                 effectiveType == "FLASH" ->
                     showToast(if (st.smsDeliveryReports) "Flash message sent • Delivered" else "Flash message sent")
                 effectiveType == "MMS" || effectiveType == "AUDIO" ->
@@ -4467,8 +4938,63 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    fun resendOutboxMessage(msg: MessageEntity) {
+    fun resendOutboxMessage(msg: MessageEntity, explicitSim: String? = null) {
         val st = settings.value
+        if (msg.type.equals("EMAIL", ignoreCase = true)) {
+            val smtpConfig = com.example.engine.SmtpConfig.fromSettings(st)
+            if (!smtpConfig.isValid()) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("Configure SMTP in Mail settings")
+                return
+            }
+            if (st.flightMode) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("Turn off Flight mode to send")
+                return
+            }
+            if (!st.mobileDataEnabled) {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showToast("Enable Packet data in Connectivity")
+                return
+            }
+            viewModelScope.launch {
+                showToast("Sending via SMTP...", 1800L)
+                val attFile = msg.attachmentPath.takeIf { FileStorageEngine.isRealFilePath(it) }?.let { File(it) }
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.engine.SmtpEmailClient.send(
+                        config = smtpConfig,
+                        toEmail = msg.senderOrRecipient,
+                        subject = msg.subject.ifBlank { "Mail" },
+                        body = msg.body,
+                        attachmentFile = attFile,
+                        attachmentName = msg.attachmentName,
+                        attachmentMime = msg.attachmentMime
+                    )
+                }
+                when (res) {
+                    is com.example.engine.SmtpResult.Success -> {
+                        repository.updateMessage(
+                            msg.copy(
+                                folder = "EMAIL",
+                                timestamp = System.currentTimeMillis(),
+                                isRead = true,
+                                deliveryStatus = "Sent (SMTP)",
+                                simSlot = "SMTP"
+                            )
+                        )
+                        showToast("Email sent via SMTP")
+                    }
+                    is com.example.engine.SmtpResult.Error -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        repository.updateMessage(
+                            msg.copy(deliveryStatus = "Failed: ${res.message}")
+                        )
+                        showToast("SMTP failed: ${res.message}")
+                    }
+                }
+            }
+            return
+        }
         val isMultimedia = msg.type.uppercase(Locale.US) in setOf("MMS", "AUDIO")
         val sim = checkCellularSimReady(st, "resend ${msg.type}") ?: return
         if (st.flightMode) {
@@ -4481,6 +5007,54 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("Enable Packet data in Connectivity to send MMS")
             return
         }
+        val resolvedSimSlot = when {
+            !explicitSim.isNullOrBlank() -> explicitSim
+            msg.simSlot.isNotBlank() -> msg.simSlot
+            else -> {
+                val s1Display = displaySimLabel(1, st, sim)
+                val s2Display = displaySimLabel(2, st, sim)
+                when (
+                    NokiaNativeBridge.settingsResolveSimSlot(
+                        kind = NokiaNativeBridge.SimActionKind.SMS,
+                        dualSimMode = st.dualSimMode,
+                        defaultPref = st.defaultSmsSim,
+                        sim1Ready = sim.sim1Ready,
+                        sim2Ready = sim.sim2Ready
+                    )
+                ) {
+                    NokiaNativeBridge.SimSlotResolution.ASK -> {
+                        val s1Sub = sim.sim1Label.takeIf { it.isNotBlank() && it != s1Display } ?: "Slot 1"
+                        val s2Sub = sim.sim2Label.takeIf { it.isNotBlank() && it != s2Display } ?: "Slot 2"
+                        _simPickerPrompt.value = SimPickerState(
+                            title = "Select SIM to send",
+                            subtitle = msg.senderOrRecipient,
+                            options = listOf(
+                                SimPickerOption(1, s1Display, s1Sub),
+                                SimPickerOption(2, s2Display, s2Sub)
+                            ),
+                            selectedIndex = 0,
+                            onConfirm = { chosen ->
+                                resendOutboxMessage(msg, explicitSim = chosen.label)
+                            }
+                        )
+                        return
+                    }
+                    NokiaNativeBridge.SimSlotResolution.SIM_1 -> s1Display
+                    NokiaNativeBridge.SimSlotResolution.SIM_2 -> s2Display
+                    NokiaNativeBridge.SimSlotResolution.NONE -> {
+                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                        showDialog(
+                            S40Dialog(
+                                title = "SIM not available",
+                                message = "Active SIM mode (${st.dualSimMode}) has no ready SIM. Change Dual SIM in Settings.",
+                                isError = true
+                            )
+                        )
+                        return
+                    }
+                }
+            }
+        }
         val mmsKb = if (isMultimedia) {
             com.example.engine.SmsMmsUtils.estimateMmsSizeKb(msg.subject, msg.body, msg.attachmentSizeKb)
         } else 0
@@ -4492,7 +5066,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     timestamp = System.currentTimeMillis(),
                     isRead = true,
                     deliveryStatus = if (reportOn) "Delivered" else "Sent",
-                    simSlot = msg.simSlot.ifBlank { resolveActiveSimSlot(st, sim, null) }
+                    simSlot = resolvedSimSlot
                 )
             )
             if (isMultimedia) {
@@ -4587,6 +5161,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.clearMessageFolder(folder)
         showToast("$folder cleared")
     }
+
+    fun clearEmailFolder(folder: String) = viewModelScope.launch {
+        messages.value
+            .filter { it.folder == folder && it.type.equals("EMAIL", ignoreCase = true) }
+            .forEach { repository.deleteMessage(it) }
+        showToast("Mail cleared")
+    }
     fun clearMessageLog() = viewModelScope.launch {
         repository.clearMessageFolder("SENT")
         repository.clearMessageFolder("OUTBOX")
@@ -4677,6 +5258,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
             }
             S40Key.STAR -> {
+                lastTapKey = null
                 when (field) {
                     1 -> _contactEditDraft.value = d.copy(phone = d.phone + "+")
                     2 -> {
@@ -4684,8 +5266,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         _contactEditDraft.value = d.copy(email = if (d.email.endsWith("@")) d.email.dropLast(1) + "." else d.email + nextCh)
                     }
                     0 -> {
-                        val ch = if (_inputMode.value == TextInputMode.NUMERIC) "+" else " "
-                        _contactEditDraft.value = d.copy(name = d.name + ch)
+                        if (_inputMode.value == TextInputMode.NUMERIC) {
+                            _contactEditDraft.value = d.copy(name = d.name + "+")
+                        } else {
+                            openSymbolPicker { chosen ->
+                                _contactEditDraft.value = _contactEditDraft.value.copy(name = _contactEditDraft.value.name + chosen)
+                            }
+                        }
                     }
                 }
             }
@@ -5045,8 +5632,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _browserScrollEdgeEvent.value = (_browserScrollEdgeEvent.value.first + 1) to toBottom
     }
     fun moveBrowserCursorTo(nx: Float, ny: Float) {
-        _browserCursorX.value = nx.coerceIn(0.04f, 0.96f)
-        _browserCursorY.value = ny.coerceIn(0.06f, 0.94f)
+        _browserCursorX.value = nx.coerceIn(0.005f, 0.995f)
+        _browserCursorY.value = ny.coerceIn(0.005f, 0.995f)
     }
     fun triggerBrowserClick() { _browserClickEvent.value += 1 }
 
@@ -5147,8 +5734,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 val hl = NokiaBrowserFacade.focusHighlight.value
                 if (hl.isVisible) {
-                    _browserCursorX.value = (hl.normX + hl.normW * 0.5f).coerceIn(0.04f, 0.96f)
-                    _browserCursorY.value = (hl.normY + hl.normH * 0.5f).coerceIn(0.06f, 0.94f)
+                    _browserCursorX.value = (hl.normX + hl.normW * 0.5f).coerceIn(0.005f, 0.995f)
+                    _browserCursorY.value = (hl.normY + hl.normH * 0.5f).coerceIn(0.005f, 0.995f)
                 }
             }
             BrowserCommandType.SCROLL_BY -> {
@@ -5320,31 +5907,44 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
-    fun openGmailInbox() {
-        navigateTo(S40Screen.WebBrowserView(NokiaNativeBridge.GMAIL_INBOX_URL, isMailApp = true))
-    }
-
-    fun openGmailCompose(to: String = "", subject: String = "", body: String = "") {
-        val url = NokiaNativeBridge.composeGmailUrl(to, subject, body)
-        navigateTo(S40Screen.WebBrowserView(url, isMailApp = true))
-    }
-
-    fun openGoogleAccount() {
-        navigateTo(S40Screen.WebBrowserView(NokiaNativeBridge.GOOGLE_ACCOUNT_URL, isMailApp = true))
-    }
-
-    fun hasGoogleLoginSession(): Boolean {
-        return runCatching {
-            val cm = android.webkit.CookieManager.getInstance()
-            val cookies = buildString {
-                append(cm.getCookie("https://mail.google.com").orEmpty())
-                append(';')
-                append(cm.getCookie("https://accounts.google.com").orEmpty())
-                append(';')
-                append(cm.getCookie("https://www.google.com").orEmpty())
+    fun testSmtpConnection() {
+        val st = settings.value
+        val cfg = com.example.engine.SmtpConfig.fromSettings(st)
+        if (!cfg.isValid()) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showDialog(
+                S40Dialog(
+                    title = "SMTP settings",
+                    message = "Enter a valid sender email, SMTP host, and port first.",
+                    isError = true
+                )
+            )
+            return
+        }
+        if (st.flightMode) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Turn off Flight mode to test SMTP")
+            return
+        }
+        if (!st.mobileDataEnabled) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Enable Packet data in Connectivity")
+            return
+        }
+        showToast("Testing SMTP...", 1800L)
+        viewModelScope.launch {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.engine.SmtpEmailClient.testConnection(cfg)
             }
-            NokiaNativeBridge.hasGoogleSessionCookie(cookies)
-        }.getOrDefault(false)
+            when (res) {
+                is com.example.engine.SmtpResult.Success ->
+                    showDialog(S40Dialog("SMTP test", res.serverResponse))
+                is com.example.engine.SmtpResult.Error -> {
+                    soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                    showDialog(S40Dialog("SMTP error", res.message, isError = true))
+                }
+            }
+        }
     }
 
     fun clearBrowserAddressEditor() {
@@ -5508,11 +6108,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 )
             )
             _storageRevision.value++
-            when {
-                savedFile.name.endsWith(".jar", ignoreCase = true) -> installJarFile(entity)
-                savedFile.name.endsWith(".jad", ignoreCase = true) -> installJadFile(entity)
-                else -> showToast("Downloaded ${savedFile.name}")
+            val msg = if (savedFile.name.endsWith(".jar", ignoreCase = true) ||
+                savedFile.name.endsWith(".jad", ignoreCase = true)
+            ) {
+                "Saved ${savedFile.name} to ${FileStorageEngine.folderDisplayName(folder)}"
+            } else {
+                "Downloaded ${savedFile.name}"
             }
+            showToast(msg)
             return@launch
         }
 
@@ -5639,11 +6242,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             )
         )
         _storageRevision.value++
-        when {
-            savedFile.name.endsWith(".jar", ignoreCase = true) -> installJarFile(entity)
-            savedFile.name.endsWith(".jad", ignoreCase = true) -> installJadFile(entity)
-            else -> showToast("Downloaded ${savedFile.name}")
+        val msg = if (savedFile.name.endsWith(".jar", ignoreCase = true) ||
+            savedFile.name.endsWith(".jad", ignoreCase = true)
+        ) {
+            "Saved ${savedFile.name} to ${FileStorageEngine.folderDisplayName(folder)}"
+        } else {
+            "Downloaded ${savedFile.name}"
         }
+        showToast(msg)
     }
 
     fun downloadBrowserUrl(rawUrl: String, label: String = "") {
@@ -6325,9 +6931,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             setSetting("wallpaper", matchedId)
             setSetting("custom_wallpaper_path", "")
             NokiaNativeBridge.themeSetActiveWallpaper(matchedId)
-            showToast("${theme.displayName} + wallpaper")
-        } else {
-            showToast("${theme.displayName} applied")
         }
     }
 
@@ -6388,6 +6991,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 if (_mediaState.value.isPlaying || _mediaState.value.fmPlaying) {
                     stopMusic()
                 }
+                val vids = videoLibraryFiles()
+                val vIdx = vids.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
+                NokiaNativeBridge.videoSetPlaylist(
+                    vids.map {
+                        NokiaNativeBridge.MediaTrack(
+                            id = it.id,
+                            name = it.name,
+                            path = it.resourceKey.removePrefix("file://"),
+                            mimeType = it.mimeType,
+                            sizeKb = it.sizeKb
+                        )
+                    }
+                )
+                NokiaNativeBridge.videoOpen(file.id, file.resourceKey.removePrefix("file://"), file.name, vIdx)
                 _mediaState.value = _mediaState.value.copy(
                     videoPlaying = true,
                     videoPositionMs = 0,
@@ -6403,9 +7020,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
+    private fun syncAudioPlaylistToOsCore(list: List<FileItemEntity>) {
+        NokiaNativeBridge.musicSetPlaylist(
+            list.map {
+                NokiaNativeBridge.MediaTrack(
+                    id = it.id,
+                    name = it.name,
+                    path = it.resourceKey.removePrefix("file://"),
+                    mimeType = it.mimeType,
+                    sizeKb = it.sizeKb
+                )
+            }
+        )
+    }
+
     private fun startAudioEntity(file: FileItemEntity, indexInList: Int) {
+        syncAudioPlaylistToOsCore(audioLibraryFiles())
         if (!FileStorageEngine.isRealFilePath(file.resourceKey)) {
             soundEngine.stopMelody()
+            NokiaNativeBridge.musicOpen(file.id, "", file.name, indexInList)
+            NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_ERROR, 0L, 0L, "File has no local audio data")
             _mediaState.value = _mediaState.value.copy(
                 isPlaying = false,
                 musicPaused = false,
@@ -6419,6 +7053,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
         val m = _mediaState.value
+        NokiaNativeBridge.musicOpen(file.id, file.resourceKey.removePrefix("file://"), file.name, indexInList)
         _mediaState.value = m.copy(
             isPlaying = false,
             musicPaused = false,
@@ -6435,6 +7070,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             volumePercent = m.musicVolumePercent,
             silent = settings.value.isSilent,
             onPrepared = { dur ->
+                NokiaNativeBridge.musicPlay()
+                NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_PLAYING, 0L, dur.toLong())
                 _mediaState.value = _mediaState.value.copy(
                     isPlaying = true,
                     musicPaused = false,
@@ -6444,6 +7081,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 )
             },
             onProgress = { pos, dur ->
+                NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_PLAYING, pos.toLong(), dur.toLong())
                 _mediaState.value = _mediaState.value.copy(
                     musicPositionMs = pos,
                     musicDurationMs = if (dur > 0) dur else _mediaState.value.musicDurationMs
@@ -6453,6 +7091,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 handleMusicTrackCompleted()
             },
             onError = { err ->
+                NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_ERROR, 0L, 0L, err)
                 _mediaState.value = _mediaState.value.copy(
                     isPlaying = false,
                     musicPaused = false,
@@ -6468,27 +7107,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val list = audioLibraryFiles()
         val m = _mediaState.value
         if (list.isEmpty()) {
+            NokiaNativeBridge.musicStop()
             _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
             return
         }
-        val curIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
-            ?: m.trackIdx.coerceIn(0, list.lastIndex)
-        when {
-            m.shuffleOn && list.size > 1 -> {
-                val candidates = list.indices.filter { it != curIdx }
-                val nextIdx = candidates.random()
-                startAudioEntity(list[nextIdx], nextIdx)
-            }
-            curIdx < list.lastIndex -> {
-                val nextIdx = curIdx + 1
-                startAudioEntity(list[nextIdx], nextIdx)
-            }
-            m.repeatOn -> {
-                startAudioEntity(list[0], 0)
-            }
-            else -> {
-                _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
-            }
+        syncAudioPlaylistToOsCore(list)
+        val nextIdx = NokiaNativeBridge.musicNextIndexOnComplete(System.nanoTime())
+        if (nextIdx in list.indices) {
+            startAudioEntity(list[nextIdx], nextIdx)
+        } else {
+            NokiaNativeBridge.musicStop()
+            _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
         }
     }
 
@@ -6503,24 +7132,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val list = audioLibraryFiles()
         if (m.isPlaying) {
             val pausedPos = soundEngine.pauseMusic() ?: m.musicPositionMs
+            NokiaNativeBridge.musicPause()
+            NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_PAUSED, pausedPos.toLong(), m.musicDurationMs.toLong())
             _mediaState.value = m.copy(isPlaying = false, musicPaused = true, musicPositionMs = pausedPos)
             return
         }
         if (m.musicPaused && soundEngine.isMusicSessionActive()) {
             val resumed = soundEngine.resumeMusic { pos, dur ->
+                NokiaNativeBridge.musicSyncState(NokiaNativeBridge.MEDIA_STATE_PLAYING, pos.toLong(), dur.toLong())
                 _mediaState.value = _mediaState.value.copy(
                     musicPositionMs = pos,
                     musicDurationMs = if (dur > 0) dur else _mediaState.value.musicDurationMs
                 )
             }
             if (resumed) {
+                NokiaNativeBridge.musicPlay()
                 _mediaState.value = m.copy(isPlaying = true, musicPaused = false, fmPlaying = false, musicError = null)
                 return
             }
         }
         if (list.isEmpty()) {
             _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicError = null)
-            showToast("No audio files. Options → Import audio", 1800L)
+            showToast("No audio files found", 1600L)
             return
         }
         val targetIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
@@ -6530,6 +7163,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun stopMusic() {
         soundEngine.stopMelody()
+        NokiaNativeBridge.musicStop()
         NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
         _mediaState.value = _mediaState.value.copy(
             isPlaying = false,
@@ -6547,10 +7181,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("No audio files", 1000L)
             return
         }
+        syncAudioPlaylistToOsCore(list)
         val m = _mediaState.value
         val curIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
             ?: m.trackIdx.coerceIn(0, list.lastIndex)
-        val next = (curIdx + delta + list.size) % list.size
+        val next = NokiaNativeBridge.musicStepTrack(delta).takeIf { it in list.indices }
+            ?: ((curIdx + delta + list.size) % list.size)
         if (m.isPlaying || m.musicPaused) {
             startAudioEntity(list[next], next)
         } else {
@@ -6567,6 +7203,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun seekMusicBy(deltaMs: Int) {
         val res = soundEngine.seekMusicBy(deltaMs) ?: return
+        NokiaNativeBridge.musicSeekBy(deltaMs.toLong())
+        val stateCode = if (_mediaState.value.isPlaying) {
+            NokiaNativeBridge.MEDIA_STATE_PLAYING
+        } else {
+            NokiaNativeBridge.MEDIA_STATE_PAUSED
+        }
+        NokiaNativeBridge.musicSyncState(stateCode, res.first.toLong(), res.second.toLong())
         _mediaState.value = _mediaState.value.copy(
             musicPositionMs = res.first,
             musicDurationMs = res.second
@@ -6574,14 +7217,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun adjustMusicVolume(deltaPercent: Int) {
-        val next = (_mediaState.value.musicVolumePercent + deltaPercent).coerceIn(0, 100)
+        val next = NokiaNativeBridge.musicSetVolume((_mediaState.value.musicVolumePercent + deltaPercent).coerceIn(0, 100))
         _mediaState.value = _mediaState.value.copy(musicVolumePercent = next)
         soundEngine.setMusicVolume(next, silent = settings.value.isSilent)
         showToast("Volume $next%", 600L)
     }
 
     fun adjustVideoVolume(deltaPercent: Int) {
-        val next = (_mediaState.value.videoVolumePercent + deltaPercent).coerceIn(0, 100)
+        val next = NokiaNativeBridge.videoSetVolume((_mediaState.value.videoVolumePercent + deltaPercent).coerceIn(0, 100))
         _mediaState.value = _mediaState.value.copy(
             videoVolumePercent = next,
             videoMuted = if (next > 0) false else _mediaState.value.videoMuted
@@ -6590,7 +7233,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun toggleVideoMute() {
-        val next = !_mediaState.value.videoMuted
+        val next = NokiaNativeBridge.videoToggleMute()
         _mediaState.value = _mediaState.value.copy(videoMuted = next)
         showToast(if (next) "Muted" else "Unmuted", 700L)
     }
@@ -6598,6 +7241,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun updateVideoPlaybackState(playing: Boolean, positionMs: Int, durationMs: Int) {
         val cur = _mediaState.value
         if (cur.videoPlaying == playing && cur.videoPositionMs == positionMs && cur.videoDurationMs == durationMs) return
+        val nativeState = if (playing) NokiaNativeBridge.MEDIA_STATE_PLAYING else NokiaNativeBridge.MEDIA_STATE_PAUSED
+        NokiaNativeBridge.videoSyncState(nativeState, positionMs.toLong(), durationMs.toLong())
         _mediaState.value = cur.copy(
             videoPlaying = playing,
             videoPositionMs = positionMs,
@@ -6605,8 +7250,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
-    fun toggleRepeat() { _mediaState.value = _mediaState.value.copy(repeatOn = !_mediaState.value.repeatOn) }
-    fun toggleShuffle() { _mediaState.value = _mediaState.value.copy(shuffleOn = !_mediaState.value.shuffleOn) }
+    fun toggleRepeat() {
+        val next = NokiaNativeBridge.musicToggleRepeat()
+        _mediaState.value = _mediaState.value.copy(repeatOn = next)
+    }
+    fun toggleShuffle() {
+        val next = NokiaNativeBridge.musicToggleShuffle()
+        _mediaState.value = _mediaState.value.copy(shuffleOn = next)
+    }
     fun setEqualizer(preset: String) {
         _mediaState.value = _mediaState.value.copy(equalizerPreset = preset)
         showToast("EQ: $preset")
@@ -7916,7 +8567,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 statusText = "Ready in ${if (category == "Games") "Games" else "Apps"}",
                 installedApp = entity
             )
-            soundEngine.playSmsAlert(settings.value.isSilent, false)
+            soundEngine.playSmsAlert(settings.value.isSilent, false, settings.value.effectiveMessageTone)
             return@launch
         }
 
@@ -7949,7 +8600,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             statusText = "Saved descriptor (attach .jar to run)",
             installedApp = entity
         )
-        soundEngine.playSmsAlert(settings.value.isSilent, false)
+        soundEngine.playSmsAlert(settings.value.isSilent, false, settings.value.effectiveMessageTone)
     }
 
     private fun resolveOrFetchJadJar(
@@ -8145,7 +8796,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             statusText = "Ready in ${if (info.category == "Games") "Games" else "Apps"}",
             installedApp = entity
         )
-        soundEngine.playSmsAlert(settings.value.isSilent, false)
+        soundEngine.playSmsAlert(settings.value.isSilent, false, settings.value.effectiveMessageTone)
     }
 
     /**

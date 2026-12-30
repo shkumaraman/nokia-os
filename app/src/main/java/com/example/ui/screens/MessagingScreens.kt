@@ -69,7 +69,6 @@ import com.example.ui.S40ListRow
 import com.example.ui.ensureVisibleItem
 import com.example.ui.theme.S40Mono
 import com.example.viewmodel.S40ViewModel
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
@@ -91,7 +90,7 @@ fun MessagingHomeScreen(
         Triple("Saved items", "${messages.count { it.folder == "SAVED" }}", Icons.Filled.Email) to S40Screen.MessageFolder("SAVED"),
         Triple("Create MMS", "", Icons.Filled.Image) to S40Screen.MessageCompose("MMS"),
         Triple("Audio message", "", Icons.Filled.AudioFile) to S40Screen.MessageCompose("AUDIO"),
-        Triple("E-mail", "${messages.count { it.folder == "EMAIL" }}", Icons.Filled.Email) to S40Screen.MailHome,
+        Triple("Mail", "${messages.count { it.folder == "EMAIL" }}", Icons.Filled.Email) to S40Screen.MailHome,
         Triple("Flash message", "", Icons.Filled.Email) to S40Screen.MessageCompose("FLASH"),
         Triple("Chat / IM", "", Icons.Filled.Forum) to S40Screen.InstantMessaging,
         Triple("Voice messages", "", Icons.Filled.Voicemail) to S40Screen.VoiceMailbox,
@@ -138,24 +137,21 @@ fun MailHomeScreen(
     settings: S40Settings,
     messages: List<MessageEntity>,
     selectedIndex: Int,
-    hasGoogleSession: Boolean = false,
     onSelect: (Int) -> Unit,
     onActivateItem: (Int) -> Unit
 ) {
     val emailCount = messages.count { it.folder == "EMAIL" }
     val draftCount = messages.count { it.folder == "DRAFTS" && it.type.equals("EMAIL", ignoreCase = true) }
-    val gmailSubtitle = when {
-        settings.flightMode -> "Flight mode active"
-        !settings.mobileDataEnabled -> "Mobile data off"
-        hasGoogleSession -> "Signed in • Shared w/ Web"
-        else -> "Inbox & Sign in (mail.google.com)"
+    val smtpReady = com.example.engine.SmtpConfig.fromSettings(settings).isValid()
+    val smtpSubtitle = when {
+        smtpReady -> "${settings.smtpHost} (${settings.smtpSecurity})"
+        else -> "Not configured"
     }
     val items = listOf(
-        Triple("Gmail", gmailSubtitle, Icons.Filled.Email),
-        Triple("Compose Gmail", "Write & send via Gmail", Icons.Filled.Edit),
-        Triple("Google Account", if (hasGoogleSession) "Signed in • Synced w/ Web" else "Sign in once for Gmail & Web", Icons.Filled.Inbox),
-        Triple("Local Mailbox", "$emailCount saved • $draftCount drafts", Icons.Filled.AlternateEmail),
-        Triple("Account status", "Gmail Web + Local Mail", Icons.Filled.Info)
+        Triple("Write mail", if (smtpReady) "Send via SMTP" else "Save locally or set SMTP", Icons.Filled.Edit),
+        Triple("Mailbox", "$emailCount saved", Icons.Filled.Inbox),
+        Triple("Drafts", "$draftCount drafts", Icons.Filled.Email),
+        Triple("SMTP settings", smtpSubtitle, Icons.Filled.Settings)
     )
     val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
     val listState = rememberLazyListState()
@@ -197,16 +193,22 @@ fun MessageFolderScreen(
     messages: List<MessageEntity>,
     settings: S40Settings,
     selectedIndex: Int,
+    filterType: String? = null,
     onSelect: (Int) -> Unit,
     onOpen: (MessageEntity) -> Unit
 ) {
-    val list = messages.filter { it.folder == folder }
+    val list = messages.filter {
+        it.folder == folder && (filterType == null || it.type.equals(filterType, ignoreCase = true))
+    }
     val safeIdx = if (list.isEmpty()) 0 else selectedIndex.coerceIn(0, list.lastIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(safeIdx, list.size) { if (list.isNotEmpty()) listState.ensureVisibleItem(safeIdx) }
-    val df = SimpleDateFormat("dd/MM HH:mm", Locale.US)
-
     if (list.isEmpty()) {
+        val emptyText = if (filterType.equals("EMAIL", ignoreCase = true)) {
+            if (folder == "DRAFTS") "No mail drafts" else "No mail messages"
+        } else {
+            "No messages in $folder"
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -214,7 +216,7 @@ fun MessageFolderScreen(
                 .testTag("msg_folder_empty"),
             contentAlignment = Alignment.Center
         ) {
-            Text("No messages in $folder", fontSize = 13.sp, color = settings.theme.textSecondary)
+            Text(emptyText, fontSize = 13.sp, color = settings.theme.textSecondary)
         }
     } else {
         LazyColumn(
@@ -243,7 +245,7 @@ fun MessageFolderScreen(
                 S40ListRow(
                     title = titlePrefix + msg.senderOrRecipient.ifBlank { "(No recipient)" },
                     subtitle = preview,
-                    trailing = df.format(Date(msg.timestamp)),
+                    trailing = settings.formatDateTime(msg.timestamp, includeYear = false),
                     selected = isSel,
                     theme = settings.theme,
                     fontScale = settings.fontScale,
@@ -295,7 +297,6 @@ fun MessageReadScreen(
         }
         return
     }
-    val df = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
     val hasAttachment = message.attachmentName.isNotBlank() || message.attachmentPath.isNotBlank()
     val isImage = message.attachmentMime.startsWith("image/") ||
         message.attachmentName.endsWith(".jpg", ignoreCase = true) ||
@@ -350,7 +351,7 @@ fun MessageReadScreen(
             color = settings.theme.textPrimary
         )
         Text(
-            text = df.format(Date(message.timestamp)) +
+            text = settings.formatDateTime(message.timestamp, includeYear = true) +
                 if (message.deliveryStatus.isNotBlank()) " • ${message.deliveryStatus}" else "",
             fontSize = 10.5.sp,
             color = settings.theme.textSecondary

@@ -60,6 +60,7 @@ import com.example.model.S40Dialog
 import com.example.model.S40Key
 import com.example.model.S40ProfileId
 import com.example.model.S40Screen
+import com.example.model.SymbolPickerState
 import com.example.model.stringsFor
 import com.example.ui.screens.AccessCodesSettingsScreen
 import com.example.ui.screens.AlarmClockScreen
@@ -120,6 +121,7 @@ import com.example.ui.screens.StandbyScreen
 import com.example.ui.screens.StopwatchScreen
 import com.example.ui.screens.ThemePickerScreen
 import com.example.ui.screens.ToDoListScreen
+import com.example.ui.screens.TonePickerScreen
 import com.example.ui.screens.VoiceRecorderScreen
 import com.example.ui.screens.WallpaperPickerScreen
 import com.example.ui.screens.WifiHotspotManagerScreen
@@ -171,6 +173,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val shareSheetPickingContact by vm.shareSheetPickingContact.collectAsStateWithLifecycle()
     val shareSheetIdx by vm.shareSheetIdx.collectAsStateWithLifecycle()
     val progressOverlay by vm.progressOverlay.collectAsStateWithLifecycle()
+    val simPicker by vm.simPickerPrompt.collectAsStateWithLifecycle()
+    val symbolPicker by vm.symbolPicker.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val inCall by vm.inCall.collectAsStateWithLifecycle()
     val imageEditState by vm.imageEditState.collectAsStateWithLifecycle()
@@ -411,8 +415,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.MainMenu -> buildMainMenuItems(strings, showSimServices).size
             is S40Screen.GoToShortcuts -> 12
             is S40Screen.MessagingHome -> 15
-            is S40Screen.MailHome -> 5
-            is S40Screen.MessageFolder -> messages.count { it.folder == s.folder }
+            is S40Screen.MailHome -> 4
+            is S40Screen.EmailSettings -> 8
+            is S40Screen.MessageFolder -> messages.count {
+                it.folder == s.folder && (s.filterType == null || it.type.equals(s.filterType, ignoreCase = true))
+            }
             is S40Screen.ContactsList -> {
                 if (contactSearch.isBlank()) contacts.size
                 else contacts.count { it.name.contains(contactSearch, true) || it.phone.contains(contactSearch) }
@@ -423,10 +430,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.CallLogList -> callLogs.count { s.filter.equals("ALL", ignoreCase = true) || it.type.equals(s.filter, ignoreCase = true) }
             is S40Screen.CallTimers -> 4
             is S40Screen.DataCounters -> 2
-            is S40Screen.SettingsHome -> 18
+            is S40Screen.SettingsHome -> 19
             is S40Screen.ProfilesList -> S40ProfileId.entries.size
             is S40Screen.ProfileEdit -> 7
             is S40Screen.TonesSettings -> 8
+            is S40Screen.TonePicker -> when (s.kind) {
+                "message", "profile_message" -> com.example.engine.ProfileConfig.MESSAGE_TONES.size
+                else -> com.example.engine.SoundEngine.RINGTONE_NAMES.size
+            }
             is S40Screen.DisplaySettings -> 15
             is S40Screen.DateTimeSettings -> 5
             is S40Screen.ShortcutsSettings -> 6
@@ -434,7 +445,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.RestoreFactory -> 2
             is S40Screen.ThemePicker -> com.example.model.S40ThemePreset.entries.size
             is S40Screen.WallpaperPicker -> com.example.model.S40Wallpaper.entries.size + 1
-            is S40Screen.ConnectivitySettings -> 5
+            is S40Screen.ConnectivitySettings -> 6
             is S40Screen.LocationSettings -> 5
             is S40Screen.BluetoothManager -> 3
             is S40Screen.WifiHotspot -> 4
@@ -443,7 +454,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.CallBarringSettings -> 4
             is S40Screen.PhoneSettings -> 6
             is S40Screen.EnhancementsSettings -> 3
-            is S40Screen.ConfigSettings -> 5
+            is S40Screen.ConfigSettings -> 9
             is S40Screen.SecuritySettings -> 6
             is S40Screen.AccessCodesSettings -> 4
             is S40Screen.SimServices -> vm.currentStkMenu().second.size
@@ -580,12 +591,16 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.VideoPlayer -> {
                 when (key) {
                     S40Key.DPAD_LEFT -> {
-                        videoSeekDeltaMs = -5000
+                        val delta = com.example.nativeos.NokiaNativeBridge.mediaSeekDeltaForKey(false, false)
+                        com.example.nativeos.NokiaNativeBridge.videoSeekBy(delta.toLong())
+                        videoSeekDeltaMs = delta
                         videoSeekSeq += 1
                         true
                     }
                     S40Key.DPAD_RIGHT -> {
-                        videoSeekDeltaMs = 5000
+                        val delta = com.example.nativeos.NokiaNativeBridge.mediaSeekDeltaForKey(true, false)
+                        com.example.nativeos.NokiaNativeBridge.videoSeekBy(delta.toLong())
+                        videoSeekDeltaMs = delta
                         videoSeekSeq += 1
                         true
                     }
@@ -680,22 +695,142 @@ fun S40DisplayHost(vm: S40ViewModel) {
         }
     }
 
-    val openMailAccountDialog: () -> Unit = {
-        val signedIn = vm.hasGoogleLoginSession()
-        vm.showDialog(
-            S40Dialog(
-                title = "Mail account",
-                message = "Gmail WebView: ${if (signedIn) "Signed in (shared w/ Browser)" else "Sign in via Gmail"}\nNokia S40 OS Core: NokiaMailService\nPacket data: ${if (settings.mobileDataEnabled) "On" else "Off"}\nAPN: ${settings.configApn}"
+    vm.activeScreenLongPressAction = { key, isRepeat ->
+        when (screen) {
+            is S40Screen.VideoPlayer -> {
+                when (key) {
+                    S40Key.DPAD_LEFT -> {
+                        val delta = com.example.nativeos.NokiaNativeBridge.mediaSeekDeltaForKey(false, isRepeat)
+                        com.example.nativeos.NokiaNativeBridge.videoSeekBy(delta.toLong())
+                        videoSeekDeltaMs = delta
+                        videoSeekSeq += 1
+                        true
+                    }
+                    S40Key.DPAD_RIGHT -> {
+                        val delta = com.example.nativeos.NokiaNativeBridge.mediaSeekDeltaForKey(true, isRepeat)
+                        com.example.nativeos.NokiaNativeBridge.videoSeekBy(delta.toLong())
+                        videoSeekDeltaMs = delta
+                        videoSeekSeq += 1
+                        true
+                    }
+                    else -> false
+                }
+            }
+            else -> false
+        }
+    }
+
+    val editSmtpField: (Int) -> Unit = { idx ->
+        when (idx.coerceIn(0, 7)) {
+            0 -> vm.showDialog(
+                S40Dialog(
+                    title = "Sender email",
+                    message = "Your email address:",
+                    isInput = true,
+                    inputType = com.example.engine.NokiaInputType.EMAIL,
+                    inputLabel = "Email",
+                    inputInitial = settings.smtpSenderEmail,
+                    onConfirmText = {
+                        val trimmed = it.trim()
+                        if (trimmed.isNotEmpty() && !com.example.nativeos.NokiaNativeBridge.mailIsValidEmail(trimmed)) {
+                            vm.showToast("Invalid email address")
+                        } else {
+                            vm.setSetting("smtp_sender_email", trimmed)
+                        }
+                    }
+                )
             )
-        )
+            1 -> vm.showDialog(
+                S40Dialog(
+                    title = "Sender name",
+                    message = "Display name (optional):",
+                    isInput = true,
+                    inputLabel = "Name",
+                    inputInitial = settings.smtpSenderName,
+                    onConfirmText = { vm.setSetting("smtp_sender_name", com.example.nativeos.NokiaNativeBridge.mailSanitizeHeader(it.trim())) }
+                )
+            )
+            2 -> vm.showDialog(
+                S40Dialog(
+                    title = "SMTP server",
+                    message = "Hostname (e.g. smtp.example.com):",
+                    isInput = true,
+                    inputLabel = "Host",
+                    inputInitial = settings.smtpHost,
+                    onConfirmText = {
+                        val trimmed = it.trim()
+                        if (trimmed.isNotEmpty() && !com.example.nativeos.NokiaNativeBridge.mailIsValidSmtpHost(trimmed)) {
+                            vm.showToast("Invalid SMTP host")
+                        } else {
+                            vm.setSetting("smtp_host", trimmed)
+                        }
+                    }
+                )
+            )
+            3 -> vm.showDialog(
+                S40Dialog(
+                    title = "SMTP port",
+                    message = "Port (587 / 465 / 25):",
+                    isInput = true,
+                    isNumeric = true,
+                    inputLabel = "Port",
+                    inputInitial = settings.smtpPort.toString(),
+                    onConfirmText = {
+                        val parsed = it.trim().toIntOrNull()
+                        if (parsed == null || parsed !in 1..65535) {
+                            vm.showToast("Port must be 1..65535")
+                        } else {
+                            vm.setSetting("smtp_port", parsed.toString())
+                        }
+                    }
+                )
+            )
+            4 -> {
+                val modes = listOf("STARTTLS", "SSL/TLS", "None")
+                val next = modes[(modes.indexOf(settings.smtpSecurity).coerceAtLeast(0) + 1) % modes.size]
+                val prevDefault = com.example.nativeos.NokiaNativeBridge.mailDefaultPort(
+                    com.example.nativeos.NokiaNativeBridge.smtpSecurityMode(settings.smtpSecurity)
+                )
+                val nextDefault = com.example.nativeos.NokiaNativeBridge.mailDefaultPort(
+                    com.example.nativeos.NokiaNativeBridge.smtpSecurityMode(next)
+                )
+                vm.setSetting("smtp_security", next)
+                if (settings.smtpPort == prevDefault) {
+                    vm.setSetting("smtp_port", nextDefault.toString())
+                }
+            }
+            5 -> vm.showDialog(
+                S40Dialog(
+                    title = "SMTP username",
+                    message = "Leave blank to use sender email:",
+                    isInput = true,
+                    inputType = com.example.engine.NokiaInputType.EMAIL,
+                    inputLabel = "Username",
+                    inputInitial = settings.smtpUsername,
+                    onConfirmText = { vm.setSetting("smtp_username", com.example.nativeos.NokiaNativeBridge.mailSanitizeHeader(it.trim())) }
+                )
+            )
+            6 -> vm.showDialog(
+                S40Dialog(
+                    title = "SMTP password",
+                    message = "Password / App password:",
+                    isInput = true,
+                    isPassword = true,
+                    inputType = com.example.engine.NokiaInputType.PASSWORD,
+                    inputLabel = "Password",
+                    inputInitial = settings.smtpPassword,
+                    onConfirmText = { vm.setSetting("smtp_password", it) }
+                )
+            )
+            else -> vm.testSmtpConnection()
+        }
     }
     val activateMailItem: (Int) -> Unit = { idx ->
-        when (idx.coerceIn(0, 4)) {
-            0 -> vm.openGmailInbox()
-            1 -> vm.openGmailCompose()
-            2 -> vm.openGoogleAccount()
-            3 -> vm.navigateTo(S40Screen.MessageFolder("EMAIL"))
-            else -> openMailAccountDialog()
+        when (idx.coerceIn(0, 3)) {
+            0 -> vm.navigateTo(S40Screen.MessageCompose("EMAIL"))
+            1 -> vm.navigateTo(S40Screen.MessageFolder("EMAIL", filterType = "EMAIL"))
+            2 -> vm.navigateTo(S40Screen.MessageFolder("DRAFTS", filterType = "EMAIL"))
+            else -> vm.navigateTo(S40Screen.EmailSettings)
         }
     }
 
@@ -727,17 +862,28 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     vm.setContextMenu(
                         listOf(
                             ContextOption("open", "Open") { activateMailItem(selectedIndex) },
-                            ContextOption("gmail", "Open Gmail") { vm.openGmailInbox() },
-                            ContextOption("compose_gmail", "Compose Gmail") { vm.openGmailCompose() },
-                            ContextOption("google_acc", "Google Account") { vm.openGoogleAccount() },
-                            ContextOption("write", "Write local mail") { vm.navigateTo(S40Screen.MessageCompose("EMAIL")) },
-                            ContextOption("mailbox", "Local Mailbox") { vm.navigateTo(S40Screen.MessageFolder("EMAIL")) },
-                            ContextOption("drafts", "Mail drafts") { vm.navigateTo(S40Screen.MessageFolder("DRAFTS")) },
-                            ContextOption("status", "Account status") { openMailAccountDialog() }
+                            ContextOption("write", "Write mail") { vm.navigateTo(S40Screen.MessageCompose("EMAIL")) },
+                            ContextOption("mailbox", "Mailbox") { vm.navigateTo(S40Screen.MessageFolder("EMAIL", filterType = "EMAIL")) },
+                            ContextOption("drafts", "Drafts") { vm.navigateTo(S40Screen.MessageFolder("DRAFTS", filterType = "EMAIL")) },
+                            ContextOption("smtp", "SMTP settings") { vm.navigateTo(S40Screen.EmailSettings) },
+                            ContextOption("test", "Test SMTP") { vm.testSmtpConnection() }
                         )
                     )
                 } else {
                     activateMailItem(selectedIndex)
+                }
+            }
+            is S40Screen.EmailSettings -> {
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        listOf(
+                            ContextOption("edit", if (selectedIndex == 7) "Test SMTP" else "Edit") { editSmtpField(selectedIndex) },
+                            ContextOption("test", "Test connection") { vm.testSmtpConnection() },
+                            ContextOption("clear_pw", "Clear password") { vm.setSetting("smtp_password", "") }
+                        )
+                    )
+                } else {
+                    editSmtpField(selectedIndex)
                 }
             }
             is S40Screen.MessagingHome -> {
@@ -751,7 +897,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 screens.getOrNull(selectedIndex.coerceIn(0, screens.lastIndex))?.let { vm.navigateTo(it) }
             }
             is S40Screen.MessageFolder -> {
-                val list = messages.filter { it.folder == s.folder }
+                val isMailFiltered = s.filterType.equals("EMAIL", ignoreCase = true)
+                val list = messages.filter {
+                    it.folder == s.folder && (s.filterType == null || it.type.equals(s.filterType, ignoreCase = true))
+                }
                 val msg = list.getOrNull(selectedIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0)))
                 if (isLeftSoft) {
                     vm.setContextMenu(
@@ -765,14 +914,20 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 }
                                 if (msg.senderOrRecipient.isNotBlank()) {
                                     add(ContextOption("reply", "Reply") { vm.replyToMessage(msg) })
-                                    add(ContextOption("call", "Call ${msg.senderOrRecipient}") { vm.placeCall(msg.senderOrRecipient) })
+                                    if (!msg.type.equals("EMAIL", ignoreCase = true)) {
+                                        add(ContextOption("call", "Call ${msg.senderOrRecipient}") { vm.placeCall(msg.senderOrRecipient) })
+                                    }
                                 }
                                 add(ContextOption("fwd", "Forward") { vm.forwardMessage(msg) })
                                 if (s.folder != "SAVED") {
                                     add(ContextOption("save_folder", "Move to Saved") { vm.moveMessageToSaved(msg) })
                                 }
                                 add(ContextOption("del", "Delete") { vm.deleteMessage(msg) })
-                                add(ContextOption("clr", "Delete all") { vm.clearMessageFolder(s.folder) })
+                                add(ContextOption("clr", "Delete all") {
+                                    if (isMailFiltered) vm.clearEmailFolder(s.folder) else vm.clearMessageFolder(s.folder)
+                                })
+                            } else if (isMailFiltered) {
+                                add(ContextOption("new_mail", "Write mail") { vm.navigateTo(S40Screen.MessageCompose("EMAIL")) })
                             } else {
                                 add(ContextOption("new_sms", "Create message") { vm.navigateTo(S40Screen.MessageCompose("SMS")) })
                                 add(ContextOption("new_mms", "Create MMS") { vm.navigateTo(S40Screen.MessageCompose("MMS")) })
@@ -872,7 +1027,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 val filtered = callLogs.filter { s.filter.equals("ALL", ignoreCase = true) || it.type.equals(s.filter, ignoreCase = true) }
                 val entry = filtered.getOrNull(selectedIndex.coerceIn(0, (filtered.size - 1).coerceAtLeast(0)))
                 if (isLeftSoft) {
-                    val df = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US)
                     vm.setContextMenu(
                         buildList {
                             if (entry != null) {
@@ -908,7 +1062,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     vm.showDialog(
                                         S40Dialog(
                                             title = "Call details",
-                                            message = "Name: ${entry.name}\nNumber: ${entry.number}\nType: ${entry.type.lowercase().replaceFirstChar { it.uppercase() }}\nTime: ${df.format(java.util.Date(entry.timestamp))}$durLine"
+                                            message = "Name: ${entry.name}\nNumber: ${entry.number}\nType: ${entry.type.lowercase().replaceFirstChar { it.uppercase() }}\nTime: ${settings.formatShortDateTime(entry.timestamp, withYear = true)}$durLine"
                                         )
                                     )
                                 })
@@ -950,6 +1104,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     { vm.navigateTo(S40Screen.ConnectivitySettings) },
                     { vm.navigateTo(S40Screen.LocationSettings) },
                     { vm.navigateTo(S40Screen.CallSettings) },
+                    { vm.navigateTo(S40Screen.DualSimSettings) },
                     { vm.navigateTo(S40Screen.PhoneSettings) },
                     { vm.navigateTo(S40Screen.EnhancementsSettings) },
                     { vm.navigateTo(S40Screen.ConfigSettings) },
@@ -1144,10 +1299,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             })
                             add(ContextOption("restart", "Restart") { videoRestartTrigger += 1 })
                             add(ContextOption("fwd", "Seek +10s") {
+                                com.example.nativeos.NokiaNativeBridge.videoSeekBy(10_000L)
                                 videoSeekDeltaMs = 10_000
                                 videoSeekSeq += 1
                             })
                             add(ContextOption("back", "Seek -10s") {
+                                com.example.nativeos.NokiaNativeBridge.videoSeekBy(-10_000L)
                                 videoSeekDeltaMs = -10_000
                                 videoSeekSeq += 1
                             })
@@ -1206,8 +1363,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             add(ContextOption("prev", "Previous track") { vm.nextMusicTrack(-1) })
                             add(ContextOption("rpt", "Repeat: ${if (media.repeatOn) "ON" else "OFF"}") { vm.toggleRepeat() })
                             add(ContextOption("shf", "Shuffle: ${if (media.shuffleOn) "ON" else "OFF"}") { vm.toggleShuffle() })
-                            add(ContextOption("imp", "Import audio") { launchPicker(S40PickKind.AUDIO, folder = "Music") })
-                            add(ContextOption("eq", "Equalizer") { vm.navigateTo(S40Screen.EqualizerSettings) })
                             add(ContextOption("files", "Music folder") { vm.navigateTo(S40Screen.FileManagerFolder("Music")) })
                             if (activeAudio != null) {
                                 add(ContextOption("share", "Share") { vm.shareFile(activeAudio) })
@@ -1332,13 +1487,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     add(ContextOption("call_sender", "Call ${msg.senderOrRecipient}") { vm.placeCall(msg.senderOrRecipient) })
                                 }
                                 add(ContextOption("details", "Message details") {
-                                    val df = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
                                     val attLine = if (hasAtt) "\nAttachment: ${msg.attachmentName} (${msg.attachmentSizeKb} KB)" else ""
                                     val simLine = if (msg.simSlot.isNotBlank()) "\nSIM: ${msg.simSlot}" else ""
                                     vm.showDialog(
                                         S40Dialog(
                                             "Message details",
-                                            "Type: ${msg.type}\nPartner: ${msg.senderOrRecipient}\nStatus: ${msg.deliveryStatus}\nTime: ${df.format(java.util.Date(msg.timestamp))}$simLine$attLine"
+                                            "Type: ${msg.type}\nPartner: ${msg.senderOrRecipient}\nStatus: ${msg.deliveryStatus}\nTime: ${settings.formatDateTime(msg.timestamp, includeYear = true)}$simLine$attLine"
                                         )
                                     )
                                 })
@@ -1562,9 +1716,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 add(ContextOption("slideshow", "Slideshow") { vm.openSlideshow(f?.id, galleryImages) })
                             }
                             add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
-                            add(ContextOption("imp_img", "Import photo") { launchPicker(S40PickKind.IMAGE, folder = "Images") })
-                            add(ContextOption("imp_vid", "Import video") { launchPicker(S40PickKind.VIDEO, folder = "Videos") })
-                            add(ContextOption("imp_media", "Import photo/video") { launchPicker(S40PickKind.MEDIA) })
                             add(ContextOption("files", "Open Files") { vm.navigateTo(S40Screen.FileManagerHome) })
                             if (f != null && (f.folder == "Images" || f.folder == "Graphics" || f.mimeType.startsWith("image/")) && f.resourceKey.isNotEmpty() && f.resourceKey != "camera_vga_black") {
                                 add(ContextOption("edit_img", "Edit photo") { vm.openImageEditor(f) })
@@ -1808,7 +1959,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 }
                                 add(ContextOption("det_dir", "Details") {
                                     val stLabel = if (dirEntry.storage == "MemoryCard") (sdCard?.label ?: "Memory card") else "Phone memory"
-                                    val dateText = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US).format(java.util.Date(dirEntry.modifiedAt))
+                                    val dateText = settings.formatDateTime(dirEntry.modifiedAt, includeYear = true)
                                     vm.showDialog(
                                         S40Dialog(
                                             dirEntry.name,
@@ -1898,7 +2049,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     )
                                 })
                                 add(ContextOption("det", "Details") {
-                                    val dateText = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US).format(java.util.Date(f.createdAt))
+                                    val dateText = settings.formatDateTime(f.createdAt, includeYear = true)
                                     val stLabel = if (f.storage == "MemoryCard") (sdCard?.label ?: "Memory card") else "Phone memory"
                                     val locLabel = if (FileStorageEngine.sanitizeFolderPath(f.folder).isEmpty()) "Root /" else FileStorageEngine.sanitizeFolderPath(f.folder)
                                     vm.showDialog(
@@ -2293,48 +2444,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         .ifBlank { browserFocusHighlight.href }
                     val activeLinkLabel = browserPointerState.hoveredLabel
                         .ifBlank { browserFocusHighlight.label }
-                    if (s.isMailApp) {
-                        vm.setContextMenu(
-                            buildList {
-                                add(ContextOption("gmail_compose", "Compose Gmail") {
-                                    vm.setBrowserUrl(com.example.nativeos.NokiaNativeBridge.composeGmailUrl())
-                                })
-                                add(ContextOption("gmail_inbox", "Gmail Inbox") {
-                                    vm.setBrowserUrl(com.example.nativeos.NokiaNativeBridge.GMAIL_INBOX_URL)
-                                })
-                                add(ContextOption("google_account", "Google Account") {
-                                    vm.setBrowserUrl(com.example.nativeos.NokiaNativeBridge.GOOGLE_ACCOUNT_URL)
-                                })
-                                add(ContextOption("local_mail", "Local Mailbox") {
-                                    vm.navigateTo(S40Screen.MessageFolder("EMAIL"))
-                                })
-                                add(ContextOption("open_in_browser", "Open in Browser") {
-                                    vm.navigateTo(S40Screen.WebBrowserView(browserUrl, isMailApp = false))
-                                })
-                                if (com.example.platform.NokiaClipboard.hasText() && browserPointerState.hoveredIsEditable) {
-                                    add(ContextOption("paste_page", "Paste") { vm.requestBrowserPasteIntoPage() })
-                                }
-                                if (browserSelectionState.hasSelection) {
-                                    add(ContextOption("copy_sel", "Copy Selected Text") { vm.requestBrowserCopySelectedText() })
-                                }
-                                if (browserPageInfo.isLoading) {
-                                    add(ContextOption("stop", "Stop loading") { vm.triggerBrowserStop() })
-                                } else {
-                                    add(ContextOption("reload", "Reload Gmail") { vm.triggerBrowserReload() })
-                                }
-                                add(ContextOption("back", "Back page") { vm.triggerBrowserBack() })
-                                add(
-                                    ContextOption(
-                                        "ptr_mode",
-                                        if (browserPointerState.isVisible) "Arrow cursor: On" else "Arrow cursor: Off"
-                                    ) { vm.toggleBrowserPointerMode() }
-                                )
-                                add(ContextOption("zin", "Zoom + (#)") { vm.adjustBrowserZoom(+15) })
-                                add(ContextOption("zout", "Zoom - (*)") { vm.adjustBrowserZoom(-15) })
-                                add(ContextOption("clr", "Sign out / Clear cookies") { vm.clearBrowsingData() })
-                            }
-                        )
-                    } else {
+                    run {
                         vm.setContextMenu(
                             buildList {
                                 add(ContextOption("share_url", "Share Page URL") {
@@ -2653,27 +2763,44 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.TonesSettings -> {
                 when (selectedIndex.coerceIn(0, 7)) {
-                    0 -> {
-                        val list = com.example.engine.SoundEngine.RINGTONE_NAMES
-                        val next = list[(list.indexOf(settings.effectiveRingtone).coerceAtLeast(0) + 1) % list.size]
-                        vm.setSetting("ringtone", next)
-                        vm.soundEngine.playRingtone(next, settings.effectiveRingVolume.coerceAtLeast(2), ringingType = settings.effectiveRingingType)
-                    }
+                    0 -> vm.navigateTo(S40Screen.TonePicker("ringtone"))
                     1 -> vm.setSetting("ring_volume", ((settings.effectiveRingVolume + 1) % 6).toString())
                     2 -> {
                         val types = com.example.engine.ProfileConfig.RINGING_TYPES
                         vm.setSetting("ringing_type", types[(types.indexOf(settings.effectiveRingingType).coerceAtLeast(0) + 1) % types.size])
                     }
                     3 -> vm.setSetting("vibrating_alert", (!settings.effectiveVibrate).toString())
-                    4 -> {
-                        val tones = com.example.engine.ProfileConfig.MESSAGE_TONES
-                        val next = tones[(tones.indexOf(settings.effectiveMessageTone).coerceAtLeast(0) + 1) % tones.size]
-                        vm.setSetting("message_tone", next)
-                        if (next != "Silent") vm.soundEngine.playSmsAlert(false, settings.effectiveVibrate, next)
-                    }
+                    4 -> vm.navigateTo(S40Screen.TonePicker("message"))
                     5 -> vm.setSetting("keypad_tone_level", ((settings.effectiveKeypadTone + 1) % 4).toString())
                     6 -> vm.setSetting("warning_tones", (!settings.effectiveWarningTones).toString())
                     7 -> vm.setSetting("haptic_feedback", (!settings.hapticFeedback).toString())
+                }
+            }
+            is S40Screen.TonePicker -> {
+                val tones = when (s.kind) {
+                    "message", "profile_message" -> com.example.engine.ProfileConfig.MESSAGE_TONES
+                    else -> com.example.engine.SoundEngine.RINGTONE_NAMES
+                }
+                val chosen = tones.getOrNull(selectedIndex.coerceIn(0, (tones.size - 1).coerceAtLeast(0)))
+                if (chosen != null) {
+                    vm.soundEngine.stopMelody()
+                    when (s.kind) {
+                        "message" -> vm.setSetting("message_tone", chosen)
+                        "profile_message" -> {
+                            val prof = S40ProfileId.fromId(s.targetId)
+                            vm.updateProfileDraft(prof) { it.copy(messageTone = chosen) }
+                        }
+                        "profile_ringtone" -> {
+                            val prof = S40ProfileId.fromId(s.targetId)
+                            vm.updateProfileDraft(prof) { it.copy(ringtone = chosen) }
+                        }
+                        "alarm" -> {
+                            val alarmId = s.targetId.toLongOrNull()
+                            alarms.find { it.id == alarmId }?.let { vm.saveAlarm(it.copy(ringtone = chosen)) }
+                        }
+                        else -> vm.setSetting("ringtone", chosen)
+                    }
+                    vm.navigateBack()
                 }
             }
             is S40Screen.DisplaySettings -> {
@@ -2892,10 +3019,19 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             !simInfo.hasReadySim -> simInfo.operatorLabel.ifBlank { "No SIM" }
                             else -> simInfo.operatorLabel.ifBlank { "No service" }
                         }
+                        val dualLine = buildString {
+                            append("Mode: ${settings.dualSimMode}")
+                            if (simInfo.sim1Ready || simInfo.sim2Ready) {
+                                append("\nSIM 1: ${vm.displaySimLabel(1, settings, simInfo)}")
+                                if (simInfo.sim2Ready || settings.dualSimMode != "SIM 1 only") {
+                                    append("\nSIM 2: ${if (simInfo.sim2Ready) vm.displaySimLabel(2, settings, simInfo) else "Empty"}")
+                                }
+                            }
+                        }
                         vm.showDialog(
                             S40Dialog(
                                 title = "SIM & network",
-                                message = "Status: $simLabel\nSignal: ${radioState.signalBars}/4 bars\nNetwork: ${radioState.networkLabel.ifBlank { "None" }}\nBattery: ${if (radioState.batteryPercent >= 0) "${radioState.batteryPercent}%" else "Unknown"}"
+                                message = "Status: $simLabel\n$dualLine\nSignal: ${radioState.signalBars}/4 bars\nNetwork: ${radioState.networkLabel.ifBlank { "None" }}\nBattery: ${if (radioState.batteryPercent >= 0) "${radioState.batteryPercent}%" else "Unknown"}"
                             )
                         )
                     }
@@ -2914,20 +3050,46 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.ConfigSettings -> {
-                when (selectedIndex.coerceIn(0, 4)) {
+                when (selectedIndex.coerceIn(0, 8)) {
                     0 -> {
                         val cfgs = listOf("Nokia Personal", "Carrier Default", "Custom Profile")
                         vm.setSetting("config_default_name", cfgs[(cfgs.indexOf(settings.configDefaultName).coerceAtLeast(0) + 1) % cfgs.size])
                     }
-                    1 -> vm.showDialog(S40Dialog("Access point", "Packet data APN:", isInput = true, inputLabel = "APN", inputInitial = settings.configApn, onConfirmText = {
-                        vm.setSetting("config_apn", it.ifBlank { "internet" })
+                    1 -> vm.showDialog(S40Dialog("Access point", "Packet data APN:", isInput = true, inputLabel = "APN", inputInitial = settings.configApn, onConfirmText = { raw ->
+                        val cleaned = raw.trim()
+                        if (com.example.nativeos.NokiaNativeBridge.settingsIsValidApn(cleaned)) {
+                            vm.setSetting("config_apn", cleaned)
+                        } else {
+                            vm.showToast("Invalid APN name")
+                        }
                     }))
-                    2 -> {
+                    2 -> vm.showDialog(S40Dialog("Proxy server", "Optional host or IP:", isInput = true, inputLabel = "Host", inputInitial = settings.configProxy, onConfirmText = { raw ->
+                        vm.setSetting("config_proxy", raw.trim())
+                    }))
+                    3 -> vm.showDialog(S40Dialog("Proxy port", "0 to disable (1-65535):", isInput = true, isNumeric = true, inputLabel = "Port", inputInitial = settings.configProxyPort.toString(), onConfirmText = { raw ->
+                        val parsed = raw.trim().toIntOrNull()
+                        if (parsed != null && com.example.nativeos.NokiaNativeBridge.settingsIsValidProxyPort(parsed)) {
+                            vm.setSetting("config_proxy_port", parsed.toString())
+                        } else {
+                            vm.showToast("Port must be 0–65535")
+                        }
+                    }))
+                    4 -> vm.showDialog(S40Dialog("APN username", "Optional username:", isInput = true, inputLabel = "Username", inputInitial = settings.configApnUser, onConfirmText = { raw ->
+                        vm.setSetting("config_apn_user", raw.trim())
+                    }))
+                    5 -> {
+                        val auths = listOf("None", "PAP", "CHAP")
+                        vm.setSetting("config_apn_auth", auths[(auths.indexOf(settings.configApnAuth).coerceAtLeast(0) + 1) % auths.size])
+                    }
+                    6 -> {
                         val engines = listOf("Chromium WebView", "Nokia Proxy", "Lite Data")
                         vm.setSetting("config_preferred_browser", engines[(engines.indexOf(settings.configPreferredBrowser).coerceAtLeast(0) + 1) % engines.size])
                     }
-                    3 -> vm.setSetting("config_tls_required", (!settings.configTlsRequired).toString())
-                    4 -> vm.showToast("Configuration activated for all apps")
+                    7 -> vm.setSetting("config_tls_required", (!settings.configTlsRequired).toString())
+                    8 -> {
+                        val nextActive = !settings.configActive
+                        vm.setSetting("config_active", nextActive.toString())
+                    }
                 }
             }
             is S40Screen.SecuritySettings -> {
@@ -3053,12 +3215,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     val prof = S40ProfileId.fromId(s.profileId)
                     val curCfg = profileDraft?.takeIf { it.first == prof }?.second ?: settings.profileConfig(prof)
                     when (selectedIndex.coerceIn(0, 6)) {
-                        0 -> {
-                            val list = com.example.engine.SoundEngine.RINGTONE_NAMES
-                            val next = list[(list.indexOf(curCfg.ringtone).coerceAtLeast(0) + 1) % list.size]
-                            vm.updateProfileDraft(prof) { it.copy(ringtone = next) }
-                            vm.soundEngine.playRingtone(next, curCfg.ringVolume.coerceAtLeast(2))
-                        }
+                        0 -> vm.navigateTo(S40Screen.TonePicker("profile_ringtone", prof.id))
                         1 -> {
                             val types = com.example.engine.ProfileConfig.RINGING_TYPES
                             val next = types[(types.indexOf(curCfg.ringingType).coerceAtLeast(0) + 1) % types.size]
@@ -3071,12 +3228,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             else vm.soundEngine.stopMelody()
                         }
                         3 -> vm.updateProfileDraft(prof) { it.copy(vibratingAlert = !it.vibratingAlert) }
-                        4 -> {
-                            val tones = com.example.engine.ProfileConfig.MESSAGE_TONES
-                            val next = tones[(tones.indexOf(curCfg.messageTone).coerceAtLeast(0) + 1) % tones.size]
-                            vm.updateProfileDraft(prof) { it.copy(messageTone = next) }
-                            if (next != "Silent") vm.soundEngine.playSmsAlert(false, curCfg.vibratingAlert, next)
-                        }
+                        4 -> vm.navigateTo(S40Screen.TonePicker("profile_message", prof.id))
                         5 -> vm.updateProfileDraft(prof) { it.copy(keypadToneLevel = (it.keypadToneLevel + 1) % 4) }
                         6 -> vm.updateProfileDraft(prof) { it.copy(warningTones = !it.warningTones) }
                     }
@@ -3151,10 +3303,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     )
                                 })
                                 add(ContextOption("tone", "Tone: ${selectedAlarm.ringtone}") {
-                                    val tones = com.example.engine.SoundEngine.RINGTONE_NAMES
-                                    val next = tones[(tones.indexOf(selectedAlarm.ringtone).coerceAtLeast(0) + 1) % tones.size]
-                                    vm.saveAlarm(selectedAlarm.copy(ringtone = next))
-                                    vm.showToast("Alarm tone: $next")
+                                    vm.navigateTo(S40Screen.TonePicker("alarm", selectedAlarm.id.toString()))
                                 })
                                 add(ContextOption("test", "Test ring") {
                                     vm.soundEngine.playRingtone(selectedAlarm.ringtone, settings.effectiveRingVolume.coerceAtLeast(3), loop = false, vibrateOn = true)
@@ -3468,7 +3617,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
     ) {
         val isFullScreenGame = screen is S40Screen.J2meRunner && inCall == null
-        val hasBottomSheetOverlay = contextMenu.isNotEmpty() || dialog != null || pendingPerm != null || usbPromptVisible || shareSheetRequest != null || installOverlay != null
+        val hasBottomSheetOverlay = symbolPicker != null || simPicker != null || contextMenu.isNotEmpty() || dialog != null || pendingPerm != null || usbPromptVisible || shareSheetRequest != null || installOverlay != null
         val showSoftkeyBar = (bootState == S40BootState.STANDBY && (!isFullScreenGame || hasBottomSheetOverlay)) ||
             ((bootState == S40BootState.RECOVERY || bootState == S40BootState.CRASH_RECOVERY) && hasBottomSheetOverlay)
 
@@ -3649,15 +3798,30 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     settings = settings,
                                     messages = messages,
                                     selectedIndex = selectedIndex,
-                                    hasGoogleSession = vm.hasGoogleLoginSession(),
                                     onSelect = { vm.setSelectedIndex(it) },
                                     onActivateItem = { activateMailItem(it) }
+                                )
+                                is S40Screen.EmailSettings -> SimpleSettingsListScreen(
+                                    rows = listOf(
+                                        Triple("Sender email", settings.smtpSenderEmail.ifBlank { "Not set" }) { editSmtpField(0) },
+                                        Triple("Sender name", settings.smtpSenderName.ifBlank { "Optional" }) { editSmtpField(1) },
+                                        Triple("SMTP server", settings.smtpHost.ifBlank { "Not set" }) { editSmtpField(2) },
+                                        Triple("Port", settings.smtpPort.toString()) { editSmtpField(3) },
+                                        Triple("Security", settings.smtpSecurity) { editSmtpField(4) },
+                                        Triple("Username", settings.smtpUsername.ifBlank { "Use sender email" }) { editSmtpField(5) },
+                                        Triple("Password", if (settings.smtpPassword.isEmpty()) "Not set" else "••••••") { editSmtpField(6) },
+                                        Triple("Test SMTP", if (com.example.engine.SmtpConfig.fromSettings(settings).isValid()) "Ready" else "Incomplete") { editSmtpField(7) }
+                                    ),
+                                    settings = settings,
+                                    selectedIndex = selectedIndex,
+                                    onSelect = { vm.setSelectedIndex(it) }
                                 )
                                 is S40Screen.MessageFolder -> MessageFolderScreen(
                                     folder = cur.folder,
                                     messages = messages,
                                     settings = settings,
                                     selectedIndex = selectedIndex,
+                                    filterType = cur.filterType,
                                     onSelect = { vm.setSelectedIndex(it) },
                                     onOpen = { vm.openMessageFromFolder(it) }
                                 )
@@ -3875,10 +4039,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     SimpleSettingsListScreen(
                                         rows = listOf(
                                             Triple("Ringing tone", cfg.ringtone) {
-                                                val list = com.example.engine.SoundEngine.RINGTONE_NAMES
-                                                val next = list[(list.indexOf(cfg.ringtone).coerceAtLeast(0) + 1) % list.size]
-                                                vm.updateProfileDraft(prof) { it.copy(ringtone = next) }
-                                                vm.soundEngine.playRingtone(next, cfg.ringVolume.coerceAtLeast(2))
+                                                vm.navigateTo(S40Screen.TonePicker("profile_ringtone", prof.id))
                                             },
                                             Triple("Ringing type", cfg.ringingType) {
                                                 val types = com.example.engine.ProfileConfig.RINGING_TYPES
@@ -3895,10 +4056,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                                 vm.updateProfileDraft(prof) { it.copy(vibratingAlert = !it.vibratingAlert) }
                                             },
                                             Triple("Message alert tone", cfg.messageTone) {
-                                                val tones = com.example.engine.ProfileConfig.MESSAGE_TONES
-                                                val next = tones[(tones.indexOf(cfg.messageTone).coerceAtLeast(0) + 1) % tones.size]
-                                                vm.updateProfileDraft(prof) { it.copy(messageTone = next) }
-                                                if (next != "Silent") vm.soundEngine.playSmsAlert(false, cfg.vibratingAlert, next)
+                                                vm.navigateTo(S40Screen.TonePicker("profile_message", prof.id))
                                             },
                                             Triple("Keypad tones", if (cfg.keypadToneLevel == 0) "Off" else "Level ${cfg.keypadToneLevel}") {
                                                 vm.updateProfileDraft(prof) { it.copy(keypadToneLevel = (it.keypadToneLevel + 1) % 4) }
@@ -3915,10 +4073,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 is S40Screen.TonesSettings -> SimpleSettingsListScreen(
                                     rows = listOf(
                                         Triple("Ringtone", settings.effectiveRingtone) {
-                                            val list = com.example.engine.SoundEngine.RINGTONE_NAMES
-                                            val next = list[(list.indexOf(settings.effectiveRingtone).coerceAtLeast(0) + 1) % list.size]
-                                            vm.setSetting("ringtone", next)
-                                            vm.soundEngine.playRingtone(next, settings.effectiveRingVolume.coerceAtLeast(2), ringingType = settings.effectiveRingingType)
+                                            vm.navigateTo(S40Screen.TonePicker("ringtone"))
                                         },
                                         Triple("Ring volume", "${settings.effectiveRingVolume}/5") {
                                             vm.setSetting("ring_volume", ((settings.effectiveRingVolume + 1) % 6).toString())
@@ -3931,10 +4086,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             vm.setSetting("vibrating_alert", (!settings.effectiveVibrate).toString())
                                         },
                                         Triple("Message alert tone", settings.effectiveMessageTone) {
-                                            val tones = com.example.engine.ProfileConfig.MESSAGE_TONES
-                                            val next = tones[(tones.indexOf(settings.effectiveMessageTone).coerceAtLeast(0) + 1) % tones.size]
-                                            vm.setSetting("message_tone", next)
-                                            if (next != "Silent") vm.soundEngine.playSmsAlert(false, settings.effectiveVibrate, next)
+                                            vm.navigateTo(S40Screen.TonePicker("message"))
                                         },
                                         Triple("Keypad tones", if (settings.effectiveKeypadTone == 0) "Off" else "Level ${settings.effectiveKeypadTone}") {
                                             vm.setSetting("keypad_tone_level", ((settings.effectiveKeypadTone + 1) % 4).toString())
@@ -3950,6 +4102,81 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     onSelect = { vm.setSelectedIndex(it) }
                                 )
+                                is S40Screen.TonePicker -> {
+                                    val tones = when (cur.kind) {
+                                        "message", "profile_message" -> com.example.engine.ProfileConfig.MESSAGE_TONES
+                                        else -> com.example.engine.SoundEngine.RINGTONE_NAMES
+                                    }
+                                    val currentTone = when (cur.kind) {
+                                        "message" -> settings.effectiveMessageTone
+                                        "profile_message" -> {
+                                            val prof = S40ProfileId.fromId(cur.targetId)
+                                            (profileDraft?.takeIf { it.first == prof }?.second ?: settings.profileConfig(prof)).messageTone
+                                        }
+                                        "profile_ringtone" -> {
+                                            val prof = S40ProfileId.fromId(cur.targetId)
+                                            (profileDraft?.takeIf { it.first == prof }?.second ?: settings.profileConfig(prof)).ringtone
+                                        }
+                                        "alarm" -> {
+                                            val alarmId = cur.targetId.toLongOrNull()
+                                            alarms.find { it.id == alarmId }?.ringtone ?: "Nokia Tune"
+                                        }
+                                        else -> settings.effectiveRingtone
+                                    }
+                                    val previewVol = when (cur.kind) {
+                                        "profile_ringtone" -> {
+                                            val prof = S40ProfileId.fromId(cur.targetId)
+                                            (profileDraft?.takeIf { it.first == prof }?.second ?: settings.profileConfig(prof)).ringVolume.coerceAtLeast(2)
+                                        }
+                                        "alarm" -> settings.effectiveRingVolume.coerceAtLeast(3)
+                                        else -> settings.effectiveRingVolume.coerceAtLeast(2)
+                                    }
+                                    TonePickerScreen(
+                                        tones = tones,
+                                        currentTone = currentTone,
+                                        settings = settings,
+                                        selectedIndex = selectedIndex,
+                                        onSelect = { vm.setSelectedIndex(it) },
+                                        onPreview = { tone ->
+                                            when (cur.kind) {
+                                                "message", "profile_message" -> {
+                                                    if (tone == "Silent") vm.soundEngine.stopMelody()
+                                                    else vm.soundEngine.playSmsAlert(false, false, tone)
+                                                }
+                                                else -> {
+                                                    vm.soundEngine.playRingtone(
+                                                        name = tone,
+                                                        volumeLevel = previewVol,
+                                                        loop = false,
+                                                        vibrateOn = false,
+                                                        ringingType = "Ringing"
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onStopPreview = { vm.soundEngine.stopMelody() },
+                                        onChoose = { chosen ->
+                                            vm.soundEngine.stopMelody()
+                                            when (cur.kind) {
+                                                "message" -> vm.setSetting("message_tone", chosen)
+                                                "profile_message" -> {
+                                                    val prof = S40ProfileId.fromId(cur.targetId)
+                                                    vm.updateProfileDraft(prof) { it.copy(messageTone = chosen) }
+                                                }
+                                                "profile_ringtone" -> {
+                                                    val prof = S40ProfileId.fromId(cur.targetId)
+                                                    vm.updateProfileDraft(prof) { it.copy(ringtone = chosen) }
+                                                }
+                                                "alarm" -> {
+                                                    val alarmId = cur.targetId.toLongOrNull()
+                                                    alarms.find { it.id == alarmId }?.let { vm.saveAlarm(it.copy(ringtone = chosen)) }
+                                                }
+                                                else -> vm.setSetting("ringtone", chosen)
+                                            }
+                                            vm.navigateBack()
+                                        }
+                                    )
+                                }
                                 is S40Screen.DisplaySettings -> SimpleSettingsListScreen(
                                     rows = listOf(
                                         Triple("Wallpaper", settings.wallpaperDisplayLabel) { vm.navigateTo(S40Screen.WallpaperPicker) },
@@ -4010,7 +4237,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     onSelect = { vm.setSelectedIndex(it) }
                                 )
                                 is S40Screen.DateTimeSettings -> {
-                                    val curClockText = java.text.SimpleDateFormat(if (settings.time24h) "HH:mm" else "hh:mm a", java.util.Locale.US).apply {
+                                    val curClockText = java.text.SimpleDateFormat(if (settings.time24h) "HH:mm" else "h:mm a", java.util.Locale.US).apply {
                                         timeZone = runCatching { java.util.TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
                                     }.format(java.util.Date(nowMillis))
                                     SimpleSettingsListScreen(
@@ -4349,10 +4576,19 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                                 !simInfo.hasReadySim -> simInfo.operatorLabel.ifBlank { "No SIM" }
                                                 else -> simInfo.operatorLabel.ifBlank { "No service" }
                                             }
+                                            val dualLine = buildString {
+                                                append("Mode: ${settings.dualSimMode}")
+                                                if (simInfo.sim1Ready || simInfo.sim2Ready) {
+                                                    append("\nSIM 1: ${vm.displaySimLabel(1, settings, simInfo)}")
+                                                    if (simInfo.sim2Ready || settings.dualSimMode != "SIM 1 only") {
+                                                        append("\nSIM 2: ${if (simInfo.sim2Ready) vm.displaySimLabel(2, settings, simInfo) else "Empty"}")
+                                                    }
+                                                }
+                                            }
                                             vm.showDialog(
                                                 S40Dialog(
                                                     title = "SIM & network",
-                                                    message = "Status: $simLabel\nSignal: ${radioState.signalBars}/4 bars\nNetwork: ${radioState.networkLabel.ifBlank { "None" }}\nBattery: ${if (radioState.batteryPercent >= 0) "${radioState.batteryPercent}%" else "Unknown"}"
+                                                    message = "Status: $simLabel\n$dualLine\nSignal: ${radioState.signalBars}/4 bars\nNetwork: ${radioState.networkLabel.ifBlank { "None" }}\nBattery: ${if (radioState.batteryPercent >= 0) "${radioState.batteryPercent}%" else "Unknown"}"
                                                 )
                                             )
                                         },
@@ -4392,9 +4628,38 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             vm.setSetting("config_default_name", cfgs[(cfgs.indexOf(settings.configDefaultName).coerceAtLeast(0) + 1) % cfgs.size])
                                         },
                                         Triple("Access point", settings.configApn) {
-                                            vm.showDialog(S40Dialog("Access point", "Packet data APN:", isInput = true, inputLabel = "APN", inputInitial = settings.configApn, onConfirmText = {
-                                                vm.setSetting("config_apn", it.ifBlank { "internet" })
+                                            vm.showDialog(S40Dialog("Access point", "Packet data APN:", isInput = true, inputLabel = "APN", inputInitial = settings.configApn, onConfirmText = { raw ->
+                                                val cleaned = raw.trim()
+                                                if (com.example.nativeos.NokiaNativeBridge.settingsIsValidApn(cleaned)) {
+                                                    vm.setSetting("config_apn", cleaned)
+                                                } else {
+                                                    vm.showToast("Invalid APN name")
+                                                }
                                             }))
+                                        },
+                                        Triple("Proxy server", settings.configProxy.ifBlank { "None" }) {
+                                            vm.showDialog(S40Dialog("Proxy server", "Optional host or IP:", isInput = true, inputLabel = "Host", inputInitial = settings.configProxy, onConfirmText = { raw ->
+                                                vm.setSetting("config_proxy", raw.trim())
+                                            }))
+                                        },
+                                        Triple("Proxy port", if (settings.configProxyPort > 0) settings.configProxyPort.toString() else "None") {
+                                            vm.showDialog(S40Dialog("Proxy port", "0 to disable (1-65535):", isInput = true, isNumeric = true, inputLabel = "Port", inputInitial = settings.configProxyPort.toString(), onConfirmText = { raw ->
+                                                val parsed = raw.trim().toIntOrNull()
+                                                if (parsed != null && com.example.nativeos.NokiaNativeBridge.settingsIsValidProxyPort(parsed)) {
+                                                    vm.setSetting("config_proxy_port", parsed.toString())
+                                                } else {
+                                                    vm.showToast("Port must be 0–65535")
+                                                }
+                                            }))
+                                        },
+                                        Triple("APN username", settings.configApnUser.ifBlank { "None" }) {
+                                            vm.showDialog(S40Dialog("APN username", "Optional username:", isInput = true, inputLabel = "Username", inputInitial = settings.configApnUser, onConfirmText = { raw ->
+                                                vm.setSetting("config_apn_user", raw.trim())
+                                            }))
+                                        },
+                                        Triple("Auth type", settings.configApnAuth) {
+                                            val auths = listOf("None", "PAP", "CHAP")
+                                            vm.setSetting("config_apn_auth", auths[(auths.indexOf(settings.configApnAuth).coerceAtLeast(0) + 1) % auths.size])
                                         },
                                         Triple("Preferred browser", settings.configPreferredBrowser) {
                                             val engines = listOf("Chromium WebView", "Nokia Proxy", "Lite Data")
@@ -4403,8 +4668,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         Triple("HTTPS / TLS", if (settings.configTlsRequired) "Required" else "Optional") {
                                             vm.setSetting("config_tls_required", (!settings.configTlsRequired).toString())
                                         },
-                                        Triple("Activate in all apps", "Apply") {
-                                            vm.showToast("Configuration activated for all apps")
+                                        Triple("Profile active", if (settings.configActive) "On" else "Off") {
+                                            vm.setSetting("config_active", (!settings.configActive).toString())
                                         }
                                     ),
                                     settings = settings,
@@ -4799,7 +5064,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 is S40Screen.MusicPlayer -> MusicPlayerScreen(
                                     media = media,
                                     musicFiles = files.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) },
-                                    settings = settings
+                                    settings = settings,
+                                    onPrev = { vm.nextMusicTrack(-1) },
+                                    onTogglePlay = { vm.toggleMusicPlay() },
+                                    onNext = { vm.nextMusicTrack(+1) }
                                 )
                                 is S40Screen.EqualizerSettings -> SimpleSettingsListScreen(
                                     rows = listOf("Normal", "Pop", "Rock", "Jazz", "Classical", "Bass Boost").map { p ->
@@ -5181,6 +5449,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         onDismiss = { vm.closeContextMenu() }
                     )
                 }
+                simPicker?.let { picker ->
+                    S40DualSimPickerOverlay(
+                        picker = picker,
+                        theme = settings.theme,
+                        onSelect = { idx -> vm.selectSimPickerOption(idx) },
+                        onDismiss = { vm.dismissSimPicker() }
+                    )
+                }
                 S40DialogOverlay(
                     dialog = dialog,
                     inputText = dialogInput,
@@ -5192,6 +5468,18 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     onConfirm = { vm.confirmDialog() },
                     onDismiss = { vm.dismissDialog() }
                 )
+                symbolPicker?.let { picker ->
+                    S40SymbolPickerOverlay(
+                        state = picker,
+                        emojis = com.example.engine.InputEngine.emojiPalette,
+                        symbols = com.example.engine.InputEngine.commonSymbols,
+                        theme = settings.theme,
+                        columns = com.example.engine.InputEngine.SYMBOL_PICKER_COLUMNS,
+                        onSelectTab = { vm.selectSymbolPickerTab(it) },
+                        onPickCell = { vm.pickSymbolPickerCell(it) },
+                        onDismiss = { vm.closeSymbolPicker() }
+                    )
+                }
                 pendingPerm?.let { req ->
                     S40PermissionPromptOverlay(
                         request = req,
@@ -5279,8 +5567,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 val hasVisibleAlarms = if (settings.modelProfile.supportsMultipleAlarms) alarms.isNotEmpty() else alarms.take(1).isNotEmpty()
                 val softLeftLabel = when {
                     activePerm != null -> "Allow"
+                    simPicker != null -> "Select"
                     usbPromptVisible -> "Storage"
                     shareSheetRequest != null -> "Select"
+                    symbolPicker != null -> if (symbolPicker?.inTabBar == true) "Select" else "Insert"
                     activeDialog != null -> activeDialog.leftSoftLabel
                     contextMenu.isNotEmpty() -> "Select"
                     activeInst != null -> when (activeInst.stage) {
@@ -5296,8 +5586,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
                 val softCenterLabel = when {
                     activePerm != null -> if (com.example.engine.PermissionManager.supportsOneTime(activePerm.permission)) "Once" else ""
+                    simPicker != null -> "OK"
                     usbPromptVisible -> ""
                     shareSheetRequest != null -> ""
+                    symbolPicker != null -> if (symbolPicker?.inTabBar == true) "Select" else "Insert"
                     activeDialog != null -> ""
                     contextMenu.isNotEmpty() -> ""
                     activeInst != null -> when (activeInst.stage) {
@@ -5325,8 +5617,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
                 val softRightLabel = when {
                     pendingPerm != null -> "Deny"
+                    simPicker != null -> "Cancel"
                     usbPromptVisible -> "Charge"
                     shareSheetRequest != null -> if (shareSheetPickingContact) "Back" else "Close"
+                    symbolPicker != null -> "Cancel"
                     activeDialog != null -> when {
                         activeDialog.isInput && dialogInput.isNotEmpty() -> "Clear"
                         activeDialog.rightSoftLabel.isNotBlank() -> activeDialog.rightSoftLabel

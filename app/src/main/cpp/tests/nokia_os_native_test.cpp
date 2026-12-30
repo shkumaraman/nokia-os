@@ -7,6 +7,7 @@
 #include "../core/NokiaOsCore.hpp"
 #include "../core/NokiaProfileService.hpp"
 #include "../core/NokiaRadioService.hpp"
+#include "../core/NokiaMediaPlayerService.hpp"
 #include "../core/NokiaTextEditor.hpp"
 #include "../core/NokiaThemeService.hpp"
 #include "../hal/nokia_platform_services.h"
@@ -216,22 +217,26 @@ int main() {
     emojiEd.moveLeft(true);  // selects entire family emoji
     assert(emojiEd.selectedText() == "👨‍👩‍👧‍👦");
 
-    // Accessibility config clamping & non-blocking announce/speak
-    nokia::NokiaAccessibility a11y;
+    // Accessibility config clamping, gating & telemetry directly on NokiaOsCore
     NokiaA11yConfig raw{};
     raw.high_contrast_focus = true;
     raw.pointer_speed = 99.0f;
     raw.text_scale = 0.2f;
     raw.long_press_ms = 50;
     raw.key_repeat_ms = 900;
-    a11y.setConfig(raw);
-    const auto clamped = a11y.config();
+    raw.announcements_enabled = true;
+    raw.tts_enabled = false;
+    const auto clamped = core.a11ySetConfig(raw);
     assert(clamped.high_contrast_focus);
     assert(std::fabs(clamped.pointer_speed - 3.0f) < 0.01f);
     assert(std::fabs(clamped.text_scale - 0.85f) < 0.01f);
     assert(clamped.long_press_ms == 250u);
     assert(clamped.key_repeat_ms == 300u);
-    assert(a11y.announce("Focus moved") == NOKIA_SVC_UNSUPPORTED || a11y.announce("Focus moved") == NOKIA_SVC_OK);
+    assert(core.a11yShouldAnnounce("Focus moved"));
+    assert(!core.a11yShouldSpeak("Focus moved"));
+    assert(core.a11yAnnounce("Focus moved") == NOKIA_SVC_UNSUPPORTED || core.a11yAnnounce("Focus moved") == NOKIA_SVC_OK);
+    assert(core.a11yLastAnnouncement() == "Focus moved");
+    assert(core.telemetrySummary().find("A11y: HC/Ann/NoTTS/3.0x") != std::string::npos);
 
     // Standby hardware key (DPAD_UP long-press) toggles torch via Nokia S40 OS Core + HAL
     assert(core.handleStandbyKey(NOKIA_KEY_UP, true));
@@ -240,18 +245,39 @@ int main() {
     assert(!core.isTorchOn());
     assert(!core.handleStandbyKey(NOKIA_KEY_UP, false));
 
-    // Nokia S40 OS Mail / Gmail WebApp Service
-    assert(core.mailMode() == NOKIA_MAIL_MODE_GMAIL_WEB);
-    assert(core.mailInboxUrl() == "https://mail.google.com/");
-    assert(core.mailAccountUrl() == "https://accounts.google.com/");
-    const std::string cmUrl = core.mailComposeUrl("user@example.com", "Hello Nokia", "Line 1");
-    assert(cmUrl == "https://mail.google.com/mail/?view=cm&fs=1&to=user%40example.com&su=Hello%20Nokia&body=Line%201");
-    assert(core.isTrustedGmailUrl("https://mail.google.com/mail/u/0/#inbox"));
-    assert(core.isTrustedGmailUrl("https://accounts.google.com/ServiceLogin"));
-    assert(!core.isTrustedGmailUrl("http://mail.google.com/"));
-    assert(!core.isTrustedGmailUrl("https://evil-mail.example.com/"));
-    assert(!core.hasGoogleSessionCookie(""));
-    assert(core.hasGoogleSessionCookie("NID=abc; SID=xyz123; HSID=qrs"));
+    // Nokia S40 OS SMTP Email Service
+    assert(core.mailMode() == NOKIA_MAIL_MODE_SMTP);
+    assert(!core.isMailSmtpConfigured());
+    assert(nokia::NokiaMailService::defaultPortForSecurity(NOKIA_SMTP_SEC_STARTTLS) == 587);
+    assert(nokia::NokiaMailService::defaultPortForSecurity(NOKIA_SMTP_SEC_SSL_TLS) == 465);
+    assert(nokia::NokiaMailService::defaultPortForSecurity(NOKIA_SMTP_SEC_NONE) == 25);
+    assert(nokia::NokiaMailService::isValidEmailAddress("user@example.com"));
+    assert(!nokia::NokiaMailService::isValidEmailAddress("bad\r\nuser@example.com"));
+    assert(!nokia::NokiaMailService::isValidEmailAddress("not-an-email"));
+    assert(nokia::NokiaMailService::isValidSmtpHost("smtp.example.com"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("https://smtp.example.com"));
+    assert(nokia::NokiaMailService::sanitizeHeaderValue("Hi\r\nBcc: evil@x.com") == "Hi  Bcc: evil@x.com");
+    assert(nokia::NokiaMailService::dotStuffBody(".dotline\nplain\r\n..double") == "..dotline\r\nplain\r\n...double");
+    assert(nokia::NokiaMailService::parseSmtpReplyCode("250-PIPELINING") == 250);
+    assert(nokia::NokiaMailService::isSmtpMultiLineContinuation("250-PIPELINING"));
+    assert(nokia::NokiaMailService::parseSmtpReplyCode("250 OK") == 250);
+    assert(!nokia::NokiaMailService::isSmtpMultiLineContinuation("250 OK"));
+    nokia::NokiaSmtpConfig smtpCfg;
+    smtpCfg.senderEmail = "me@example.com";
+    smtpCfg.senderName = "Nokia User";
+    smtpCfg.smtpHost = "smtp.example.com";
+    smtpCfg.smtpPort = 587;
+    smtpCfg.security = NOKIA_SMTP_SEC_STARTTLS;
+    smtpCfg.username = "me@example.com";
+    core.setMailSmtpConfig(smtpCfg);
+    assert(core.isMailSmtpConfigured());
+    const std::string rfcMsg = core.mailBuildRfc5322(
+        "me@example.com", "Nokia User", "friend@example.com",
+        "Hello\r\nWorld", ".First line\nSecond", "Wed, 30 Dec 2026 06:00:00 +0000"
+    );
+    assert(rfcMsg.find("From: \"Nokia User\" <me@example.com>\r\n") != std::string::npos);
+    assert(rfcMsg.find("Subject: Hello  World\r\n") != std::string::npos);
+    assert(rfcMsg.find("\r\n\r\n..First line\r\nSecond") != std::string::npos);
 
     // Media & Camera HAL unbound defaults stay safe without crashes
     assert(core.mediaState() == NOKIA_MEDIA_IDLE);
@@ -694,6 +720,156 @@ int main() {
     core.connSyncState(cs);
     assert(core.connStatusSummary() == "FLIGHT");
     assert(!core.connState().bluetoothOn && !core.connState().wifiEnabled);
+
+    // Nokia S40 OS Music Player & Video Player Service (Pure C++20)
+    assert(nokia::NokiaOsCore::mediaIsAudioFile("song.mp3", "audio/mpeg", "Music"));
+    assert(!nokia::NokiaOsCore::mediaIsAudioFile("clip.mp4", "video/mp4", "Music"));
+    assert(nokia::NokiaOsCore::mediaIsVideoFile("clip.mp4", "video/mp4", "Videos"));
+    assert(!nokia::NokiaOsCore::mediaIsVideoFile("notes.txt", "text/plain", "Videos"));
+    assert(nokia::NokiaOsCore::mediaClassifyKind("movie.mkv", "", "Others") == NOKIA_MEDIA_VIDEO);
+    assert(nokia::NokiaOsCore::mediaClassifyKind("memo.amr", "", "Recordings") == NOKIA_MEDIA_AUDIO);
+
+    // Keypad bindings: tap Left/Right skips in Music & seeks in Video; HOLD Left/Right seeks in BOTH!
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::PREV_ITEM);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_RIGHT, false, false) == nokia::MediaKeyAction::NEXT_ITEM);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, true, false) == nokia::MediaKeyAction::SEEK_BACK);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_RIGHT, true, true) == nokia::MediaKeyAction::SEEK_FORWARD);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::SEEK_BACK);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_RIGHT, true, true) == nokia::MediaKeyAction::SEEK_FORWARD);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_STAR, false, false) == nokia::MediaKeyAction::TOGGLE_MUTE);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_HASH, false, false) == nokia::MediaKeyAction::RESTART);
+    assert(nokia::NokiaOsCore::mediaSeekDeltaForKey(true, false) == 5000ULL);
+    assert(nokia::NokiaOsCore::mediaSeekDeltaForKey(true, true) == 3000ULL);
+
+    struct VirtualMediaState {
+        bool open = false;
+        NokiaMediaKind kind = NOKIA_MEDIA_NONE;
+        NokiaMediaState st = NOKIA_MEDIA_IDLE;
+        uint64_t posMs = 0ULL;
+        uint64_t durMs = 60000ULL;
+        uint8_t vol = 80;
+        bool muted = false;
+    } vmedia;
+    NokiaHalDevice mediaHal = makeVirtualHal(vdisp);
+    mediaHal.user_ctx = &vmedia;
+    mediaHal.timer.monotonic_ms = vtimerMonotonic;
+    mediaHal.media.open = [](void* ctx, const char* p, NokiaMediaKind k) -> bool {
+        if (!p || !p[0]) return false;
+        auto* m = static_cast<VirtualMediaState*>(ctx);
+        m->open = true; m->kind = k; m->st = NOKIA_MEDIA_STOPPED; m->posMs = 0ULL;
+        return true;
+    };
+    mediaHal.media.play = [](void* ctx) -> bool {
+        auto* m = static_cast<VirtualMediaState*>(ctx);
+        if (!m->open) return false;
+        m->st = NOKIA_MEDIA_PLAYING; return true;
+    };
+    mediaHal.media.pause = [](void* ctx) -> bool {
+        auto* m = static_cast<VirtualMediaState*>(ctx);
+        if (m->st != NOKIA_MEDIA_PLAYING) return false;
+        m->st = NOKIA_MEDIA_PAUSED; return true;
+    };
+    mediaHal.media.stop = [](void* ctx) {
+        auto* m = static_cast<VirtualMediaState*>(ctx);
+        m->st = NOKIA_MEDIA_STOPPED; m->posMs = 0ULL;
+    };
+    mediaHal.media.seek_ms = [](void* ctx, uint64_t pos) -> bool {
+        auto* m = static_cast<VirtualMediaState*>(ctx);
+        m->posMs = pos; return true;
+    };
+    mediaHal.media.set_volume = [](void* ctx, uint8_t v) { static_cast<VirtualMediaState*>(ctx)->vol = v; };
+    mediaHal.media.set_muted = [](void* ctx, bool mu) { static_cast<VirtualMediaState*>(ctx)->muted = mu; };
+    mediaHal.media.get_duration_ms = [](void* ctx) -> uint64_t { return static_cast<VirtualMediaState*>(ctx)->durMs; };
+    mediaHal.media.get_position_ms = [](void* ctx) -> uint64_t { return static_cast<VirtualMediaState*>(ctx)->posMs; };
+
+    nokia::NokiaOsCore mediaCore(mediaHal);
+    mediaCore.initialize(480, 640, 240);
+    mediaCore.musicSetPlaylist({
+        {101, "Track 1.mp3", "/tmp/t1.mp3", "audio/mpeg", 1024, NOKIA_MEDIA_AUDIO},
+        {102, "Track 2.mp3", "/tmp/t2.mp3", "audio/mpeg", 2048, NOKIA_MEDIA_AUDIO},
+        {103, "Track 3.mp3", "/tmp/t3.mp3", "audio/mpeg", 512, NOKIA_MEDIA_AUDIO}
+    });
+    assert(mediaCore.musicOpen(101, "/tmp/t1.mp3", "Track 1.mp3", 0));
+    assert(mediaCore.musicPlay());
+    assert(mediaCore.musicState().playState == NOKIA_MEDIA_PLAYING);
+    mediaCore.musicSyncState(NOKIA_MEDIA_PLAYING, 10000ULL, 60000ULL);
+    assert(mediaCore.musicSeekBy(5000) == 15000ULL);
+    assert(mediaCore.musicSeekBy(3000) == 18000ULL); // rapid hold-seek accumulation
+    assert(mediaCore.musicSeekBy(999999) == 60000ULL);
+    assert(mediaCore.musicSeekBy(-999999) == 0ULL);
+    assert(mediaCore.musicAdjustVolume(30) == 100);
+    assert(mediaCore.musicAdjustVolume(-200) == 0);
+    assert(mediaCore.musicNextIndexOnComplete(7) == 1);
+    assert(mediaCore.musicNextIndexOnComplete(7) == 2);
+    assert(mediaCore.musicNextIndexOnComplete(7) == -1);
+    assert(mediaCore.musicToggleRepeat());
+    assert(mediaCore.musicNextIndexOnComplete(7) == 0);
+    assert(mediaCore.musicToggleShuffle());
+    assert(mediaCore.musicNextIndexOnComplete(13) != 0);
+
+    mediaCore.videoSetPlaylist({
+        {201, "Demo.mp4", "/tmp/demo.mp4", "video/mp4", 4096, NOKIA_MEDIA_VIDEO}
+    });
+    assert(mediaCore.videoOpen(201, "/tmp/demo.mp4", "Demo.mp4", 0));
+    assert(mediaCore.videoPlay());
+    mediaCore.videoSyncState(NOKIA_MEDIA_PLAYING, 5000ULL, 30000ULL);
+    assert(mediaCore.videoSeekBy(5000) == 10000ULL);
+    assert(mediaCore.videoSeekBy(3000) == 13000ULL);
+    assert(mediaCore.videoToggleMute() && vmedia.muted);
+    assert(mediaCore.videoAdjustVolume(10) == 95 && !mediaCore.videoState().muted && !vmedia.muted);
+    mediaCore.videoStop();
+    assert(mediaCore.videoState().playState == NOKIA_MEDIA_STOPPED);
+
+    // Nokia S40 OS Settings Service (Language, 12h/24h, APN, Dual SIM)
+    assert(nokia::NokiaOsCore::settingsNormalizeLanguageCode("HI") == "hi");
+    assert(nokia::NokiaOsCore::settingsNormalizeLanguageCode("xx") == "en");
+    assert(nokia::NokiaOsCore::settingsLanguageLabel("es") == "Español");
+    assert(nokia::NokiaOsCore::settingsFormatTimeHm(0, 5, true) == "00:05");
+    assert(nokia::NokiaOsCore::settingsFormatTimeHm(0, 5, false) == "12:05 AM");
+    assert(nokia::NokiaOsCore::settingsFormatTimeHm(12, 0, false) == "12:00 PM");
+    assert(nokia::NokiaOsCore::settingsFormatTimeHm(13, 7, false) == "1:07 PM");
+    assert(nokia::NokiaOsCore::settingsIsValidApn("internet"));
+    assert(nokia::NokiaOsCore::settingsIsValidApn("jionet.apn-1"));
+    assert(!nokia::NokiaOsCore::settingsIsValidApn(""));
+    assert(!nokia::NokiaOsCore::settingsIsValidApn(".bad"));
+    assert(!nokia::NokiaOsCore::settingsIsValidApn("bad apn"));
+    assert(nokia::NokiaOsCore::settingsIsValidProxyPort(8080));
+    assert(!nokia::NokiaOsCore::settingsIsValidProxyPort(70000));
+    assert(nokia::NokiaOsCore::settingsResolveSimSlot(
+        nokia::SimActionKind::CALL, "Dual SIM", "Ask always", true, true) == nokia::SimSlotResolution::ASK);
+    assert(nokia::NokiaOsCore::settingsResolveSimSlot(
+        nokia::SimActionKind::CALL, "Dual SIM", "SIM 2", true, true) == nokia::SimSlotResolution::SIM_2);
+    assert(nokia::NokiaOsCore::settingsResolveSimSlot(
+        nokia::SimActionKind::CALL, "SIM 1 only", "SIM 2", true, true) == nokia::SimSlotResolution::SIM_1);
+    assert(nokia::NokiaOsCore::settingsResolveSimSlot(
+        nokia::SimActionKind::SMS, "SIM 2 only", "Ask always", true, false) == nokia::SimSlotResolution::NONE);
+    assert(nokia::NokiaOsCore::settingsResolveSimSlot(
+        nokia::SimActionKind::DATA, "Dual SIM", "Ask always", true, true) == nokia::SimSlotResolution::SIM_1);
+    nokia::NokiaSettingsState st{};
+    st.languageCode = "hi";
+    st.time24h = false;
+    st.dualSimMode = "Dual SIM";
+    st.configApn = "airtelgprs.com";
+    core.settingsSyncState(st);
+    assert(core.settingsStatusSummary() == "hi/12h/DS/apn:airtelgprs.com");
+
+    // Nokia S40 2-tab [Emoji][Symbol] grid picker state machine
+    assert(nokia::NokiaOsCore::inputEmojiPalette().size() == 30);
+    assert(nokia::NokiaOsCore::inputSymbolPalette().size() == 30);
+    auto sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(0, true, 0, NOKIA_KEY_RIGHT);
+    assert(sp.activeTab == 1 && sp.inTabBar && sp.selectedIndex == 0);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_DOWN);
+    assert(sp.activeTab == 1 && !sp.inTabBar && sp.selectedIndex == 0);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_RIGHT);
+    assert(!sp.inTabBar && sp.selectedIndex == 1);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_DOWN);
+    assert(!sp.inTabBar && sp.selectedIndex == 6);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_UP);
+    assert(!sp.inTabBar && sp.selectedIndex == 1);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_UP);
+    assert(sp.inTabBar && sp.selectedIndex == 0);
+    sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_STAR);
+    assert(sp.action == nokia::NokiaInputService::SymbolPickerAction::CLOSE);
 
     std::cout << core.telemetrySummary() << '\n';
     return 0;

@@ -144,4 +144,62 @@ class BrowserUcArrowTest {
         assertTrue(setJs.contains("window.__nokiaLastEditable"))
         assertTrue(setJs.contains("getOwnPropertyDescriptor"))
     }
+
+    @Test
+    fun pointerReachesTightRightEdgeClipsHoverRectAndRoutesAccessibilityViaOsBridge() {
+        NokiaBrowserFacade.setPointerSpeed(2.0f)
+        NokiaBrowserFacade.setPointerMode(true)
+        var lastScrollDx = 0
+        repeat(10) {
+            val move = NokiaBrowserFacade.movePointer(S40Key.DPAD_RIGHT)
+            if (move.scrollDx != 0) lastScrollDx = move.scrollDx
+        }
+        val rightEdge = NokiaBrowserFacade.pointerState.value
+        assertTrue("Pointer should reach near right edge without dead space", rightEdge.normX >= 0.985f)
+        assertTrue("Right edge press should trigger horizontal scroll", lastScrollDx > 0)
+
+        // Hover rect extending past viewport right is clipped tightly and giant wrapper boxes are suppressed
+        NokiaBrowserFacade.updatePointerHoverFromDom(
+            tag = "A",
+            label = "Right Edge Action",
+            href = "https://example.com/edge",
+            isEditable = false,
+            rectX = 0.85f,
+            rectY = 0.25f,
+            rectW = 0.60f,
+            rectH = 0.06f
+        )
+        val clipped = NokiaBrowserFacade.pointerState.value
+        assertTrue(clipped.hoveredW <= 0.151f)
+        assertTrue(clipped.hasHoveredRect)
+
+        NokiaBrowserFacade.updatePointerHoverFromDom(
+            tag = "DIV",
+            label = "Container",
+            href = "",
+            isEditable = false,
+            rectX = 0.02f,
+            rectY = 0.05f,
+            rectW = 0.95f,
+            rectH = 0.70f
+        )
+        assertFalse(NokiaBrowserFacade.pointerState.value.hasHoveredRect)
+
+        val inspectJs = BrowserClipboardPolicy.jsInspectAtNormalized(0.95f, 0.5f)
+        assertTrue(inspectJs.contains("Math.min(vw,r.right)"))
+
+        // Accessibility routes clamping and gating through NokiaNativeBridge / NokiaOS core
+        val clamped = com.example.nativeos.NokiaNativeBridge.syncAccessibilityConfig(
+            com.example.accessibility.AccessibilityConfig(
+                highContrastFocus = true,
+                pointerSpeed = 9.0f,
+                announcementsEnabled = true,
+                ttsEnabled = false
+            )
+        )
+        assertEquals(3.0f, clamped.pointerSpeed, 0.001f)
+        assertTrue(com.example.nativeos.NokiaNativeBridge.a11yShouldAnnounce("Pointer active"))
+        assertFalse(com.example.nativeos.NokiaNativeBridge.a11yShouldSpeak("Pointer active"))
+        assertTrue(com.example.accessibility.NokiaAccessibility.osStatusSummary().contains("HC/Ann/NoTTS/3.0x"))
+    }
 }

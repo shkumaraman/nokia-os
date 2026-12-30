@@ -115,8 +115,8 @@ class FileManagerAndSettingsAuditTest {
         }
         composeRule.onNodeWithText("Denied").assertIsDisplayed()
         composeRule.onNodeWithText("Allowed").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_detail_reset_perms_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_detail_uninstall_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_detail_reset_perms_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("app_detail_uninstall_button").assertDoesNotExist()
     }
 
     @Test

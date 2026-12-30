@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -49,6 +50,12 @@ class SoundEngine(private val context: Context) {
     private var musicPaused: Boolean = false
     @Volatile
     private var activeMusicToken: Long = -1L
+    @Volatile
+    private var lastSeekToken: Long = -1L
+    @Volatile
+    private var lastSeekTargetMs: Int = 0
+    @Volatile
+    private var lastSeekAtMs: Long = 0L
     @Volatile
     private var onMusicInterrupted: (() -> Unit)? = null
 
@@ -116,15 +123,13 @@ class SoundEngine(private val context: Context) {
 
     fun playBootChime(enabled: Boolean = true) {
         if (!enabled) return
-        if (!playRawAudio(R.raw.rt_nokia_startup, volume = 0.85f, loop = false, vibrateOn = false)) {
-            val notes = listOf(
-                659.25 to 125, 587.33 to 125, 369.99 to 220, 415.30 to 220,
-                554.37 to 125, 493.88 to 125, 293.66 to 220, 329.63 to 220,
-                493.88 to 125, 440.00 to 125, 277.18 to 220, 329.63 to 220,
-                440.00 to 420
-            )
-            playSequence(notes, 0.22f)
-        }
+        val notes = listOf(
+            659.25 to 125, 587.33 to 125, 369.99 to 220, 415.30 to 220,
+            554.37 to 125, 493.88 to 125, 293.66 to 220, 329.63 to 220,
+            493.88 to 125, 440.00 to 125, 277.18 to 220, 329.63 to 220,
+            440.00 to 420
+        )
+        playSequence(notes, 0.22f)
     }
 
     fun playShutdownChime(enabled: Boolean = true) {
@@ -139,6 +144,7 @@ class SoundEngine(private val context: Context) {
     }
 
     fun playSmsAlert(silent: Boolean, vibrateOn: Boolean, toneName: String = "Message 1") {
+        stopMelody(notifyMusicInterrupted = true)
         if (vibrateOn) vibrate(160L, true)
         if (silent || toneName == "Silent") return
         when (toneName) {
@@ -499,7 +505,12 @@ class SoundEngine(private val context: Context) {
                 val pair = synchronized(playerLock) {
                     val mp = mediaPlayer
                     if (mp != null && musicActive && !musicPaused && activeMusicToken == token) {
-                        runCatching { mp.currentPosition.coerceAtLeast(0) to mp.duration.coerceAtLeast(0) }.getOrNull()
+                        val now = SystemClock.elapsedRealtime()
+                        if (lastSeekToken == token && (now - lastSeekAtMs) < 350L) {
+                            lastSeekTargetMs to runCatching { mp.duration.coerceAtLeast(0) }.getOrDefault(0)
+                        } else {
+                            runCatching { mp.currentPosition.coerceAtLeast(0) to mp.duration.coerceAtLeast(0) }.getOrNull()
+                        }
                     } else null
                 }
                 if (pair != null) {
@@ -548,8 +559,17 @@ class SoundEngine(private val context: Context) {
         if (mp != null && musicActive && activeMusicToken == playbackToken.get()) {
             runCatching {
                 val dur = mp.duration.coerceAtLeast(0)
-                val target = (mp.currentPosition + deltaMs).coerceIn(0, dur)
+                val now = SystemClock.elapsedRealtime()
+                val base = if (lastSeekToken == activeMusicToken && (now - lastSeekAtMs) < 700L) {
+                    lastSeekTargetMs
+                } else {
+                    mp.currentPosition.coerceAtLeast(0)
+                }
+                val target = (base + deltaMs).coerceIn(0, dur)
                 mp.seekTo(target)
+                lastSeekToken = activeMusicToken
+                lastSeekTargetMs = target
+                lastSeekAtMs = now
                 target to dur
             }.getOrNull()
         } else null
@@ -562,6 +582,9 @@ class SoundEngine(private val context: Context) {
                 val dur = mp.duration.coerceAtLeast(0)
                 val target = posMs.coerceIn(0, dur)
                 mp.seekTo(target)
+                lastSeekToken = activeMusicToken
+                lastSeekTargetMs = target
+                lastSeekAtMs = SystemClock.elapsedRealtime()
                 target to dur
             }.getOrNull()
         } else null
@@ -691,6 +714,9 @@ class SoundEngine(private val context: Context) {
         musicActive = false
         musicPaused = false
         activeMusicToken = -1L
+        lastSeekToken = -1L
+        lastSeekTargetMs = 0
+        lastSeekAtMs = 0L
         if (old != null) {
             try {
                 if (old.isPlaying) old.stop()

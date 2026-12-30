@@ -330,6 +330,13 @@ JvmExecResult NokiaJvmInterpreter::dispatchMethod(
     }
 
     if (resolvedClass && resolvedMethod && !resolvedMethod->isNative() && resolvedMethod->hasCode) {
+        if (!isStatic && receiver.isNull()) {
+            JvmExecResult npe;
+            npe.ok = false;
+            npe.thrownObject = makeExceptionObject("java/lang/NullPointerException", "invoke " + name + " on null");
+            npe.errorMessage = npe.thrownObject->className;
+            return npe;
+        }
         return executeMethod(*resolvedClass, *resolvedMethod, receiver, args, budget);
     }
 
@@ -477,7 +484,7 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
     };
 
     while (pc < code.size()) {
-        if ((budget.steps & 0xFFFu) == 0u && !host_.onCooperativeProgress()) {
+        if (budget.steps != 0u && (budget.steps & 0x3FFFu) == 0u && !host_.onCooperativeProgress()) {
             JvmExecResult stopRes;
             stopRes.ok = false;
             stopRes.destroyed = true;
@@ -841,7 +848,11 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                     push(hostField.returnValue);
                 } else {
                     auto initRes = ensureClassInitializedInternal(ref.owner, budget);
-                    if (!initRes.ok) return initRes;
+                    if (!initRes.ok) {
+                        if (initRes.destroyed || initRes.stepLimitExceeded || !initRes.thrownObject) return initRes;
+                        pendingEx = initRes.thrownObject;
+                        break;
+                    }
                     const std::string key = ref.name + ":" + ref.descriptor;
                     std::lock_guard<std::mutex> lock(stateMutex_);
                     auto itCls = staticFields_.find(normalizeClassName(ref.owner));
@@ -866,7 +877,11 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                     break;
                 }
                 auto initRes = ensureClassInitializedInternal(ref.owner, budget);
-                if (!initRes.ok) return initRes;
+                if (!initRes.ok) {
+                    if (initRes.destroyed || initRes.stepLimitExceeded || !initRes.thrownObject) return initRes;
+                    pendingEx = initRes.thrownObject;
+                    break;
+                }
                 std::lock_guard<std::mutex> lock(stateMutex_);
                 staticFields_[normalizeClassName(ref.owner)][ref.name + ":" + ref.descriptor] = std::move(val);
                 break;
@@ -932,9 +947,17 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
             }
 
             case 0xBB: { // new
-                const std::string cls = cf.getClassName(readU2(code, pc));
+                const std::string cls = normalizeClassName(cf.getClassName(readU2(code, pc)));
                 pc += 2u;
-                push(JvmValue::ofObject(newInstance(cls)));
+                auto initRes = ensureClassInitializedInternal(cls, budget);
+                if (!initRes.ok) {
+                    if (initRes.destroyed || initRes.stepLimitExceeded || !initRes.thrownObject) return initRes;
+                    pendingEx = initRes.thrownObject;
+                    break;
+                }
+                auto obj = makeObject(cls);
+                initInstanceFields(*obj, cls);
+                push(JvmValue::ofObject(std::move(obj)));
                 break;
             }
             case 0xBC: { // newarray

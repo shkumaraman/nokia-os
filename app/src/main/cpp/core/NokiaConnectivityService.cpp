@@ -171,8 +171,14 @@ std::string NokiaConnectivityService::sanitizeDeviceLabel(
 ) {
     std::string out = trimCopy(raw);
     if (out.empty()) return fallback;
-    if (out.size() > 32) out.resize(32);
-    return out;
+    if (out.size() > 32) {
+        size_t cut = 32;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) {
+            --cut;
+        }
+        out.resize(cut);
+    }
+    return out.empty() ? fallback : out;
 }
 
 std::string NokiaConnectivityService::statusSummary() const {

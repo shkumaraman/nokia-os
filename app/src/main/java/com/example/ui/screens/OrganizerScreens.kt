@@ -650,7 +650,7 @@ fun CalculatorScreen(
             )
 
             Text(
-                text = "0–9 Digits • * Decimal • # Equals",
+                text = "* Decimal • # Equals",
                 fontSize = 9.5.sp,
                 color = settings.theme.textSecondary,
                 textAlign = TextAlign.Center,

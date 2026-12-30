@@ -101,6 +101,22 @@ public:
         bool isInteractive
     ) noexcept;
 
+    // Independent D-pad Browser Pointer Engine (C++20)
+    void setPointerMode(bool enabled);
+    void setPointerSpeed(float speed);
+    void resetPointer();
+    void onPointerViewportScrolled();
+    BrowserNavigationCommand movePointer(NokiaKeyCode code, bool isLongPress, int32_t repeatTicks);
+    void updatePointerHoverFromDom(
+        const std::string& tag,
+        const std::string& label,
+        const std::string& href,
+        bool isEditable,
+        bool isInteractive,
+        const FocusRect& rect
+    );
+    [[nodiscard]] BrowserPointerState pointerState() const;
+
     // State & telemetry inspection
     [[nodiscard]] BrowserPageInfo activePageInfo() const;
     [[nodiscard]] std::vector<BrowserTabSummary> tabsSnapshot() const;
@@ -123,6 +139,8 @@ public:
 private:
     BrowserTabSummary* findTabMutable(int32_t tabId);
     void enforceLowRamTabPolicy(int32_t activeId);
+    void resetPointerUnlocked();
+    void updatePointerHoveredCandidateUnlocked();
 
     mutable std::mutex mutex_;
     std::unique_ptr<IBrowserEngine> engine_;
@@ -130,6 +148,7 @@ private:
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};
     NokiaBrowserFocus focus_;
+    BrowserPointerState pointer_{};
     std::vector<BrowserTabSummary> tabs_;
     BrowserPageInfo activePageInfo_{};
     BrowserAppProfile appProfile_ = BrowserAppProfile::STANDARD_WEB;

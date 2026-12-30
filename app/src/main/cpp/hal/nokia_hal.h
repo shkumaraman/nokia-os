@@ -68,9 +68,15 @@ typedef enum NokiaMediaState {
 } NokiaMediaState;
 
 typedef enum NokiaMailAppMode {
-    NOKIA_MAIL_MODE_GMAIL_WEB = 0,
+    NOKIA_MAIL_MODE_SMTP = 0,
     NOKIA_MAIL_MODE_LOCAL = 1
 } NokiaMailAppMode;
+
+typedef enum NokiaSmtpSecurity {
+    NOKIA_SMTP_SEC_STARTTLS = 0,
+    NOKIA_SMTP_SEC_SSL_TLS = 1,
+    NOKIA_SMTP_SEC_NONE = 2
+} NokiaSmtpSecurity;
 
 typedef struct NokiaHalKeyEvent {
     NokiaKeyCode code;
@@ -205,12 +211,11 @@ typedef struct NokiaHalCameraOps {
     void (*set_flash)(void* ctx, bool enabled);
 } NokiaHalCameraOps;
 
-/* 10. Mail / Gmail WebApp host integration HAL */
+/* 10. SMTP Email host integration HAL */
 typedef struct NokiaHalMailOps {
     NokiaMailAppMode (*get_mode)(void* ctx);
     bool (*set_mode)(void* ctx, NokiaMailAppMode mode);
-    bool (*has_session_cookie)(void* ctx, const char* raw_cookie_header);
-    bool (*is_trusted_origin)(void* ctx, const char* url);
+    bool (*is_smtp_configured)(void* ctx);
 } NokiaHalMailOps;
 
 /* Unified platform HAL device bundle injected into NokiaOsCore */

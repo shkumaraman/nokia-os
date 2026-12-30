@@ -197,6 +197,7 @@ bool NokiaBrowserController::navigate(const std::string& rawUrlOrQuery) {
     if (!isSchemeAllowed(safeUrl)) return false;
 
     focus_.clear();
+    resetPointerUnlocked();
     if (auto* tab = findTabMutable(activeTabId_)) {
         tab->url = safeUrl;
         tab->loadState = BrowserLoadState::LOADING;
@@ -226,6 +227,7 @@ bool NokiaBrowserController::openMailApp(const std::string& gmailUrl) {
     if (!isSchemeAllowed(safeUrl)) return false;
 
     focus_.clear();
+    resetPointerUnlocked();
     if (auto* tab = findTabMutable(activeTabId_)) {
         tab->url = safeUrl;
         tab->title = "Gmail";
@@ -267,6 +269,7 @@ void NokiaBrowserController::stop() {
 void NokiaBrowserController::reload() {
     std::lock_guard<std::mutex> lock(mutex_);
     focus_.clear();
+    resetPointerUnlocked();
     activePageInfo_.loadState = BrowserLoadState::LOADING;
     activePageInfo_.loadProgress = 5;
     if (engine_) engine_->reload(activeTabId_);
@@ -275,12 +278,14 @@ void NokiaBrowserController::reload() {
 bool NokiaBrowserController::back() {
     std::lock_guard<std::mutex> lock(mutex_);
     focus_.clear();
+    resetPointerUnlocked();
     return engine_ ? engine_->goBack(activeTabId_) : false;
 }
 
 bool NokiaBrowserController::forward() {
     std::lock_guard<std::mutex> lock(mutex_);
     focus_.clear();
+    resetPointerUnlocked();
     return engine_ ? engine_->goForward(activeTabId_) : false;
 }
 
@@ -311,6 +316,7 @@ int32_t NokiaBrowserController::openNewTab(const std::string& urlOrEmpty) {
     });
     activeTabId_ = newId;
     focus_.clear();
+    resetPointerUnlocked();
 
     if (engine_) {
         engine_->createTab(newId);
@@ -329,6 +335,7 @@ bool NokiaBrowserController::switchToTab(int32_t tabId) {
     for (auto& t : tabs_) t.isActive = (t.tabId == tabId);
     activeTabId_ = tabId;
     focus_.clear();
+    resetPointerUnlocked();
 
     activePageInfo_.url = target->url;
     activePageInfo_.title = target->title;
@@ -417,6 +424,183 @@ BrowserNavigationCommand NokiaBrowserController::handleKey(
 void NokiaBrowserController::updateFocusNodes(std::vector<BrowserFocusNode> nodes) {
     std::lock_guard<std::mutex> lock(mutex_);
     focus_.setCandidates(std::move(nodes));
+    if (pointer_.visible) {
+        updatePointerHoveredCandidateUnlocked();
+    }
+}
+
+void NokiaBrowserController::resetPointerUnlocked() {
+    pointer_.normX = 0.5f;
+    pointer_.normY = 0.35f;
+    pointer_.hoveredNodeId = -1;
+    pointer_.hoveredTag.clear();
+    pointer_.hoveredLabel.clear();
+    pointer_.hoveredHref.clear();
+    pointer_.hoveredIsEditable = false;
+    pointer_.hoveredIsInteractive = false;
+    pointer_.hoveredRect = FocusRect{};
+}
+
+void NokiaBrowserController::updatePointerHoveredCandidateUnlocked() {
+    const BrowserFocusNode* hit = nullptr;
+    for (const auto& c : focus_.candidates()) {
+        if (pointer_.normX >= c.rect.x && pointer_.normX <= c.rect.x + c.rect.w &&
+            pointer_.normY >= c.rect.y && pointer_.normY <= c.rect.y + c.rect.h) {
+            hit = &c;
+            break;
+        }
+    }
+    if (hit != nullptr) {
+        const float cx = std::clamp(hit->rect.x, 0.0f, 1.0f);
+        const float cy = std::clamp(hit->rect.y, 0.0f, 1.0f);
+        const float cw = std::clamp(hit->rect.w, 0.0f, std::max(0.0f, 1.0f - cx));
+        const float ch = std::clamp(hit->rect.h, 0.0f, std::max(0.0f, 1.0f - cy));
+        pointer_.hoveredNodeId = hit->nodeId;
+        pointer_.hoveredTag = hit->tagName;
+        pointer_.hoveredLabel = hit->label;
+        pointer_.hoveredHref = hit->href;
+        pointer_.hoveredIsEditable = hit->isEditable;
+        pointer_.hoveredIsInteractive = hit->isInteractive || hit->isEditable || !hit->tagName.empty() || !hit->label.empty() || !hit->href.empty();
+        pointer_.hoveredRect = FocusRect{cx, cy, cw, ch};
+        focus_.focusNodeById(hit->nodeId);
+    } else {
+        pointer_.hoveredNodeId = -1;
+        pointer_.hoveredTag.clear();
+        pointer_.hoveredLabel.clear();
+        pointer_.hoveredHref.clear();
+        pointer_.hoveredIsEditable = false;
+        pointer_.hoveredIsInteractive = false;
+        pointer_.hoveredRect = FocusRect{};
+    }
+}
+
+void NokiaBrowserController::setPointerMode(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pointer_.visible = enabled;
+    if (enabled) {
+        updatePointerHoveredCandidateUnlocked();
+    }
+}
+
+void NokiaBrowserController::setPointerSpeed(float speed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pointer_.speed = std::clamp(speed, 0.5f, 3.0f);
+}
+
+void NokiaBrowserController::resetPointer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    focus_.clear();
+    resetPointerUnlocked();
+}
+
+void NokiaBrowserController::onPointerViewportScrolled() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pointer_.visible) {
+        updatePointerHoveredCandidateUnlocked();
+    }
+}
+
+BrowserNavigationCommand NokiaBrowserController::movePointer(
+    NokiaKeyCode code,
+    bool isLongPress,
+    int32_t repeatTicks
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const float speed = std::clamp(pointer_.speed, 0.5f, 3.0f);
+    const float baseStep = 0.045f * speed;
+    const float accel = isLongPress ? (1.0f + static_cast<float>(std::clamp(repeatTicks, 1, 5)) * 0.30f) : 1.0f;
+    const float step = std::min(baseStep * accel, 0.18f);
+    const int32_t scrollStep = std::clamp(static_cast<int32_t>(84.0f * speed * accel), 48, 280);
+
+    float nx = pointer_.normX;
+    float ny = pointer_.normY;
+    int32_t scrollDx = 0;
+    int32_t scrollDy = 0;
+
+    switch (code) {
+        case NOKIA_KEY_UP:
+        case NOKIA_KEY_NUM_2:
+            if (ny - step < 0.015f) {
+                ny = 0.015f;
+                scrollDy = -scrollStep;
+            } else {
+                ny -= step;
+            }
+            break;
+        case NOKIA_KEY_DOWN:
+        case NOKIA_KEY_NUM_8:
+            if (ny + step > 0.985f) {
+                ny = 0.985f;
+                scrollDy = scrollStep;
+            } else {
+                ny += step;
+            }
+            break;
+        case NOKIA_KEY_LEFT:
+        case NOKIA_KEY_NUM_4:
+            if (nx - step < 0.010f) {
+                nx = 0.010f;
+                scrollDx = -scrollStep;
+            } else {
+                nx -= step;
+            }
+            break;
+        case NOKIA_KEY_RIGHT:
+        case NOKIA_KEY_NUM_6:
+            if (nx + step > 0.990f) {
+                nx = 0.990f;
+                scrollDx = scrollStep;
+            } else {
+                nx += step;
+            }
+            break;
+        default:
+            return BrowserNavigationCommand{};
+    }
+
+    pointer_.normX = std::clamp(nx, 0.005f, 0.995f);
+    pointer_.normY = std::clamp(ny, 0.005f, 0.995f);
+    pointer_.visible = true;
+    updatePointerHoveredCandidateUnlocked();
+
+    if (engine_ && (scrollDx != 0 || scrollDy != 0)) {
+        engine_->scrollBy(activeTabId_, scrollDx, scrollDy);
+    }
+
+    BrowserNavigationCommand cmd;
+    cmd.type = BrowserNavigationCommand::Type::MOVE_POINTER;
+    cmd.scrollDx = scrollDx;
+    cmd.scrollDy = scrollDy;
+    cmd.targetNodeId = pointer_.hoveredNodeId;
+    cmd.repeatMultiplier = isLongPress ? std::clamp(repeatTicks + 1, 2, 6) : 1;
+    return cmd;
+}
+
+void NokiaBrowserController::updatePointerHoverFromDom(
+    const std::string& tag,
+    const std::string& label,
+    const std::string& href,
+    bool isEditable,
+    bool isInteractive,
+    const FocusRect& rect
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool effectiveInteractive = isInteractive || isEditable || !tag.empty() || !label.empty() || !href.empty();
+    const float cx = std::clamp(rect.x, 0.0f, 1.0f);
+    const float cy = std::clamp(rect.y, 0.0f, 1.0f);
+    const float cw = std::clamp(rect.w, 0.0f, std::max(0.0f, 1.0f - cx));
+    const float ch = std::clamp(rect.h, 0.0f, std::max(0.0f, 1.0f - cy));
+    pointer_.hoveredTag = tag;
+    pointer_.hoveredLabel = label;
+    pointer_.hoveredHref = href;
+    pointer_.hoveredIsEditable = isEditable;
+    pointer_.hoveredIsInteractive = effectiveInteractive;
+    pointer_.hoveredRect = FocusRect{cx, cy, cw, ch};
+}
+
+BrowserPointerState NokiaBrowserController::pointerState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pointer_;
 }
 
 const BrowserFocusNode* NokiaBrowserController::currentFocusNode() const {

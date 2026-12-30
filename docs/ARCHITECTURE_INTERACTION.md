@@ -1,45 +1,67 @@
-# Nokia OS — Universal Interaction Architecture
+# Nokia OS — Architecture & Universal Interaction
 
-This document covers the architecture of the physical-keypad-friendly Clipboard, Share, Text Selection, Browser Pointer, and Accessibility subsystems shared across the C17/C++20 core and the Android Jetpack Compose shell.
+This document describes the architecture of **Nokia OS (Series 40)** across its portable **C++20 / C17 native OS core** (`app/src/main/cpp/`) and the **Android Jetpack Compose host shell** (`app/src/main/java/com/example/`).
 
 ## 1. Layer Separation & Portability
 
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
-│ Android App Layer (Kotlin / Jetpack Compose)                       │
-│  • S40DisplayHost, MessageCompose, NoteEdit, BrowserAddressBar     │
-│  • NokiaWebViewportScreen (pointer overlay + node-first actions)   │
-│  • AccessibilitySettings (8 persisted Room key-value settings)     │
-│  • S40ViewModel (context-aware D-pad / softkey / Options routing)  │
+│ Android Host Layer (Kotlin / Jetpack Compose)                      │
+│  • PhoneShell, S40DisplayHost, S40DisplayPrimitives                │
+│  • Zero-width Caret Fields (`S40TextEditorField` + `s40CaretOverlay`│
+│    using `TextLayoutResult.getCursorRect` — zero glyph width shift)│
+│  • `NokiaWebViewportScreen` (Android-style pointer canvas + WebView│
+│  • Room SQLite DB (`S40Database` / `S40Repository`)                │
+│  • Hardware/Network Drivers: CameraX, MediaPlayer/VideoView,       │
+│    AudioTrack, OkHttp SMTP TLS sockets, Radio HTTP, TTS, Clipboard │
+│  • `S40ViewModel` (UI navigation/dialog orchestration & JVM fallback)│
 └─────────────────────────┬──────────────────────────────────────────┘
-                          │
+                          │ JNI (`NokiaNativeBridge`, `NokiaBrowserFacade`,
+                          │      `NativeJvmEngine`) → `libnokia_os.so`
 ┌─────────────────────────▼──────────────────────────────────────────┐
-│ Portable Kotlin Interaction Services                               │
-│  • NokiaClipboard (AndroidClipboardBackend / InMemoryClipboard)    │
-│  • NokiaShare (Nokia OS native Share Sheet / UnsupportedProvider)  │
-│  • BrowserClipboardPolicy (HTTPS, user activation, origin perms)   │
-│  • NokiaTextEditor (BreakIterator grapheme-safe, undo/redo)        │
-│  • NokiaAccessibility (AccessibilityManager + optional TTS)        │
+│ C++20 OS Core (`app/src/main/cpp/core/` & `browser/`)              │
+│  • `NokiaOsCore`: boot journal/recovery, key queue, display frame, │
+│    owns `NokiaAccessibility` (config clamping, TTS/banner gating,  │
+│    announcement history, telemetry) & `NokiaDisplayEngine`         │
+│  • `NokiaBrowserController`: URL security, HTTPS upgrade, low-RAM  │
+│    tab eviction, spatial D-pad focus, `BrowserPointerState` (mode, │
+│    speed, edge movement/scroll, clamped DOM hover rects, cursors)  │
+│  • `NokiaSettingsService`: language, 12h/24h time & date format,   │
+│    APN/proxy validation, Dual SIM slot resolution (SIM1/SIM2/Ask)  │
+│  • `NokiaTextEditor` + `NokiaClipboard` + `NokiaInputService`      │
+│  • `NokiaConnectivityService`, `NokiaTelephonyService`,            │
+│    `NokiaMailService` (SMTP RFC 5322), `NokiaFileManagerService`,  │
+│    `NokiaCameraService`, `NokiaMediaPlayerService`,                │
+│    `NokiaRadioService`, `NokiaThemeService`, `NokiaProfileService`,│
+│    `NokiaCalculatorService`, `NokiaPermissionService`,             │
+│    `NokiaJvmCore` + `NokiaJvmInterpreter` (CLDC 1.1 / MIDP 2.0)    │
 └─────────────────────────┬──────────────────────────────────────────┘
-                          │ JNI (NokiaNativeBridge / NokiaBrowserFacade)
+                          │ C17 HAL (`hal/nokia_hal.h`,
+                          │          `hal/nokia_platform_services.h`)
 ┌─────────────────────────▼──────────────────────────────────────────┐
-│ C++20 Core Engine (Platform-Independent)                           │
-│  • NokiaClipboard.cpp / .hpp  (UTF-8, dedup writes, URL checks)    │
-│  • NokiaTextEditor.cpp / .hpp (UTF-8 grapheme/Devanagari/ZWJ)      │
-│  • NokiaAccessibility.cpp / .hpp (clamped config, non-blocking)    │
-│  • NokiaBrowserTypes.hpp (BrowserInteractionMode, PointerState)    │
-└─────────────────────────┬──────────────────────────────────────────┘
-                          │ C17 Provider Interfaces
-┌─────────────────────────▼──────────────────────────────────────────┐
-│ HAL / Platform Services (`hal/nokia_platform_services.h`)          │
-│  • Android: JNI bridge + ClipboardManager + native Share Sheet     │
+│ Platform Services & Embedded Targets                               │
+│  • Android: `nokia_jni_bridge.cpp`, `browser_jni_bridge.cpp`,      │
+│    `nokia_jvm_jni_bridge.cpp` + Android ClipboardManager & Share   │
 │  • Embedded Linux: `platform/linux/nokia_platform_services_linux.c`│
-│    (desktop-agnostic default in-memory backend with zeroing on     │
-│     overwrite/clear + pluggable X11/Wayland/D-Bus provider hooks)  │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
-## 2. Softkey & Keypad Conventions
+## 2. Shifted to C++20 OS Core vs. Host Layer
+
+- **Running in Pure C++20/C17 Core (`libnokia_os.so`)**:
+  - OS lifecycle, crash watchdog & recovery (`NokiaOsCore`), Display scaling & RGBA compositor (`NokiaDisplayEngine`)
+  - Accessibility config clamping, announcement/TTS gating & telemetry (`NokiaAccessibility` embedded in `NokiaOsCore`)
+  - Settings, Language, 12h/24h clock & date formatting, APN/proxy validation, Dual SIM routing (`NokiaSettingsService`)
+  - Browser URL safety, tab memory policy, spatial focus & D-pad Pointer Engine (`NokiaBrowserController`)
+  - Multi-tap / T9 input types (`NokiaInputService`), Grapheme/Devanagari/ZWJ text editor & undo/redo (`NokiaTextEditor`), Clipboard (`NokiaClipboard`)
+  - Connectivity/Airplane/Hotspot policy (`NokiaConnectivityService`), Telephony/USSD/MMI/SMS segmentation (`NokiaTelephonyService`), SMTP RFC 5322 builder/parser (`NokiaMailService`)
+  - File Manager CRUD & `.jar` checks (`NokiaFileManagerService`), Camera state & key routing (`NokiaCameraService`), Music/Video playlists & hold-seek (`NokiaMediaPlayerService`), Radio directory/HTTPS checks (`NokiaRadioService`), Calculator, Themes, Profiles, Permissions, and J2ME Bytecode VM (`NokiaJvmInterpreter`)
+- **Remaining in Android Host (Hardware/UI/Storage Adapters)**:
+  - Jetpack Compose virtual keypad/bezel (`PhoneShell`) and Series 40 screens
+  - Room SQLite local storage for contacts, call logs, messages/emails, notes, calendar, alarms, bookmarks, and downloads
+  - Platform I/O drivers: `CameraX`, `MediaPlayer`/`VideoView`, `AudioTrack`, `OkHttp` SMTP TCP/TLS sockets, Android `WebView` + DOM inspection JS, `TextToSpeech`/`AccessibilityManager`, `ClipboardManager`, and Kotlin fallbacks for JVM Robolectric tests when `.so` is not loaded
+
+## 3. Softkey, Keypad & Caret Conventions
 
 Classic Nokia Series 40 softkey mapping is preserved throughout:
 - **Left Softkey**: `Options` / `Select` (context-sensitive editing & browser menus)
@@ -47,55 +69,44 @@ Classic Nokia Series 40 softkey mapping is preserved throughout:
 - **Right Softkey**: `Back` / `Cancel`
 
 D-pad routing follows the active interaction context:
-- **Text fields (`MessageCompose`, `NoteEdit`, `BrowserAddressBar`)**:
+- **Text fields (`S40TextEditorField` in Messaging, Mail, Notes, Chat, USSD, Browser Address Bar, plus Dialog/Contact inputs)**:
   - `Left` / `Right`: move caret by one grapheme cluster (or extend/shrink/reverse selection when selection mode is active)
+  - Caret rendering uses a **zero-width Compose `s40CaretOverlay`** (`TextLayoutResult.getCursorRect`) rather than inline block glyphs (`▏` / `|`), ensuring D-pad Left/Right never adds extra blank spacing to the right of the cursor.
   - `Long-press Left` / `Right`: word-wise navigation
-  - `Up` / `Down`: move vertically across lines preserving preferred column (or move between recipient/body or URL suggestions)
-- **Browser viewport (`WebBrowserView`)**:
+  - `Up` / `Down`: move vertically across lines preserving preferred column (or move between recipient/body/suggestions)
+  - In **12-hour Time input dialogs**, `Up`/`Down` or `*`/`#` (and `Left`/`Right`) toggle **AM / PM**.
+- **Browser viewport (`NokiaWebViewportScreen`)**:
   - `PAGE_SCROLL` mode (default): classic spatial focus + smooth scrolling
-  - `POINTER` mode: independent visible D-pad arrow cursor with edge auto-scroll and DOM re-hit on scroll
+  - `POINTER` mode: `NokiaBrowserController`-driven visible Android-style cursor (`ARROW`, `HAND`, `TEXT`, `WAIT`) with edge auto-scroll, viewport-clamped hover bounds, and DOM re-hit on scroll
   - `TEXT_CARET` mode: editable web control focused
   - `TEXT_SELECTION` mode: webpage selection tracked independently so pointer toggling or scrolling never destroys active selection
 
-## 3. Security & Privacy Model
+## 4. Security & Privacy Model
 
 - **No unrestricted `@JavascriptInterface` bridges** are injected into webpages.
 - **Clipboard policy (`BrowserClipboardPolicy`)**:
-  - Writes (`navigator.clipboard.writeText` model) require secure context (`https://`, `http://localhost`, `http://127.0.0.1`, `http://[::1]`) and explicit user activation.
-  - Reads (`navigator.clipboard.readText` model) additionally require explicit per-origin permission (`grantReadPermission` / `revokeReadPermission`).
-  - Native clipboard contents are never exposed to arbitrary websites without permission.
+  - Writes require secure context (`https://`, `http://localhost`, `http://127.0.0.1`, `http://[::1]`) and explicit user activation.
+  - Reads additionally require explicit per-origin permission (`grantReadPermission` / `revokeReadPermission`).
 - **URL validation**: `javascript:`, `data:`, `vbscript:`, `file:`, and `content:` schemes are rejected for both `copyUrl` and `shareUrl`.
 - **Android 13+ sensitive content**: `AndroidClipboardBackend` marks sensitive copies with `ClipDescription.EXTRA_IS_SENSITIVE`.
-- **Honest failure reporting**: denied, empty, oversized (`> 1 MiB` native / `> 256K` chars Kotlin), or unsupported operations return explicit non-OK status codes and never fake success.
+- **Honest failure reporting**: denied, empty, oversized (`> 1 MiB` native / `> 256K` chars Kotlin), or unsupported operations return explicit non-OK status codes.
 
-## 4. Contextual Options Visibility Rules
+## 5. Contextual Options & Accessibility
 
-`buildTextEditorOptions(...)` dynamically constructs menus for native text fields:
-- Shows **Select / Stop selecting** and **Select All** (when text is non-empty and not fully selected).
-- Hides **Copy**, **Cut**, and **Delete** when no valid selection exists.
-- Hides **Paste** when the clipboard is empty.
-- Shows **Undo** / **Redo** only when history exists.
-- Shows **Share** only when non-sensitive and text or selection is non-blank.
+`buildTextEditorOptions(...)` dynamically constructs menus for native text fields (Select / Stop selecting, Select All, Copy/Cut/Delete when selected, Paste when clipboard has text, Undo/Redo when history exists, Share when non-sensitive and non-blank).
 
-For browser links and viewport, Options exposes **Pointer mode**, **Copy Link**, **Share Link** (when a link is focused/hovered), **Copy Page URL**, **Share Page URL**, **Copy Selected Text**, **Share Selected Text**, and **Paste** (when clipboard has text).
-
-## 5. Accessibility Framework
-
-Accessible via **Settings → Accessibility** (`AccessibilitySettings`):
-- High-contrast focus ring
-- High-contrast selection highlight
-- Pointer speed (`0.7x` – `2.5x`, clamped `0.5` – `3.0`)
+Accessible via **Settings → Accessibility**:
+- High-contrast focus ring & selection highlight
+- Pointer speed (`0.7x` – `2.5x`, clamped `0.5` – `3.0` inside `NokiaOsCore`)
 - Text size (`Small`, `Medium`, `Large`)
-- Long-press delay (`300 ms` – `800 ms`, clamped `250` – `1000 ms`)
-- Key repeat delay (`80 ms` – `260 ms`, clamped `60` – `300 ms`)
-- Screen-reader announcements (`AccessibilityManager`)
-- Optional voice feedback (`TextToSpeech`, initialized lazily and non-blocking when unavailable)
+- Long-press delay (`300 ms` – `800 ms`, clamped `250` – `1000 ms`) & Key repeat delay (`80 ms` – `260 ms`, clamped `60` – `300 ms`)
+- Screen-reader announcements (`AccessibilityManager`) and optional voice feedback (`TextToSpeech`, initialized lazily and gated by `NokiaOsCore`)
 
-## 6. Verification Scope & Current Status
+## 6. Verification Scope
 
-- **Verified via Android Gradle/NDK build**: `libnokia_os.so` (C++20 / C17) and Kotlin/Compose APK compile cleanly.
-- **Verified via Robolectric JVM unit tests (`@Config(sdk = [36])`)**: 21 test suites / 122 tests passing (`UniversalInteractionTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, and all other project suites).
+- **Android Gradle / NDK & Lint**: Verified via `compile_applet` and `./gradlew :app:lintDebug` (`libnokia_os.so` C++20/C17 + Kotlin/Compose APK).
+- **Robolectric JVM Unit & Compose UI Suites (`@Config(sdk = [36])`)**: Verified via `./gradlew :app:testDebugUnitTest` across all 22 project test suites (`UniversalInteractionTest`, `SettingsAndDualSimAuditTest`, `BootAndKeypadAuditTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, etc.).
 - **Not verified in this container**:
-  - Host glibc Linux CTest executable (`nokia_os_native_test`) was updated for the new C++20/C17 modules, but no host `g++`/`cmake` toolchain is installed in this container.
+  - Host glibc Linux CTest executable (`nokia_os_native_test`) cannot be executed locally because no host desktop `g++`/`cmake` toolchain is installed in this Android build container.
   - Physical Embedded Linux hardware, X11/Wayland/D-Bus clipboard daemons, and live TalkBack/TTS hardware devices were not tested.
-  - Direct Chromium `navigator.clipboard` / `navigator.share` JS runtime polyfill injection across arbitrary third-party origins requires the separate Chromium Content API build (`app/src/main/cpp/browser/backends/chromium/BUILD_CHROMIUM.md`); the current Android WebView path uses controlled `evaluateJavascript` actions gated by `BrowserClipboardPolicy`.
+  - Direct Chromium Content API `navigator.clipboard` / `navigator.share` JS runtime integration requires the standalone Chromium build (`app/src/main/cpp/browser/backends/chromium/BUILD_CHROMIUM.md`); the Android WebView path uses controlled `evaluateJavascript` actions gated by `BrowserClipboardPolicy`.

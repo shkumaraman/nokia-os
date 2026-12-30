@@ -54,11 +54,38 @@ object NokiaNativeBridge {
     private external fun nativeIsTorchOn(): Boolean
     private external fun nativeToggleTorch(): Boolean
     private external fun nativeHandleStandbyKey(keyCode: Int, isLongPress: Boolean): Boolean
-    private external fun nativeMailComposeGmailUrl(to: String, subject: String, body: String): String
-    private external fun nativeMailIsTrustedGmailUrl(url: String): Boolean
-    private external fun nativeMailIsGoogleSignInUrl(url: String): Boolean
-    private external fun nativeMailIsGmailComposeUrl(url: String): Boolean
-    private external fun nativeMailHasGoogleCookie(rawCookieHeader: String): Boolean
+    private external fun nativeMailSetSmtpConfig(
+        senderEmail: String,
+        senderName: String,
+        smtpHost: String,
+        smtpPort: Int,
+        securityMode: Int,
+        username: String,
+        password: String
+    )
+    private external fun nativeMailIsSmtpConfigured(): Boolean
+    private external fun nativeMailIsValidEmail(email: String): Boolean
+    private external fun nativeMailIsValidSmtpHost(host: String): Boolean
+    private external fun nativeMailIsValidSmtpConfig(
+        senderEmail: String,
+        senderName: String,
+        smtpHost: String,
+        smtpPort: Int,
+        securityMode: Int,
+        username: String
+    ): Boolean
+    private external fun nativeMailSanitizeHeader(raw: String): String
+    private external fun nativeMailDotStuffBody(rawBody: String): String
+    private external fun nativeMailBuildRfc5322(
+        fromEmail: String,
+        fromName: String,
+        toEmail: String,
+        subject: String,
+        body: String,
+        dateRfc2822: String
+    ): String
+    private external fun nativeMailParseReplyCode(line: String): Int
+    private external fun nativeMailDefaultPort(securityMode: Int): Int
     private external fun nativeVibrate(durationMs: Int)
     private external fun nativeClipboardCopy(text: String, isSensitive: Boolean): Int
     private external fun nativeClipboardRead(): String
@@ -74,6 +101,19 @@ object NokiaNativeBridge {
         announcements: Boolean,
         ttsEnabled: Boolean
     )
+    private external fun nativeA11ySyncAndGetConfig(
+        highContrastFocus: Boolean,
+        highContrastSelection: Boolean,
+        pointerSpeed: Float,
+        textScale: Float,
+        longPressMs: Int,
+        keyRepeatMs: Int,
+        announcements: Boolean,
+        ttsEnabled: Boolean
+    ): FloatArray
+    private external fun nativeA11yShouldAnnounce(message: String): Boolean
+    private external fun nativeA11yShouldSpeak(message: String): Boolean
+    private external fun nativeA11yStatusSummary(): String
     private external fun nativeCameraAvailable(): Boolean
     private external fun nativeCameraOpen(frontLens: Boolean, isVideo: Boolean): Boolean
     private external fun nativeCameraClose()
@@ -237,6 +277,14 @@ object NokiaNativeBridge {
     private external fun nativeInputBadgeFor(mode: Int, langCode: String): String
     private external fun nativeInputT9Candidates(digits: String): Array<String>
     private external fun nativeInputCharForMultiTap(keyChar: Char, tapCount: Int, mode: Int, langCode: String): String
+    private external fun nativeInputEmojiPalette(): Array<String>
+    private external fun nativeInputSymbolPalette(): Array<String>
+    private external fun nativeInputSymbolPickerHandleKey(
+        activeTab: Int,
+        inTabBar: Boolean,
+        selectedIndex: Int,
+        keyCode: Int
+    ): IntArray
 
     private external fun nativeConnSyncState(
         bluetoothOn: Boolean,
@@ -264,6 +312,85 @@ object NokiaNativeBridge {
     private external fun nativeConnCycleHotspotSecurity(current: String): String
     private external fun nativeConnNormalizeUsbMode(rawMode: String): String
 
+    // Pure C++20 Settings OS Service (Language, 12h/24h Time, APN, Dual SIM)
+    private external fun nativeSettingsSyncState(
+        languageCode: String,
+        time24h: Boolean,
+        dateFormat: String,
+        autoTimeUpdate: Boolean,
+        timeZone: String,
+        dualSimMode: String,
+        sim1Name: String,
+        sim2Name: String,
+        defaultCallSim: String,
+        defaultSmsSim: String,
+        defaultDataSim: String,
+        configDefaultName: String,
+        configApn: String,
+        configProxy: String,
+        configProxyPort: Int,
+        configApnUser: String,
+        configApnAuth: String,
+        configPreferredBrowser: String,
+        configTlsRequired: Boolean,
+        configActive: Boolean
+    )
+    private external fun nativeSettingsStatusSummary(): String
+    private external fun nativeSettingsNormalizeLanguageCode(rawCode: String): String
+    private external fun nativeSettingsLanguageLabel(rawCode: String): String
+    private external fun nativeSettingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String
+    private external fun nativeSettingsIsValidApn(rawApn: String): Boolean
+    private external fun nativeSettingsIsValidProxyPort(port: Int): Boolean
+    private external fun nativeSettingsResolveSimSlot(
+        actionKind: Int,
+        dualSimMode: String,
+        defaultPref: String,
+        sim1Ready: Boolean,
+        sim2Ready: Boolean
+    ): Int
+
+    // Pure C++20 Music Player & Video Player OS Service
+    private external fun nativeMediaIsAudioFile(name: String, mimeType: String, folder: String): Boolean
+    private external fun nativeMediaIsVideoFile(name: String, mimeType: String, folder: String): Boolean
+    private external fun nativeMediaHandleMusicKey(keyCode: Int, isLongPress: Boolean, isRepeat: Boolean): Int
+    private external fun nativeMediaHandleVideoKey(keyCode: Int, isLongPress: Boolean, isRepeat: Boolean): Int
+    private external fun nativeMediaSeekDeltaForKey(isForward: Boolean, isRepeat: Boolean): Int
+    private external fun nativeMusicSetPlaylist(
+        ids: LongArray,
+        names: Array<String>,
+        paths: Array<String>,
+        mimeTypes: Array<String>,
+        sizesKb: IntArray
+    )
+    private external fun nativeMusicOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean
+    private external fun nativeMusicPlay(): Boolean
+    private external fun nativeMusicPause(): Boolean
+    private external fun nativeMusicStop()
+    private external fun nativeMusicSeekBy(deltaMs: Long): Long
+    private external fun nativeMusicStepTrack(delta: Int): Int
+    private external fun nativeMusicNextIndexOnComplete(seed: Long): Int
+    private external fun nativeMusicAdjustVolume(delta: Int): Int
+    private external fun nativeMusicSetVolume(percent: Int): Int
+    private external fun nativeMusicToggleRepeat(): Boolean
+    private external fun nativeMusicToggleShuffle(): Boolean
+    private external fun nativeMusicSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String)
+    private external fun nativeVideoSetPlaylist(
+        ids: LongArray,
+        names: Array<String>,
+        paths: Array<String>,
+        mimeTypes: Array<String>,
+        sizesKb: IntArray
+    )
+    private external fun nativeVideoOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean
+    private external fun nativeVideoPlay(): Boolean
+    private external fun nativeVideoPause(): Boolean
+    private external fun nativeVideoStop()
+    private external fun nativeVideoSeekBy(deltaMs: Long): Long
+    private external fun nativeVideoAdjustVolume(delta: Int): Int
+    private external fun nativeVideoSetVolume(percent: Int): Int
+    private external fun nativeVideoToggleMute(): Boolean
+    private external fun nativeVideoSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String)
+
     private var jvmPhysW: Int = 512
     private var jvmPhysH: Int = 640
     private var jvmDpi: Int = 240
@@ -282,6 +409,16 @@ object NokiaNativeBridge {
     private var jvmActiveThemeId: String = "nokia_blue"
     private var jvmActiveWallpaperId: String = "nokia_blue"
     private var jvmConnSummary: String = "OFF"
+    private var jvmSettingsSummary: String = "en/24h/DS/apn:internet"
+    private var jvmMusicTracks: List<MediaTrack> = emptyList()
+    private var jvmMusicIndex: Int = 0
+    private var jvmMusicActiveId: Long = 0L
+    private var jvmMusicVolume: Int = 80
+    private var jvmMusicRepeat: Boolean = false
+    private var jvmMusicShuffle: Boolean = false
+    private var jvmVideoTracks: List<MediaTrack> = emptyList()
+    private var jvmVideoVolume: Int = 85
+    private var jvmVideoMuted: Boolean = false
 
     fun beginBoot(requestedMode: Int): Int {
         return if (nativeLoaded) nativeBeginBoot(requestedMode) else requestedMode
@@ -343,72 +480,169 @@ object NokiaNativeBridge {
         }
     }
 
-    const val GMAIL_INBOX_URL: String = "https://mail.google.com/"
-    const val GOOGLE_ACCOUNT_URL: String = "https://accounts.google.com/"
-    private const val GMAIL_COMPOSE_BASE_URL: String = "https://mail.google.com/mail/?view=cm&fs=1"
+    const val SMTP_SEC_STARTTLS: Int = 0
+    const val SMTP_SEC_SSL_TLS: Int = 1
+    const val SMTP_SEC_NONE: Int = 2
 
-    fun composeGmailUrl(
-        to: String = "",
-        subject: String = "",
-        body: String = ""
-    ): String {
-        if (nativeLoaded) {
-            return nativeMailComposeGmailUrl(to, subject, body)
-        }
-        val sb = StringBuilder(GMAIL_COMPOSE_BASE_URL)
-        if (to.isNotBlank()) {
-            sb.append("&to=").append(percentEncodeUtf8(to.trim()))
-        }
-        if (subject.isNotBlank()) {
-            sb.append("&su=").append(percentEncodeUtf8(subject.trim()))
-        }
-        if (body.isNotBlank()) {
-            sb.append("&body=").append(percentEncodeUtf8(body))
-        }
-        return sb.toString()
+    @Volatile
+    private var jvmSmtpConfigured: Boolean = false
+
+    fun smtpSecurityMode(label: String): Int = when (label.trim().uppercase()) {
+        "SSL/TLS", "SSL", "TLS" -> SMTP_SEC_SSL_TLS
+        "NONE", "PLAIN" -> SMTP_SEC_NONE
+        else -> SMTP_SEC_STARTTLS
     }
 
-    fun isTrustedGmailUrl(url: String): Boolean {
-        if (nativeLoaded) {
-            return nativeMailIsTrustedGmailUrl(url)
-        }
-        val host = extractHttpsHost(url) ?: return false
-        return TRUSTED_GMAIL_DOMAINS.any { domain -> hostMatchesDomain(host, domain) }
+    fun smtpSecurityLabel(mode: Int): String = when (mode) {
+        SMTP_SEC_SSL_TLS -> "SSL/TLS"
+        SMTP_SEC_NONE -> "None"
+        else -> "STARTTLS"
     }
 
-    fun isGoogleSignInUrl(url: String): Boolean {
-        if (nativeLoaded) {
-            return nativeMailIsGoogleSignInUrl(url)
+    fun mailDefaultPort(securityMode: Int): Int {
+        if (nativeLoaded) return nativeMailDefaultPort(securityMode)
+        return when (securityMode) {
+            SMTP_SEC_SSL_TLS -> 465
+            SMTP_SEC_NONE -> 25
+            else -> 587
         }
-        val host = extractHttpsHost(url) ?: return false
-        return hostMatchesDomain(host, "accounts.google.com") ||
-            hostMatchesDomain(host, "accounts.youtube.com") ||
-            hostMatchesDomain(host, "gds.google.com")
     }
 
-    fun isGmailComposeUrl(url: String): Boolean {
+    fun mailSetSmtpConfig(
+        senderEmail: String,
+        senderName: String,
+        smtpHost: String,
+        smtpPort: Int,
+        securityMode: Int,
+        username: String,
+        password: String
+    ) {
         if (nativeLoaded) {
-            return nativeMailIsGmailComposeUrl(url)
+            nativeMailSetSmtpConfig(senderEmail, senderName, smtpHost, smtpPort, securityMode, username, password)
         }
-        val host = extractHttpsHost(url) ?: return false
-        val lower = url.lowercase()
-        return hostMatchesDomain(host, "mail.google.com") &&
-            (lower.contains("view=cm") || lower.contains("#compose") || lower.contains("compose="))
+        jvmSmtpConfigured = mailIsValidSmtpConfig(senderEmail, senderName, smtpHost, smtpPort, securityMode, username)
     }
 
-    fun hasGoogleSessionCookie(rawCookieHeader: String?): Boolean {
-        val raw = rawCookieHeader?.trim().orEmpty()
-        if (raw.isEmpty()) return false
-        if (nativeLoaded) {
-            return nativeMailHasGoogleCookie(raw)
+    fun mailIsSmtpConfigured(): Boolean {
+        if (nativeLoaded) return nativeMailIsSmtpConfigured()
+        return jvmSmtpConfigured
+    }
+
+    fun mailIsValidEmail(email: String): Boolean {
+        if (nativeLoaded) return nativeMailIsValidEmail(email)
+        val s = email.trim()
+        if (s.isEmpty() || s.length > 254 || s.any { it.code < 0x20 || it.code == 0x7F }) return false
+        val at = s.indexOf('@')
+        if (at <= 0 || at >= s.lastIndex || s.indexOf('@', at + 1) >= 0) return false
+        val local = s.substring(0, at)
+        val domain = s.substring(at + 1)
+        if (local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.contains("..")) return false
+        if (local.any { it.isWhitespace() || it in "<>,;:\\\"()" }) return false
+        return isValidDomainJvm(domain)
+    }
+
+    fun mailIsValidSmtpHost(host: String): Boolean {
+        if (nativeLoaded) return nativeMailIsValidSmtpHost(host)
+        val s = host.trim()
+        if (s.isEmpty() || s.length > 253 || s.any { it.code < 0x20 || it.code == 0x7F }) return false
+        if (s.contains("://") || s.any { it.isWhitespace() || it in "/?@#" }) return false
+        if (s.startsWith('[') && s.endsWith(']') && s.length > 3) {
+            val inner = s.substring(1, s.lastIndex)
+            return inner.contains(':') && inner.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
         }
-        val parts = raw.split(';')
-        return parts.any { segment ->
-            val token = segment.trim()
-            GOOGLE_SESSION_COOKIE_KEYS.any { key ->
-                token.startsWith(key) && token.length > key.length
+        val ipv4 = s.split('.')
+        if (ipv4.size == 4 && ipv4.all { it.isNotEmpty() && it.all(Char::isDigit) && (it.toIntOrNull() ?: 999) <= 255 }) {
+            return true
+        }
+        return isValidDomainJvm(s)
+    }
+
+    fun mailIsValidSmtpConfig(
+        senderEmail: String,
+        senderName: String,
+        smtpHost: String,
+        smtpPort: Int,
+        securityMode: Int = SMTP_SEC_STARTTLS,
+        username: String = ""
+    ): Boolean {
+        if (nativeLoaded) {
+            return nativeMailIsValidSmtpConfig(senderEmail, senderName, smtpHost, smtpPort, securityMode, username)
+        }
+        if (!mailIsValidEmail(senderEmail)) return false
+        if (!mailIsValidSmtpHost(smtpHost)) return false
+        if (smtpPort !in 1..65535) return false
+        if (senderName.any { it.code < 0x20 || it.code == 0x7F }) return false
+        if (username.any { it.code < 0x20 || it.code == 0x7F }) return false
+        return true
+    }
+
+    fun mailSanitizeHeader(raw: String): String {
+        if (nativeLoaded) return nativeMailSanitizeHeader(raw)
+        return buildString(raw.length) {
+            for (c in raw) {
+                append(if (c == '\r' || c == '\n' || c == '\u0000') ' ' else c)
             }
         }
+    }
+
+    fun mailDotStuffBody(rawBody: String): String {
+        if (nativeLoaded) return nativeMailDotStuffBody(rawBody)
+        val normalized = rawBody.replace("\r\n", "\n").replace('\r', '\n')
+        return normalized.split('\n').joinToString("\r\n") { line ->
+            if (line.startsWith('.')) ".$line" else line
+        }
+    }
+
+    fun mailBuildRfc5322(
+        fromEmail: String,
+        fromName: String,
+        toEmail: String,
+        subject: String,
+        body: String,
+        dateRfc2822: String
+    ): String {
+        if (nativeLoaded) {
+            return nativeMailBuildRfc5322(fromEmail, fromName, toEmail, subject, body, dateRfc2822)
+        }
+        val safeFrom = mailSanitizeHeader(fromEmail.trim())
+        val safeName = mailSanitizeHeader(fromName.trim()).replace("\\", "\\\\").replace("\"", "\\\"")
+        val safeTo = mailSanitizeHeader(toEmail.trim())
+        val safeSubject = mailSanitizeHeader(subject.trim())
+        val safeDate = mailSanitizeHeader(dateRfc2822.trim())
+        return buildString {
+            if (safeName.isNotEmpty()) {
+                append("From: \"").append(safeName).append("\" <").append(safeFrom).append(">\r\n")
+            } else {
+                append("From: <").append(safeFrom).append(">\r\n")
+            }
+            append("To: <").append(safeTo).append(">\r\n")
+            append("Subject: ").append(safeSubject).append("\r\n")
+            if (safeDate.isNotEmpty()) append("Date: ").append(safeDate).append("\r\n")
+            append("MIME-Version: 1.0\r\n")
+            append("Content-Type: text/plain; charset=UTF-8\r\n")
+            append("Content-Transfer-Encoding: 8bit\r\n")
+            append("\r\n")
+            append(mailDotStuffBody(body))
+        }
+    }
+
+    fun mailParseReplyCode(line: String): Int {
+        if (nativeLoaded) return nativeMailParseReplyCode(line)
+        if (line.length < 3) return -1
+        if (!line[0].isDigit() || !line[1].isDigit() || !line[2].isDigit()) return -1
+        if (line.length >= 4 && line[3] != ' ' && line[3] != '-') return -1
+        return line.substring(0, 3).toIntOrNull() ?: -1
+    }
+
+    private fun isValidDomainJvm(domain: String): Boolean {
+        if (domain.isEmpty() || domain.length > 253 || domain.startsWith('.') || domain.endsWith('.')) return false
+        val labels = domain.split('.')
+        if (labels.size < 2) return false
+        for (label in labels) {
+            if (label.isEmpty() || label.length > 63 || label.startsWith('-') || label.endsWith('-')) return false
+            if (label.any { !it.isLetterOrDigit() && it != '-' }) return false
+        }
+        return labels.last().length >= 2 && labels.last().any { it.isLetter() }
     }
 
     private fun percentEncodeUtf8(raw: String): String {
@@ -416,38 +650,6 @@ object NokiaNativeBridge {
             .replace("+", "%20")
             .replace("%7E", "~")
     }
-
-    private fun extractHttpsHost(url: String): String? {
-        val trimmed = url.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
-        return runCatching { URI(trimmed).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
-    }
-
-    private fun hostMatchesDomain(host: String, domain: String): Boolean {
-        return host == domain || host.endsWith(".$domain")
-    }
-
-    private val TRUSTED_GMAIL_DOMAINS = listOf(
-        "mail.google.com",
-        "accounts.google.com",
-        "accounts.youtube.com",
-        "myaccount.google.com",
-        "gds.google.com",
-        "ssl.gstatic.com",
-        "www.google.com",
-        "workspace.google.com",
-        "support.google.com"
-    )
-
-    private val GOOGLE_SESSION_COOKIE_KEYS = listOf(
-        "SID=",
-        "HSID=",
-        "SSID=",
-        "APISID=",
-        "SAPISID=",
-        "__Secure-1PSID=",
-        "__Secure-3PSID="
-    )
 
     fun vibrate(durationMs: Int) {
         if (nativeLoaded && durationMs > 0) nativeVibrate(durationMs)
@@ -473,19 +675,64 @@ object NokiaNativeBridge {
         }
     }
 
-    fun syncAccessibilityConfig(cfg: com.example.accessibility.AccessibilityConfig) {
-        if (nativeLoaded) {
-            nativeUpdateA11yConfig(
-                highContrastFocus = cfg.highContrastFocus,
-                highContrastSelection = cfg.selectionHighlightHighContrast,
-                pointerSpeed = cfg.pointerSpeed,
-                textScale = cfg.textScale,
-                longPressMs = cfg.longPressMs.toInt(),
-                keyRepeatMs = cfg.keyRepeatMs.toInt(),
-                announcements = cfg.announcementsEnabled,
-                ttsEnabled = cfg.ttsEnabled
-            )
-        }
+    @Volatile
+    private var jvmA11yConfig = com.example.accessibility.AccessibilityConfig()
+
+    fun syncAccessibilityConfig(
+        cfg: com.example.accessibility.AccessibilityConfig
+    ): com.example.accessibility.AccessibilityConfig {
+        val jvmClamped = cfg.copy(
+            pointerSpeed = cfg.pointerSpeed.coerceIn(0.5f, 3.0f),
+            textScale = cfg.textScale.coerceIn(0.85f, 1.6f),
+            longPressMs = cfg.longPressMs.coerceIn(250L, 1000L),
+            keyRepeatMs = cfg.keyRepeatMs.coerceIn(60L, 300L)
+        )
+        jvmA11yConfig = jvmClamped
+        if (!nativeLoaded) return jvmClamped
+        val packed = nativeA11ySyncAndGetConfig(
+            highContrastFocus = cfg.highContrastFocus,
+            highContrastSelection = cfg.selectionHighlightHighContrast,
+            pointerSpeed = cfg.pointerSpeed,
+            textScale = cfg.textScale,
+            longPressMs = cfg.longPressMs.toInt(),
+            keyRepeatMs = cfg.keyRepeatMs.toInt(),
+            announcements = cfg.announcementsEnabled,
+            ttsEnabled = cfg.ttsEnabled
+        )
+        if (packed.size < 8) return jvmClamped
+        return com.example.accessibility.AccessibilityConfig(
+            highContrastFocus = packed[0] >= 0.5f,
+            selectionHighlightHighContrast = packed[1] >= 0.5f,
+            pointerSpeed = packed[2],
+            textScale = packed[3],
+            longPressMs = packed[4].roundToInt().toLong(),
+            keyRepeatMs = packed[5].roundToInt().toLong(),
+            announcementsEnabled = packed[6] >= 0.5f,
+            ttsEnabled = packed[7] >= 0.5f
+        ).also { jvmA11yConfig = it }
+    }
+
+    fun a11yShouldAnnounce(message: String): Boolean {
+        if (message.isBlank()) return false
+        return if (nativeLoaded) nativeA11yShouldAnnounce(message) else jvmA11yConfig.announcementsEnabled
+    }
+
+    fun a11yShouldSpeak(message: String): Boolean {
+        if (message.isBlank()) return false
+        return if (nativeLoaded) nativeA11yShouldSpeak(message) else jvmA11yConfig.ttsEnabled
+    }
+
+    fun a11yStatusSummary(): String {
+        if (nativeLoaded) return nativeA11yStatusSummary()
+        val c = jvmA11yConfig
+        return String.format(
+            java.util.Locale.US,
+            "%s/%s/%s/%.1fx",
+            if (c.highContrastFocus) "HC" else "STD",
+            if (c.announcementsEnabled) "Ann" else "Mute",
+            if (c.ttsEnabled) "TTS" else "NoTTS",
+            c.pointerSpeed
+        )
     }
 
     enum class CameraKeyAction(val id: Int) {
@@ -2270,6 +2517,138 @@ object NokiaNativeBridge {
         return nativeInputCharForMultiTap(keyChar, tapCount, mode, langCode).firstOrNull()
     }
 
+    const val SYMBOL_PICKER_COLUMNS = 5
+    const val SYMBOL_TAB_EMOJI = 0
+    const val SYMBOL_TAB_SYMBOL = 1
+
+    enum class SymbolPickerAction(val id: Int) {
+        NONE(0),
+        UPDATE(1),
+        INSERT(2),
+        CLOSE(3);
+
+        companion object {
+            fun fromId(id: Int): SymbolPickerAction = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    data class SymbolPickerNavResult(
+        val action: SymbolPickerAction,
+        val activeTab: Int,
+        val inTabBar: Boolean,
+        val selectedIndex: Int
+    )
+
+    private val fallbackEmojiPalette: List<String> = listOf(
+        "😀", "😁", "😂", "😊", "😍",
+        "😘", "😉", "😎", "😢", "😭",
+        "😡", "😱", "👍", "👎", "🙏",
+        "👌", "👏", "🙌", "❤️", "💔",
+        "🔥", "✨", "⭐", "🎉", "☕",
+        "🎂", "🌹", "🎵", "📱", "✅"
+    )
+
+    private val fallbackSymbolPalette: List<String> = listOf(
+        ".", ",", "?", "!", "'",
+        "\"", "-", "(", ")", "@",
+        "/", ":", "_", ";", "+",
+        "&", "%", "*", "=", "<",
+        ">", "₹", "£", "$", "€",
+        "#", "~", "^", "|", "\\"
+    )
+
+    fun inputEmojiPalette(): List<String> {
+        if (nativeLoaded) {
+            val arr = nativeInputEmojiPalette()
+            if (arr.isNotEmpty()) return arr.toList()
+        }
+        return fallbackEmojiPalette
+    }
+
+    fun inputSymbolPalette(): List<String> {
+        if (nativeLoaded) {
+            val arr = nativeInputSymbolPalette()
+            if (arr.isNotEmpty()) return arr.toList()
+        }
+        return fallbackSymbolPalette
+    }
+
+    fun inputSymbolPickerHandleKey(
+        activeTab: Int,
+        inTabBar: Boolean,
+        selectedIndex: Int,
+        key: com.example.model.S40Key
+    ): SymbolPickerNavResult {
+        if (nativeLoaded) {
+            val arr = nativeInputSymbolPickerHandleKey(activeTab, inTabBar, selectedIndex, keyToNativeCode(key))
+            if (arr.size >= 4) {
+                return SymbolPickerNavResult(
+                    action = SymbolPickerAction.fromId(arr[0]),
+                    activeTab = arr[1],
+                    inTabBar = arr[2] != 0,
+                    selectedIndex = arr[3]
+                )
+            }
+        }
+        val safeTab = if (activeTab == SYMBOL_TAB_SYMBOL) SYMBOL_TAB_SYMBOL else SYMBOL_TAB_EMOJI
+        val count = if (safeTab == SYMBOL_TAB_SYMBOL) fallbackSymbolPalette.size else fallbackEmojiPalette.size
+        val safeIdx = if (count > 0) selectedIndex.coerceIn(0, count - 1) else 0
+        val cols = SYMBOL_PICKER_COLUMNS
+
+        if (key == com.example.model.S40Key.STAR ||
+            key == com.example.model.S40Key.SOFT_RIGHT ||
+            key == com.example.model.S40Key.END_POWER
+        ) {
+            return SymbolPickerNavResult(SymbolPickerAction.CLOSE, safeTab, inTabBar, safeIdx)
+        }
+        if (inTabBar) {
+            return when (key) {
+                com.example.model.S40Key.DPAD_LEFT, com.example.model.S40Key.DPAD_RIGHT -> {
+                    val nextTab = if (safeTab == SYMBOL_TAB_EMOJI) SYMBOL_TAB_SYMBOL else SYMBOL_TAB_EMOJI
+                    SymbolPickerNavResult(SymbolPickerAction.UPDATE, nextTab, true, 0)
+                }
+                com.example.model.S40Key.DPAD_DOWN,
+                com.example.model.S40Key.SELECT,
+                com.example.model.S40Key.SOFT_LEFT ->
+                    SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, false, 0)
+                com.example.model.S40Key.DPAD_UP ->
+                    SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, true, 0)
+                else -> SymbolPickerNavResult(SymbolPickerAction.NONE, safeTab, true, 0)
+            }
+        }
+        if (count <= 0) {
+            return SymbolPickerNavResult(SymbolPickerAction.NONE, safeTab, true, 0)
+        }
+        return when (key) {
+            com.example.model.S40Key.DPAD_LEFT -> {
+                val next = if (safeIdx > 0) safeIdx - 1 else count - 1
+                SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, false, next)
+            }
+            com.example.model.S40Key.DPAD_RIGHT -> {
+                val next = if (safeIdx + 1 < count) safeIdx + 1 else 0
+                SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, false, next)
+            }
+            com.example.model.S40Key.DPAD_DOWN -> {
+                val next = when {
+                    safeIdx + cols < count -> safeIdx + cols
+                    (safeIdx / cols) < ((count - 1) / cols) -> count - 1
+                    else -> safeIdx
+                }
+                SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, false, next)
+            }
+            com.example.model.S40Key.DPAD_UP -> {
+                if (safeIdx < cols) {
+                    SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, true, 0)
+                } else {
+                    SymbolPickerNavResult(SymbolPickerAction.UPDATE, safeTab, false, safeIdx - cols)
+                }
+            }
+            com.example.model.S40Key.SELECT, com.example.model.S40Key.SOFT_LEFT ->
+                SymbolPickerNavResult(SymbolPickerAction.INSERT, safeTab, false, safeIdx)
+            else -> SymbolPickerNavResult(SymbolPickerAction.NONE, safeTab, false, safeIdx)
+        }
+    }
+
     // ==================== Connectivity OS Service ====================
 
     enum class ConnectivityPolicyResult(val id: Int) {
@@ -2382,5 +2761,431 @@ object NokiaNativeBridge {
             "charging only", "charging" -> "Charging only"
             else -> "Ask on connection"
         }
+    }
+
+    // =========================================================================
+    // Pure C++20 Nokia S40 OS Settings Service wrappers
+    // (Language, 12h/24h Time, APN/Config, Dual SIM Resolution)
+    // =========================================================================
+    enum class SimActionKind(val id: Int) {
+        CALL(0),
+        SMS(1),
+        DATA(2)
+    }
+
+    enum class SimSlotResolution(val id: Int) {
+        NONE(0),
+        SIM_1(1),
+        SIM_2(2),
+        ASK(3);
+
+        companion object {
+            fun fromId(id: Int): SimSlotResolution = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    fun settingsSyncState(
+        languageCode: String,
+        time24h: Boolean,
+        dateFormat: String,
+        autoTimeUpdate: Boolean,
+        timeZone: String,
+        dualSimMode: String,
+        sim1Name: String,
+        sim2Name: String,
+        defaultCallSim: String,
+        defaultSmsSim: String,
+        defaultDataSim: String,
+        configDefaultName: String,
+        configApn: String,
+        configProxy: String,
+        configProxyPort: Int,
+        configApnUser: String,
+        configApnAuth: String,
+        configPreferredBrowser: String,
+        configTlsRequired: Boolean,
+        configActive: Boolean
+    ) {
+        val normLang = settingsNormalizeLanguageCode(languageCode)
+        val normMode = settingsNormalizeDualSimMode(dualSimMode)
+        val modeTag = when (normMode) {
+            "SIM 1 only" -> "S1"
+            "SIM 2 only" -> "S2"
+            else -> "DS"
+        }
+        val cleanApn = configApn.trim().takeIf { settingsIsValidApn(it) } ?: "internet"
+        jvmSettingsSummary = "$normLang/${if (time24h) "24h" else "12h"}/$modeTag/apn:$cleanApn"
+        if (nativeLoaded) {
+            nativeSettingsSyncState(
+                languageCode, time24h, dateFormat, autoTimeUpdate, timeZone,
+                dualSimMode, sim1Name, sim2Name, defaultCallSim, defaultSmsSim, defaultDataSim,
+                configDefaultName, configApn, configProxy, configProxyPort, configApnUser,
+                configApnAuth, configPreferredBrowser, configTlsRequired, configActive
+            )
+        }
+    }
+
+    fun settingsStatusSummary(): String =
+        if (nativeLoaded) nativeSettingsStatusSummary() else jvmSettingsSummary
+
+    fun settingsNormalizeLanguageCode(rawCode: String): String {
+        if (nativeLoaded) return nativeSettingsNormalizeLanguageCode(rawCode)
+        val low = rawCode.trim().lowercase(java.util.Locale.US)
+        return if (low in setOf("en", "es", "fr", "de", "hi")) low else "en"
+    }
+
+    fun settingsLanguageLabel(rawCode: String): String {
+        if (nativeLoaded) return nativeSettingsLanguageLabel(rawCode)
+        return when (settingsNormalizeLanguageCode(rawCode)) {
+            "es" -> "Español"
+            "fr" -> "Français"
+            "de" -> "Deutsch"
+            "hi" -> "हिन्दी"
+            else -> "English"
+        }
+    }
+
+    fun settingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String {
+        if (nativeLoaded) return nativeSettingsFormatTimeHm(hour24, minute, time24h)
+        val safeHour = ((hour24 % 24) + 24) % 24
+        val safeMin = ((minute % 60) + 60) % 60
+        return if (time24h) {
+            String.format(java.util.Locale.US, "%02d:%02d", safeHour, safeMin)
+        } else {
+            val isPm = safeHour >= 12
+            val h12 = (safeHour % 12).let { if (it == 0) 12 else it }
+            String.format(java.util.Locale.US, "%d:%02d %s", h12, safeMin, if (isPm) "PM" else "AM")
+        }
+    }
+
+    fun settingsIsValidApn(rawApn: String): Boolean {
+        if (nativeLoaded) return nativeSettingsIsValidApn(rawApn)
+        if (rawApn.isEmpty() || rawApn.length > 63) return false
+        var hasAlnum = false
+        var prev = '\u0000'
+        for (i in rawApn.indices) {
+            val c = rawApn[i]
+            val isAlnum = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
+            val isDot = c == '.'
+            val isHyphen = c == '-' || c == '_'
+            if (!isAlnum && !isDot && !isHyphen) return false
+            if (isAlnum) hasAlnum = true
+            if ((i == 0 || i == rawApn.lastIndex) && (isDot || isHyphen)) return false
+            if (isDot && prev == '.') return false
+            prev = c
+        }
+        return hasAlnum
+    }
+
+    fun settingsIsValidProxyPort(port: Int): Boolean {
+        if (nativeLoaded) return nativeSettingsIsValidProxyPort(port)
+        return port in 0..65535
+    }
+
+    fun settingsNormalizeDualSimMode(rawMode: String): String {
+        return when (rawMode.trim().lowercase(java.util.Locale.US)) {
+            "sim 1 only", "sim1" -> "SIM 1 only"
+            "sim 2 only", "sim2" -> "SIM 2 only"
+            else -> "Dual SIM"
+        }
+    }
+
+    fun settingsResolveSimSlot(
+        kind: SimActionKind,
+        dualSimMode: String,
+        defaultPref: String,
+        sim1Ready: Boolean,
+        sim2Ready: Boolean
+    ): SimSlotResolution {
+        if (nativeLoaded) {
+            return SimSlotResolution.fromId(
+                nativeSettingsResolveSimSlot(kind.id, dualSimMode, defaultPref, sim1Ready, sim2Ready)
+            )
+        }
+        val mode = settingsNormalizeDualSimMode(dualSimMode)
+        val allowSim1 = sim1Ready && mode != "SIM 2 only"
+        val allowSim2 = sim2Ready && mode != "SIM 1 only"
+        if (!allowSim1 && !allowSim2) return SimSlotResolution.NONE
+        if (allowSim1 && !allowSim2) return SimSlotResolution.SIM_1
+        if (!allowSim1 && allowSim2) return SimSlotResolution.SIM_2
+        val allowAsk = kind != SimActionKind.DATA
+        return when (defaultPref.trim().lowercase(java.util.Locale.US)) {
+            "sim 1", "sim1" -> SimSlotResolution.SIM_1
+            "sim 2", "sim2" -> SimSlotResolution.SIM_2
+            else -> if (allowAsk) SimSlotResolution.ASK else SimSlotResolution.SIM_1
+        }
+    }
+
+    // =========================================================================
+    // Pure C++20 Nokia S40 OS Music Player & Video Player Service wrappers
+    // =========================================================================
+    const val MEDIA_STATE_IDLE = 0
+    const val MEDIA_STATE_PLAYING = 1
+    const val MEDIA_STATE_PAUSED = 2
+    const val MEDIA_STATE_STOPPED = 3
+    const val MEDIA_STATE_ERROR = 4
+
+    enum class MediaKeyAction(val id: Int) {
+        NONE(0),
+        TOGGLE_PLAY_PAUSE(1),
+        STOP(2),
+        NEXT_ITEM(3),
+        PREV_ITEM(4),
+        SEEK_BACK(5),
+        SEEK_FORWARD(6),
+        VOLUME_UP(7),
+        VOLUME_DOWN(8),
+        TOGGLE_MUTE(9),
+        TOGGLE_REPEAT(10),
+        TOGGLE_SHUFFLE(11),
+        RESTART(12),
+        OPEN_OPTIONS(13),
+        BACK(14);
+
+        companion object {
+            fun fromId(id: Int): MediaKeyAction = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    data class MediaTrack(
+        val id: Long,
+        val name: String,
+        val path: String,
+        val mimeType: String,
+        val sizeKb: Int
+    )
+
+    private fun keyToNativeCode(key: com.example.model.S40Key): Int = when (key) {
+        com.example.model.S40Key.DPAD_UP -> 1
+        com.example.model.S40Key.DPAD_DOWN -> 2
+        com.example.model.S40Key.DPAD_LEFT -> 3
+        com.example.model.S40Key.DPAD_RIGHT -> 4
+        com.example.model.S40Key.SELECT -> 5
+        com.example.model.S40Key.SOFT_LEFT -> 6
+        com.example.model.S40Key.SOFT_RIGHT -> 7
+        com.example.model.S40Key.CALL -> 8
+        com.example.model.S40Key.END_POWER -> 9
+        com.example.model.S40Key.NUM_0 -> 10
+        com.example.model.S40Key.NUM_1 -> 11
+        com.example.model.S40Key.NUM_2 -> 12
+        com.example.model.S40Key.NUM_3 -> 13
+        com.example.model.S40Key.NUM_4 -> 14
+        com.example.model.S40Key.NUM_5 -> 15
+        com.example.model.S40Key.NUM_6 -> 16
+        com.example.model.S40Key.NUM_7 -> 17
+        com.example.model.S40Key.NUM_8 -> 18
+        com.example.model.S40Key.NUM_9 -> 19
+        com.example.model.S40Key.STAR -> 20
+        com.example.model.S40Key.HASH -> 21
+    }
+
+    fun mediaHandleMusicKey(
+        key: com.example.model.S40Key,
+        isLongPress: Boolean,
+        isRepeat: Boolean = false
+    ): MediaKeyAction {
+        if (nativeLoaded) {
+            return MediaKeyAction.fromId(nativeMediaHandleMusicKey(keyToNativeCode(key), isLongPress, isRepeat))
+        }
+        return if (isLongPress) {
+            when (key) {
+                com.example.model.S40Key.DPAD_LEFT -> MediaKeyAction.SEEK_BACK
+                com.example.model.S40Key.DPAD_RIGHT -> MediaKeyAction.SEEK_FORWARD
+                com.example.model.S40Key.DPAD_UP -> MediaKeyAction.VOLUME_UP
+                com.example.model.S40Key.DPAD_DOWN -> MediaKeyAction.VOLUME_DOWN
+                else -> MediaKeyAction.NONE
+            }
+        } else {
+            when (key) {
+                com.example.model.S40Key.SELECT -> MediaKeyAction.TOGGLE_PLAY_PAUSE
+                com.example.model.S40Key.SOFT_LEFT -> MediaKeyAction.OPEN_OPTIONS
+                com.example.model.S40Key.SOFT_RIGHT -> MediaKeyAction.BACK
+                com.example.model.S40Key.DPAD_LEFT -> MediaKeyAction.PREV_ITEM
+                com.example.model.S40Key.DPAD_RIGHT -> MediaKeyAction.NEXT_ITEM
+                com.example.model.S40Key.DPAD_UP -> MediaKeyAction.VOLUME_UP
+                com.example.model.S40Key.DPAD_DOWN -> MediaKeyAction.VOLUME_DOWN
+                com.example.model.S40Key.NUM_4 -> MediaKeyAction.SEEK_BACK
+                com.example.model.S40Key.NUM_6 -> MediaKeyAction.SEEK_FORWARD
+                com.example.model.S40Key.STAR -> MediaKeyAction.TOGGLE_REPEAT
+                com.example.model.S40Key.HASH -> MediaKeyAction.TOGGLE_SHUFFLE
+                else -> MediaKeyAction.NONE
+            }
+        }
+    }
+
+    fun mediaHandleVideoKey(
+        key: com.example.model.S40Key,
+        isLongPress: Boolean,
+        isRepeat: Boolean = false
+    ): MediaKeyAction {
+        if (nativeLoaded) {
+            return MediaKeyAction.fromId(nativeMediaHandleVideoKey(keyToNativeCode(key), isLongPress, isRepeat))
+        }
+        return if (isLongPress) {
+            when (key) {
+                com.example.model.S40Key.DPAD_LEFT -> MediaKeyAction.SEEK_BACK
+                com.example.model.S40Key.DPAD_RIGHT -> MediaKeyAction.SEEK_FORWARD
+                com.example.model.S40Key.DPAD_UP -> MediaKeyAction.VOLUME_UP
+                com.example.model.S40Key.DPAD_DOWN -> MediaKeyAction.VOLUME_DOWN
+                else -> MediaKeyAction.NONE
+            }
+        } else {
+            when (key) {
+                com.example.model.S40Key.SELECT -> MediaKeyAction.TOGGLE_PLAY_PAUSE
+                com.example.model.S40Key.SOFT_LEFT -> MediaKeyAction.OPEN_OPTIONS
+                com.example.model.S40Key.SOFT_RIGHT -> MediaKeyAction.BACK
+                com.example.model.S40Key.DPAD_LEFT, com.example.model.S40Key.NUM_4 -> MediaKeyAction.SEEK_BACK
+                com.example.model.S40Key.DPAD_RIGHT, com.example.model.S40Key.NUM_6 -> MediaKeyAction.SEEK_FORWARD
+                com.example.model.S40Key.DPAD_UP -> MediaKeyAction.VOLUME_UP
+                com.example.model.S40Key.DPAD_DOWN -> MediaKeyAction.VOLUME_DOWN
+                com.example.model.S40Key.STAR -> MediaKeyAction.TOGGLE_MUTE
+                com.example.model.S40Key.HASH -> MediaKeyAction.RESTART
+                else -> MediaKeyAction.NONE
+            }
+        }
+    }
+
+    fun mediaSeekDeltaForKey(isForward: Boolean, isRepeat: Boolean): Int {
+        if (nativeLoaded) return nativeMediaSeekDeltaForKey(isForward, isRepeat)
+        val step = if (isRepeat) 3000 else 5000
+        return if (isForward) step else -step
+    }
+
+    fun musicSetPlaylist(tracks: List<MediaTrack>) {
+        jvmMusicTracks = tracks
+        val matched = tracks.indexOfFirst { it.id == jvmMusicActiveId }
+        jvmMusicIndex = when {
+            tracks.isEmpty() -> 0
+            matched >= 0 -> matched
+            else -> jvmMusicIndex.coerceIn(0, tracks.lastIndex)
+        }
+        if (nativeLoaded) {
+            nativeMusicSetPlaylist(
+                LongArray(tracks.size) { tracks[it].id },
+                Array(tracks.size) { tracks[it].name },
+                Array(tracks.size) { tracks[it].path },
+                Array(tracks.size) { tracks[it].mimeType },
+                IntArray(tracks.size) { tracks[it].sizeKb }
+            )
+        }
+    }
+
+    fun musicOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean {
+        jvmMusicActiveId = fileId
+        jvmMusicIndex = indexInList.coerceAtLeast(0)
+        return if (nativeLoaded) nativeMusicOpen(fileId, path, name, indexInList) else path.isNotEmpty()
+    }
+
+    fun musicPlay(): Boolean = if (nativeLoaded) nativeMusicPlay() else true
+    fun musicPause(): Boolean = if (nativeLoaded) nativeMusicPause() else true
+    fun musicStop() { if (nativeLoaded) nativeMusicStop() }
+    fun musicSeekBy(deltaMs: Long): Long = if (nativeLoaded) nativeMusicSeekBy(deltaMs) else 0L
+
+    fun musicStepTrack(delta: Int): Int {
+        val count = jvmMusicTracks.size
+        jvmMusicIndex = if (count == 0) 0 else (((jvmMusicIndex + delta) % count) + count) % count
+        jvmMusicTracks.getOrNull(jvmMusicIndex)?.let { jvmMusicActiveId = it.id }
+        return if (nativeLoaded) nativeMusicStepTrack(delta).also { if (it >= 0) jvmMusicIndex = it } else if (count == 0) -1 else jvmMusicIndex
+    }
+
+    fun musicNextIndexOnComplete(seed: Long): Int {
+        if (nativeLoaded) return nativeMusicNextIndexOnComplete(seed)
+        val count = jvmMusicTracks.size
+        if (count == 0) return -1
+        val cur = jvmMusicIndex.coerceIn(0, count - 1)
+        val next = when {
+            jvmMusicShuffle && count > 1 -> (cur + 1 + ((seed and 0x7FFF_FFFFL) % (count - 1)).toInt()) % count
+            cur + 1 < count -> cur + 1
+            jvmMusicRepeat -> 0
+            else -> -1
+        }
+        if (next >= 0) {
+            jvmMusicIndex = next
+            jvmMusicTracks.getOrNull(next)?.let { jvmMusicActiveId = it.id }
+        }
+        return next
+    }
+
+    fun musicAdjustVolume(delta: Int): Int {
+        jvmMusicVolume = (jvmMusicVolume + delta).coerceIn(0, 100)
+        return if (nativeLoaded) nativeMusicAdjustVolume(delta).also { jvmMusicVolume = it } else jvmMusicVolume
+    }
+
+    fun musicSetVolume(percent: Int): Int {
+        jvmMusicVolume = percent.coerceIn(0, 100)
+        return if (nativeLoaded) nativeMusicSetVolume(percent).also { jvmMusicVolume = it } else jvmMusicVolume
+    }
+
+    fun musicToggleRepeat(): Boolean {
+        jvmMusicRepeat = !jvmMusicRepeat
+        return if (nativeLoaded) nativeMusicToggleRepeat().also { jvmMusicRepeat = it } else jvmMusicRepeat
+    }
+
+    fun musicToggleShuffle(): Boolean {
+        jvmMusicShuffle = !jvmMusicShuffle
+        return if (nativeLoaded) nativeMusicToggleShuffle().also { jvmMusicShuffle = it } else jvmMusicShuffle
+    }
+
+    fun musicSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String = "") {
+        if (nativeLoaded) nativeMusicSyncState(stateId, positionMs, durationMs, error)
+    }
+
+    fun videoSetPlaylist(tracks: List<MediaTrack>) {
+        jvmVideoTracks = tracks
+        if (nativeLoaded) {
+            nativeVideoSetPlaylist(
+                LongArray(tracks.size) { tracks[it].id },
+                Array(tracks.size) { tracks[it].name },
+                Array(tracks.size) { tracks[it].path },
+                Array(tracks.size) { tracks[it].mimeType },
+                IntArray(tracks.size) { tracks[it].sizeKb }
+            )
+        }
+    }
+
+    fun videoOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean =
+        if (nativeLoaded) nativeVideoOpen(fileId, path, name, indexInList) else path.isNotEmpty()
+
+    fun videoPlay(): Boolean = if (nativeLoaded) nativeVideoPlay() else true
+    fun videoPause(): Boolean = if (nativeLoaded) nativeVideoPause() else true
+    fun videoStop() { if (nativeLoaded) nativeVideoStop() }
+    fun videoSeekBy(deltaMs: Long): Long = if (nativeLoaded) nativeVideoSeekBy(deltaMs) else 0L
+
+    fun videoAdjustVolume(delta: Int): Int {
+        jvmVideoVolume = (jvmVideoVolume + delta).coerceIn(0, 100)
+        if (jvmVideoVolume > 0) jvmVideoMuted = false
+        return if (nativeLoaded) nativeVideoAdjustVolume(delta).also {
+            jvmVideoVolume = it
+            if (it > 0) jvmVideoMuted = false
+        } else jvmVideoVolume
+    }
+
+    fun videoSetVolume(percent: Int): Int {
+        jvmVideoVolume = percent.coerceIn(0, 100)
+        if (jvmVideoVolume > 0) jvmVideoMuted = false
+        return if (nativeLoaded) nativeVideoSetVolume(percent).also { jvmVideoVolume = it } else jvmVideoVolume
+    }
+
+    fun videoToggleMute(): Boolean {
+        jvmVideoMuted = !jvmVideoMuted
+        return if (nativeLoaded) nativeVideoToggleMute().also { jvmVideoMuted = it } else jvmVideoMuted
+    }
+
+    fun musicResetSessionDefaults() {
+        jvmMusicRepeat = false
+        jvmMusicShuffle = false
+        jvmMusicVolume = 80
+        jvmVideoVolume = 85
+        jvmVideoMuted = false
+        if (nativeLoaded) {
+            nativeMusicStop()
+            nativeVideoStop()
+            nativeMusicSetVolume(80)
+            nativeVideoSetVolume(85)
+        }
+    }
+
+    fun videoSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String = "") {
+        if (nativeLoaded) nativeVideoSyncState(stateId, positionMs, durationMs, error)
     }
 }

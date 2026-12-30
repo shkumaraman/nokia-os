@@ -1,4 +1,5 @@
 #include "NokiaInputService.hpp"
+#include "../hal/nokia_hal.h"
 #include <algorithm>
 #include <cctype>
 #include <unordered_set>
@@ -288,6 +289,124 @@ std::string NokiaInputService::charForMultiTap(
         }
     }
     return raw;
+}
+
+const std::vector<std::string>& NokiaInputService::emojiPalette() {
+    static const std::vector<std::string> kEmojis = {
+        "\xF0\x9F\x98\x80", "\xF0\x9F\x98\x81", "\xF0\x9F\x98\x82", "\xF0\x9F\x98\x8A", "\xF0\x9F\x98\x8D",
+        "\xF0\x9F\x98\x98", "\xF0\x9F\x98\x89", "\xF0\x9F\x98\x8E", "\xF0\x9F\x98\xA2", "\xF0\x9F\x98\xAD",
+        "\xF0\x9F\x98\xA1", "\xF0\x9F\x98\xB1", "\xF0\x9F\x91\x8D", "\xF0\x9F\x91\x8E", "\xF0\x9F\x99\x8F",
+        "\xF0\x9F\x91\x8C", "\xF0\x9F\x91\x8F", "\xF0\x9F\x99\x8C", "\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x92\x94",
+        "\xF0\x9F\x94\xA5", "\xE2\x9C\xA8",     "\xE2\xAD\x90",     "\xF0\x9F\x8E\x89", "\xE2\x98\x95",
+        "\xF0\x9F\x8E\x82", "\xF0\x9F\x8C\xB9", "\xF0\x9F\x8E\xB5", "\xF0\x9F\x93\xB1", "\xE2\x9C\x85"
+    };
+    return kEmojis;
+}
+
+const std::vector<std::string>& NokiaInputService::symbolPalette() {
+    static const std::vector<std::string> kSymbols = {
+        ".", ",", "?", "!", "'",
+        "\"", "-", "(", ")", "@",
+        "/", ":", "_", ";", "+",
+        "&", "%", "*", "=", "<",
+        ">", "\xE2\x82\xB9", "\xC2\xA3", "$", "\xE2\x82\xAC",
+        "#", "~", "^", "|", "\\"
+    };
+    return kSymbols;
+}
+
+NokiaInputService::SymbolPickerNavResult NokiaInputService::symbolPickerHandleKey(
+    int32_t activeTab,
+    bool inTabBar,
+    int32_t selectedIndex,
+    int32_t keyCode
+) noexcept {
+    SymbolPickerNavResult res;
+    const int32_t safeTab = (activeTab == kSymbolTabSymbol) ? kSymbolTabSymbol : kSymbolTabEmoji;
+    const int32_t count = static_cast<int32_t>(
+        (safeTab == kSymbolTabSymbol) ? symbolPalette().size() : emojiPalette().size()
+    );
+    const int32_t safeIdx = (count > 0)
+        ? std::max<int32_t>(0, std::min<int32_t>(selectedIndex, count - 1))
+        : 0;
+    const int32_t cols = kSymbolPickerColumns;
+
+    res.activeTab = safeTab;
+    res.inTabBar = inTabBar;
+    res.selectedIndex = safeIdx;
+    res.action = SymbolPickerAction::NONE;
+
+    if (keyCode == NOKIA_KEY_STAR || keyCode == NOKIA_KEY_SOFT_RIGHT || keyCode == NOKIA_KEY_END) {
+        res.action = SymbolPickerAction::CLOSE;
+        return res;
+    }
+
+    if (inTabBar) {
+        switch (keyCode) {
+            case NOKIA_KEY_LEFT:
+            case NOKIA_KEY_RIGHT:
+                res.activeTab = (safeTab == kSymbolTabEmoji) ? kSymbolTabSymbol : kSymbolTabEmoji;
+                res.inTabBar = true;
+                res.selectedIndex = 0;
+                res.action = SymbolPickerAction::UPDATE;
+                break;
+            case NOKIA_KEY_DOWN:
+            case NOKIA_KEY_SELECT:
+            case NOKIA_KEY_SOFT_LEFT:
+                res.activeTab = safeTab;
+                res.inTabBar = false;
+                res.selectedIndex = 0;
+                res.action = SymbolPickerAction::UPDATE;
+                break;
+            case NOKIA_KEY_UP:
+                res.action = SymbolPickerAction::UPDATE;
+                break;
+            default:
+                break;
+        }
+        return res;
+    }
+
+    if (count <= 0) {
+        res.inTabBar = true;
+        res.selectedIndex = 0;
+        return res;
+    }
+
+    switch (keyCode) {
+        case NOKIA_KEY_LEFT:
+            res.selectedIndex = (safeIdx > 0) ? (safeIdx - 1) : (count - 1);
+            res.action = SymbolPickerAction::UPDATE;
+            break;
+        case NOKIA_KEY_RIGHT:
+            res.selectedIndex = (safeIdx + 1 < count) ? (safeIdx + 1) : 0;
+            res.action = SymbolPickerAction::UPDATE;
+            break;
+        case NOKIA_KEY_DOWN:
+            if (safeIdx + cols < count) {
+                res.selectedIndex = safeIdx + cols;
+            } else if ((safeIdx / cols) < ((count - 1) / cols)) {
+                res.selectedIndex = count - 1;
+            }
+            res.action = SymbolPickerAction::UPDATE;
+            break;
+        case NOKIA_KEY_UP:
+            if (safeIdx < cols) {
+                res.inTabBar = true;
+                res.selectedIndex = 0;
+            } else {
+                res.selectedIndex = safeIdx - cols;
+            }
+            res.action = SymbolPickerAction::UPDATE;
+            break;
+        case NOKIA_KEY_SELECT:
+        case NOKIA_KEY_SOFT_LEFT:
+            res.action = SymbolPickerAction::INSERT;
+            break;
+        default:
+            break;
+    }
+    return res;
 }
 
 } // namespace nokia

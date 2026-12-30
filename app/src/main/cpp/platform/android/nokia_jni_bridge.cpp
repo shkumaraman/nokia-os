@@ -20,6 +20,7 @@
 #include "../../core/NokiaCalculatorService.hpp"
 #include "../../core/NokiaJvmCore.hpp"
 #include "../../core/NokiaJvmInterpreter.hpp"
+#include "nokia_jni_utf.hpp"
 
 #define LOG_TAG "NokiaOSNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -32,11 +33,6 @@ nokia::NokiaOsCore& osCore() {
 
 nokia::NokiaClipboard& nativeClipboard() {
     static nokia::NokiaClipboard instance;
-    return instance;
-}
-
-nokia::NokiaAccessibility& nativeAccessibility() {
-    static nokia::NokiaAccessibility instance;
     return instance;
 }
 
@@ -57,11 +53,11 @@ NokiaKeyCode toKeyCode(jint code) {
 }
 
 std::string fromJString(JNIEnv* env, jstring value) {
-    if (!value) return {};
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    std::string out = chars ? chars : "";
-    if (chars) env->ReleaseStringUTFChars(value, chars);
-    return out;
+    return nokia::jni::fromJString(env, value);
+}
+
+jstring toJString(JNIEnv* env, std::string_view utf8) {
+    return nokia::jni::toJString(env, utf8);
 }
 
 nokia::NokiaStorageVolume toVolume(jint storageId) {
@@ -229,7 +225,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeGetTelemetry(
     jobject /* thiz */
 ) {
     std::string summary = osCore().telemetrySummary();
-    return env->NewStringUTF(summary.c_str());
+    return toJString(env, summary);
 }
 
 JNIEXPORT jint JNICALL
@@ -317,62 +313,145 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeHandleStandbyKey(
         : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailSetSmtpConfig(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring senderEmail,
+    jstring senderName,
+    jstring smtpHost,
+    jint smtpPort,
+    jint securityMode,
+    jstring username,
+    jstring password
+) {
+    nokia::NokiaSmtpConfig cfg;
+    cfg.senderEmail = fromJString(env, senderEmail);
+    cfg.senderName = fromJString(env, senderName);
+    cfg.smtpHost = fromJString(env, smtpHost);
+    cfg.smtpPort = static_cast<int32_t>(smtpPort);
+    cfg.security = (securityMode == 1)
+        ? NOKIA_SMTP_SEC_SSL_TLS
+        : (securityMode == 2 ? NOKIA_SMTP_SEC_NONE : NOKIA_SMTP_SEC_STARTTLS);
+    cfg.username = fromJString(env, username);
+    cfg.password = fromJString(env, password);
+    osCore().setMailSmtpConfig(cfg);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsSmtpConfigured(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().isMailSmtpConfigured() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsValidEmail(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring email
+) {
+    return nokia::NokiaMailService::isValidEmailAddress(fromJString(env, email))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsValidSmtpHost(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring host
+) {
+    return nokia::NokiaMailService::isValidSmtpHost(fromJString(env, host))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsValidSmtpConfig(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring senderEmail,
+    jstring senderName,
+    jstring smtpHost,
+    jint smtpPort,
+    jint securityMode,
+    jstring username
+) {
+    nokia::NokiaSmtpConfig cfg;
+    cfg.senderEmail = fromJString(env, senderEmail);
+    cfg.senderName = fromJString(env, senderName);
+    cfg.smtpHost = fromJString(env, smtpHost);
+    cfg.smtpPort = static_cast<int32_t>(smtpPort);
+    cfg.security = (securityMode == 1)
+        ? NOKIA_SMTP_SEC_SSL_TLS
+        : (securityMode == 2 ? NOKIA_SMTP_SEC_NONE : NOKIA_SMTP_SEC_STARTTLS);
+    cfg.username = fromJString(env, username);
+    return nokia::NokiaMailService::isValidSmtpConfig(cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL
-Java_com_example_nativeos_NokiaNativeBridge_nativeMailComposeGmailUrl(
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailSanitizeHeader(
     JNIEnv* env,
     jobject /* thiz */,
-    jstring to,
+    jstring raw
+) {
+    const std::string out = nokia::NokiaMailService::sanitizeHeaderValue(fromJString(env, raw));
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailDotStuffBody(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawBody
+) {
+    const std::string out = nokia::NokiaMailService::dotStuffBody(fromJString(env, rawBody));
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailBuildRfc5322(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring fromEmail,
+    jstring fromName,
+    jstring toEmail,
     jstring subject,
-    jstring body
+    jstring body,
+    jstring dateRfc2822
 ) {
-    std::string url = osCore().mailComposeUrl(
-        fromJString(env, to),
+    const std::string out = osCore().mailBuildRfc5322(
+        fromJString(env, fromEmail),
+        fromJString(env, fromName),
+        fromJString(env, toEmail),
         fromJString(env, subject),
-        fromJString(env, body)
+        fromJString(env, body),
+        fromJString(env, dateRfc2822)
     );
-    return env->NewStringUTF(url.c_str());
+    return toJString(env, out);
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsTrustedGmailUrl(
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailParseReplyCode(
     JNIEnv* env,
     jobject /* thiz */,
-    jstring url
+    jstring line
 ) {
-    return osCore().isTrustedGmailUrl(fromJString(env, url)) ? JNI_TRUE : JNI_FALSE;
+    return static_cast<jint>(nokia::NokiaMailService::parseSmtpReplyCode(fromJString(env, line)));
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsGoogleSignInUrl(
-    JNIEnv* env,
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMailDefaultPort(
+    JNIEnv* /* env */,
     jobject /* thiz */,
-    jstring url
+    jint securityMode
 ) {
-    return nokia::NokiaMailService::isGoogleSignInUrl(fromJString(env, url))
-        ? JNI_TRUE
-        : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_nativeos_NokiaNativeBridge_nativeMailIsGmailComposeUrl(
-    JNIEnv* env,
-    jobject /* thiz */,
-    jstring url
-) {
-    return nokia::NokiaMailService::isGmailComposeUrl(fromJString(env, url))
-        ? JNI_TRUE
-        : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_example_nativeos_NokiaNativeBridge_nativeMailHasGoogleCookie(
-    JNIEnv* env,
-    jobject /* thiz */,
-    jstring rawCookieHeader
-) {
-    return osCore().hasGoogleSessionCookie(fromJString(env, rawCookieHeader))
-        ? JNI_TRUE
-        : JNI_FALSE;
+    const NokiaSmtpSecurity sec = (securityMode == 1)
+        ? NOKIA_SMTP_SEC_SSL_TLS
+        : (securityMode == 2 ? NOKIA_SMTP_SEC_NONE : NOKIA_SMTP_SEC_STARTTLS);
+    return static_cast<jint>(nokia::NokiaMailService::defaultPortForSecurity(sec));
 }
 
 JNIEXPORT void JNICALL
@@ -394,9 +473,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeClipboardCopy(
     jboolean isSensitive
 ) {
     if (!text) return static_cast<jint>(NokiaServiceStatus::NOKIA_SVC_EMPTY);
-    const char* chars = env->GetStringUTFChars(text, nullptr);
-    std::string utf8 = chars ? chars : "";
-    if (chars) env->ReleaseStringUTFChars(text, chars);
+    const std::string utf8 = fromJString(env, text);
     auto res = nativeClipboard().copyText(utf8, isSensitive == JNI_TRUE);
     return static_cast<jint>(res.status);
 }
@@ -407,8 +484,8 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeClipboardRead(
     jobject /* thiz */
 ) {
     auto res = nativeClipboard().readText();
-    if (!res.ok()) return env->NewStringUTF("");
-    return env->NewStringUTF(res.text.c_str());
+    if (!res.ok()) return toJString(env, "");
+    return toJString(env, res.text);
 }
 
 JNIEXPORT void JNICALL
@@ -426,9 +503,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeCountGraphemes(
     jstring text
 ) {
     if (!text) return 0;
-    const char* chars = env->GetStringUTFChars(text, nullptr);
-    std::string utf8 = chars ? chars : "";
-    if (chars) env->ReleaseStringUTFChars(text, chars);
+    const std::string utf8 = fromJString(env, text);
     auto bounds = nokia::NokiaTextEditor::graphemeBoundaries(utf8);
     return bounds.empty() ? 0 : static_cast<jint>(bounds.size() - 1u);
 }
@@ -455,7 +530,76 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUpdateA11yConfig(
     cfg.key_repeat_ms = static_cast<uint32_t>(keyRepeatMs > 0 ? keyRepeatMs : 140);
     cfg.announcements_enabled = (announcements == JNI_TRUE);
     cfg.tts_enabled = (ttsEnabled == JNI_TRUE);
-    nativeAccessibility().setConfig(cfg);
+    osCore().a11ySetConfig(cfg);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeA11ySyncAndGetConfig(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jboolean highContrastFocus,
+    jboolean highContrastSelection,
+    jfloat pointerSpeed,
+    jfloat textScale,
+    jint longPressMs,
+    jint keyRepeatMs,
+    jboolean announcements,
+    jboolean ttsEnabled
+) {
+    NokiaA11yConfig raw{};
+    raw.high_contrast_focus = (highContrastFocus == JNI_TRUE);
+    raw.selection_highlight_high_contrast = (highContrastSelection == JNI_TRUE);
+    raw.pointer_speed = pointerSpeed;
+    raw.text_scale = textScale;
+    raw.long_press_ms = static_cast<uint32_t>(longPressMs > 0 ? longPressMs : 0);
+    raw.key_repeat_ms = static_cast<uint32_t>(keyRepeatMs > 0 ? keyRepeatMs : 0);
+    raw.announcements_enabled = (announcements == JNI_TRUE);
+    raw.tts_enabled = (ttsEnabled == JNI_TRUE);
+    const NokiaA11yConfig clamped = osCore().a11ySetConfig(raw);
+    jfloat packed[8] = {
+        clamped.high_contrast_focus ? 1.0f : 0.0f,
+        clamped.selection_highlight_high_contrast ? 1.0f : 0.0f,
+        clamped.pointer_speed,
+        clamped.text_scale,
+        static_cast<jfloat>(clamped.long_press_ms),
+        static_cast<jfloat>(clamped.key_repeat_ms),
+        clamped.announcements_enabled ? 1.0f : 0.0f,
+        clamped.tts_enabled ? 1.0f : 0.0f
+    };
+    jfloatArray out = env->NewFloatArray(8);
+    if (out != nullptr) {
+        env->SetFloatArrayRegion(out, 0, 8, packed);
+    }
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeA11yShouldAnnounce(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring message
+) {
+    const std::string text = fromJString(env, message);
+    osCore().a11yRecordAnnouncement(text);
+    return osCore().a11yShouldAnnounce(text) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeA11yShouldSpeak(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring message
+) {
+    const std::string text = fromJString(env, message);
+    return osCore().a11yShouldSpeak(text) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeA11yStatusSummary(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().a11yStatusSummary());
 }
 
 JNIEXPORT jboolean JNICALL
@@ -682,7 +826,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsSanitizeName(
     jstring rawName
 ) {
     const std::string clean = nokia::NokiaFileManagerService::sanitizeName(fromJString(env, rawName));
-    return env->NewStringUTF(clean.c_str());
+    return toJString(env, clean);
 }
 
 JNIEXPORT jstring JNICALL
@@ -692,7 +836,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsNormalizeRelPath(
     jstring relPath
 ) {
     const std::string norm = nokia::NokiaFileManagerService::normalizeRelPath(fromJString(env, relPath));
-    return env->NewStringUTF(norm.c_str());
+    return toJString(env, norm);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -719,7 +863,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsCreateFolder(
         fromJString(env, folderName),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT jstring JNICALL
@@ -737,7 +881,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsRenameEntry(
         fromJString(env, newName),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT jstring JNICALL
@@ -759,7 +903,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsCopyEntry(
         fromJString(env, preferredName),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT jstring JNICALL
@@ -779,7 +923,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsMoveEntry(
         fromJString(env, dstParentRelPath),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT jboolean JNICALL
@@ -809,7 +953,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsWriteTextFile(
         fromJString(env, content),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT void JNICALL
@@ -851,11 +995,11 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsGetClipboard(
     jclass strCls = env->FindClass("java/lang/String");
     jobjectArray arr = env->NewObjectArray(5, strCls, nullptr);
     if (arr != nullptr) {
-        env->SetObjectArrayElement(arr, 0, env->NewStringUTF(std::to_string(static_cast<int>(clip.op)).c_str()));
-        env->SetObjectArrayElement(arr, 1, env->NewStringUTF(clip.sourceVolume == nokia::NokiaStorageVolume::MEMORY_CARD ? "MemoryCard" : "Phone"));
-        env->SetObjectArrayElement(arr, 2, env->NewStringUTF(clip.sourceRelPath.c_str()));
-        env->SetObjectArrayElement(arr, 3, env->NewStringUTF(clip.displayName.c_str()));
-        env->SetObjectArrayElement(arr, 4, env->NewStringUTF(clip.isDirectory ? "1" : "0"));
+        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(static_cast<int>(clip.op))));
+        env->SetObjectArrayElement(arr, 1, toJString(env, clip.sourceVolume == nokia::NokiaStorageVolume::MEMORY_CARD ? "MemoryCard" : "Phone"));
+        env->SetObjectArrayElement(arr, 2, toJString(env, clip.sourceRelPath));
+        env->SetObjectArrayElement(arr, 3, toJString(env, clip.displayName));
+        env->SetObjectArrayElement(arr, 4, toJString(env, clip.isDirectory ? "1" : "0"));
     }
     return arr;
 }
@@ -873,7 +1017,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsPasteClipboard(
         fromJString(env, dstParentRelPath),
         outRel
     );
-    return env->NewStringUTF(ok ? outRel.c_str() : "");
+    return toJString(env, ok ? outRel : "");
 }
 
 JNIEXPORT jint JNICALL
@@ -904,7 +1048,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelNormalizeNumber(
     jstring rawNumber
 ) {
     const std::string norm = nokia::NokiaOsCore::telNormalizePhoneNumber(fromJString(env, rawNumber));
-    return env->NewStringUTF(norm.c_str());
+    return toJString(env, norm);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -961,10 +1105,10 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelParseMmi(
     jclass strCls = env->FindClass("java/lang/String");
     jobjectArray arr = env->NewObjectArray(4, strCls, nullptr);
     if (arr != nullptr) {
-        env->SetObjectArrayElement(arr, 0, env->NewStringUTF(std::to_string(static_cast<int>(cmd.type)).c_str()));
-        env->SetObjectArrayElement(arr, 1, env->NewStringUTF(cmd.arg1.c_str()));
-        env->SetObjectArrayElement(arr, 2, env->NewStringUTF(cmd.arg2.c_str()));
-        env->SetObjectArrayElement(arr, 3, env->NewStringUTF(cmd.arg3.c_str()));
+        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(static_cast<int>(cmd.type))));
+        env->SetObjectArrayElement(arr, 1, toJString(env, cmd.arg1));
+        env->SetObjectArrayElement(arr, 2, toJString(env, cmd.arg2));
+        env->SetObjectArrayElement(arr, 3, toJString(env, cmd.arg3));
     }
     return arr;
 }
@@ -1031,7 +1175,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelBuildVCard(
         fromJString(env, phone2),
         fromJString(env, email)
     );
-    return env->NewStringUTF(vcard.c_str());
+    return toJString(env, vcard);
 }
 
 // ==================== Sandbox Permission Engine ====================
@@ -1196,7 +1340,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeJvmArgTypes(
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(args.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < args.size(); ++i) {
-            jstring item = env->NewStringUTF(args[i].c_str());
+            jstring item = toJString(env, args[i]);
             env->SetObjectArrayElement(arr, static_cast<jsize>(i), item);
             env->DeleteLocalRef(item);
         }
@@ -1211,7 +1355,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeJvmReturnType(
     jstring descriptor
 ) {
     const std::string ret = nokia::NokiaOsCore::jvmMethodReturnType(fromJString(env, descriptor));
-    return env->NewStringUTF(ret.c_str());
+    return toJString(env, ret);
 }
 
 JNIEXPORT jint JNICALL
@@ -1239,7 +1383,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeJvmKeyName(
     jint keyCode
 ) {
     const std::string name = nokia::NokiaOsCore::jvmMidpKeyName(static_cast<int32_t>(keyCode));
-    return env->NewStringUTF(name.c_str());
+    return toJString(env, name);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1249,7 +1393,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeJvmHostSuperClass(
     jstring internalName
 ) {
     const std::string sup = nokia::NokiaOsCore::jvmHostSuperClass(fromJString(env, internalName));
-    return env->NewStringUTF(sup.c_str());
+    return toJString(env, sup);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1281,7 +1425,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeRadioBuildApiSearchUrl(
         fromJString(env, query),
         static_cast<int32_t>(limit)
     );
-    return env->NewStringUTF(built.c_str());
+    return toJString(env, built);
 }
 
 JNIEXPORT void JNICALL
@@ -1474,7 +1618,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeCalcFormatNumber(
     jdouble value
 ) {
     const std::string out = nokia::NokiaOsCore::calcFormatNumber(static_cast<double>(value));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 // ==================== Theme & Wallpaper OS Service ====================
@@ -1486,7 +1630,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeThemeResolveId(
     jstring rawId
 ) {
     const std::string out = nokia::NokiaOsCore::themeResolveId(fromJString(env, rawId));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1496,7 +1640,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeThemeMatchingWallpaper(
     jstring rawThemeId
 ) {
     const std::string out = nokia::NokiaOsCore::themeMatchingWallpaper(fromJString(env, rawThemeId));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1555,7 +1699,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeThemeActiveId(
     jobject /* thiz */
 ) {
     const std::string out = osCore().themeActiveId();
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT void JNICALL
@@ -1573,7 +1717,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeThemeActiveWallpaperId(
     jobject /* thiz */
 ) {
     const std::string out = osCore().themeActiveWallpaperId();
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 // ==================== Sound Profile OS Service ====================
@@ -1598,7 +1742,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeProfileDefaults(
     jobjectArray arr = env->NewObjectArray(7, strCls, nullptr);
     if (arr != nullptr) {
         for (jsize i = 0; i < 7; ++i) {
-            jstring s = env->NewStringUTF(fields[i].c_str());
+            jstring s = toJString(env, fields[i]);
             env->SetObjectArrayElement(arr, i, s);
             env->DeleteLocalRef(s);
         }
@@ -1669,7 +1813,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputFormatDateDigits(
     jstring rawDigits
 ) {
     const std::string out = nokia::NokiaOsCore::inputFormatDateDigits(fromJString(env, rawDigits));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1679,7 +1823,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputFormatTimeDigits(
     jstring rawDigits
 ) {
     const std::string out = nokia::NokiaOsCore::inputFormatTimeDigits(fromJString(env, rawDigits));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1693,7 +1837,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputBadgeFor(
         static_cast<int32_t>(mode),
         fromJString(env, langCode)
     );
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jobjectArray JNICALL
@@ -1707,7 +1851,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputT9Candidates(
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < list.size(); ++i) {
-            jstring s = env->NewStringUTF(list[i].c_str());
+            jstring s = toJString(env, list[i]);
             env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
             env->DeleteLocalRef(s);
         }
@@ -1731,7 +1875,71 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputCharForMultiTap(
         static_cast<int32_t>(mode),
         fromJString(env, langCode)
     );
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputEmojiPalette(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto& list = nokia::NokiaOsCore::inputEmojiPalette();
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            jstring s = toJString(env, list[i]);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputSymbolPalette(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto& list = nokia::NokiaOsCore::inputSymbolPalette();
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            jstring s = toJString(env, list[i]);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInputSymbolPickerHandleKey(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint activeTab,
+    jboolean inTabBar,
+    jint selectedIndex,
+    jint keyCode
+) {
+    const auto r = nokia::NokiaOsCore::inputSymbolPickerHandleKey(
+        static_cast<int32_t>(activeTab),
+        inTabBar == JNI_TRUE,
+        static_cast<int32_t>(selectedIndex),
+        static_cast<int32_t>(keyCode)
+    );
+    const jint packed[4] = {
+        static_cast<jint>(r.action),
+        static_cast<jint>(r.activeTab),
+        r.inTabBar ? 1 : 0,
+        static_cast<jint>(r.selectedIndex)
+    };
+    jintArray out = env->NewIntArray(4);
+    if (out != nullptr) {
+        env->SetIntArrayRegion(out, 0, 4, packed);
+    }
+    return out;
 }
 
 // ==================== Connectivity OS Service ====================
@@ -1775,7 +1983,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeConnStatusSummary(
     jobject /* thiz */
 ) {
     const std::string out = osCore().connStatusSummary();
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jint JNICALL
@@ -1835,7 +2043,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeConnCycleHotspotSecurity(
     jstring current
 ) {
     const std::string out = nokia::NokiaOsCore::connCycleHotspotSecurity(fromJString(env, current));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
 }
 
 JNIEXPORT jstring JNICALL
@@ -1845,7 +2053,394 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeConnNormalizeUsbMode(
     jstring rawMode
 ) {
     const std::string out = nokia::NokiaOsCore::connNormalizeUsbMode(fromJString(env, rawMode));
-    return env->NewStringUTF(out.c_str());
+    return toJString(env, out);
+}
+
+// ============================================================================
+// Pure C++20 Nokia S40 OS Settings Service JNI Bridge
+// ============================================================================
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsSyncState(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring languageCode,
+    jboolean time24h,
+    jstring dateFormat,
+    jboolean autoTimeUpdate,
+    jstring timeZone,
+    jstring dualSimMode,
+    jstring sim1Name,
+    jstring sim2Name,
+    jstring defaultCallSim,
+    jstring defaultSmsSim,
+    jstring defaultDataSim,
+    jstring configDefaultName,
+    jstring configApn,
+    jstring configProxy,
+    jint configProxyPort,
+    jstring configApnUser,
+    jstring configApnAuth,
+    jstring configPreferredBrowser,
+    jboolean configTlsRequired,
+    jboolean configActive
+) {
+    nokia::NokiaSettingsState st{};
+    st.languageCode = fromJString(env, languageCode);
+    st.time24h = time24h == JNI_TRUE;
+    st.dateFormat = fromJString(env, dateFormat);
+    st.autoTimeUpdate = autoTimeUpdate == JNI_TRUE;
+    st.timeZone = fromJString(env, timeZone);
+    st.dualSimMode = fromJString(env, dualSimMode);
+    st.sim1Name = fromJString(env, sim1Name);
+    st.sim2Name = fromJString(env, sim2Name);
+    st.defaultCallSim = fromJString(env, defaultCallSim);
+    st.defaultSmsSim = fromJString(env, defaultSmsSim);
+    st.defaultDataSim = fromJString(env, defaultDataSim);
+    st.configDefaultName = fromJString(env, configDefaultName);
+    st.configApn = fromJString(env, configApn);
+    st.configProxy = fromJString(env, configProxy);
+    st.configProxyPort = configProxyPort;
+    st.configApnUser = fromJString(env, configApnUser);
+    st.configApnAuth = fromJString(env, configApnAuth);
+    st.configPreferredBrowser = fromJString(env, configPreferredBrowser);
+    st.configTlsRequired = configTlsRequired == JNI_TRUE;
+    st.configActive = configActive == JNI_TRUE;
+    osCore().settingsSyncState(st);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsStatusSummary(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const std::string out = osCore().settingsStatusSummary();
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsNormalizeLanguageCode(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawCode
+) {
+    const std::string out = nokia::NokiaOsCore::settingsNormalizeLanguageCode(fromJString(env, rawCode));
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsLanguageLabel(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawCode
+) {
+    const std::string out = nokia::NokiaOsCore::settingsLanguageLabel(fromJString(env, rawCode));
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsFormatTimeHm(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint hour24,
+    jint minute,
+    jboolean time24h
+) {
+    const std::string out = nokia::NokiaOsCore::settingsFormatTimeHm(hour24, minute, time24h == JNI_TRUE);
+    return toJString(env, out);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsIsValidApn(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawApn
+) {
+    return nokia::NokiaOsCore::settingsIsValidApn(fromJString(env, rawApn)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsIsValidProxyPort(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint port
+) {
+    return nokia::NokiaOsCore::settingsIsValidProxyPort(port) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsResolveSimSlot(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint actionKind,
+    jstring dualSimMode,
+    jstring defaultPref,
+    jboolean sim1Ready,
+    jboolean sim2Ready
+) {
+    const auto kind = (actionKind == 1)
+        ? nokia::SimActionKind::SMS
+        : (actionKind == 2 ? nokia::SimActionKind::DATA : nokia::SimActionKind::CALL);
+    const auto res = nokia::NokiaOsCore::settingsResolveSimSlot(
+        kind,
+        fromJString(env, dualSimMode),
+        fromJString(env, defaultPref),
+        sim1Ready == JNI_TRUE,
+        sim2Ready == JNI_TRUE
+    );
+    return static_cast<jint>(res);
+}
+
+// ============================================================================
+// Pure C++20 Nokia S40 OS Music Player & Video Player Service JNI Bridge
+// ============================================================================
+
+static NokiaMediaState toMediaState(jint stateId) noexcept {
+    switch (stateId) {
+        case 1: return NOKIA_MEDIA_PLAYING;
+        case 2: return NOKIA_MEDIA_PAUSED;
+        case 3: return NOKIA_MEDIA_STOPPED;
+        case 4: return NOKIA_MEDIA_ERROR;
+        default: return NOKIA_MEDIA_IDLE;
+    }
+}
+
+static std::vector<nokia::NokiaMediaTrack> readMediaTracksFromJni(
+    JNIEnv* env,
+    jlongArray ids,
+    jobjectArray names,
+    jobjectArray paths,
+    jobjectArray mimeTypes,
+    jintArray sizesKb,
+    NokiaMediaKind kind
+) {
+    std::vector<nokia::NokiaMediaTrack> out;
+    if (!ids || !names || !paths) return out;
+    const jsize n = env->GetArrayLength(ids);
+    if (n <= 0) return out;
+    jlong* idPtr = env->GetLongArrayElements(ids, nullptr);
+    jint* szPtr = sizesKb ? env->GetIntArrayElements(sizesKb, nullptr) : nullptr;
+    const jsize nameLen = env->GetArrayLength(names);
+    const jsize pathLen = env->GetArrayLength(paths);
+    const jsize mimeLen = mimeTypes ? env->GetArrayLength(mimeTypes) : 0;
+    const jsize szLen = sizesKb ? env->GetArrayLength(sizesKb) : 0;
+    out.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        nokia::NokiaMediaTrack tr;
+        tr.id = idPtr ? static_cast<int64_t>(idPtr[i]) : 0;
+        if (i < nameLen) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+            tr.name = fromJString(env, s);
+            if (s) env->DeleteLocalRef(s);
+        }
+        if (i < pathLen) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(paths, i));
+            tr.path = fromJString(env, s);
+            if (s) env->DeleteLocalRef(s);
+        }
+        if (mimeTypes && i < mimeLen) {
+            auto s = static_cast<jstring>(env->GetObjectArrayElement(mimeTypes, i));
+            tr.mimeType = fromJString(env, s);
+            if (s) env->DeleteLocalRef(s);
+        }
+        if (szPtr && i < szLen) {
+            tr.sizeKb = static_cast<int32_t>(szPtr[i]);
+        }
+        tr.kind = kind;
+        out.push_back(std::move(tr));
+    }
+    if (idPtr) env->ReleaseLongArrayElements(ids, idPtr, JNI_ABORT);
+    if (szPtr) env->ReleaseIntArrayElements(sizesKb, szPtr, JNI_ABORT);
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMediaIsAudioFile(
+    JNIEnv* env, jobject /* thiz */, jstring name, jstring mimeType, jstring folder
+) {
+    return nokia::NokiaOsCore::mediaIsAudioFile(
+        fromJString(env, name), fromJString(env, mimeType), fromJString(env, folder)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMediaIsVideoFile(
+    JNIEnv* env, jobject /* thiz */, jstring name, jstring mimeType, jstring folder
+) {
+    return nokia::NokiaOsCore::mediaIsVideoFile(
+        fromJString(env, name), fromJString(env, mimeType), fromJString(env, folder)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMediaHandleMusicKey(
+    JNIEnv* /* env */, jobject /* thiz */, jint keyCode, jboolean isLongPress, jboolean isRepeat
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::mediaHandleMusicKey(
+        static_cast<NokiaKeyCode>(keyCode), isLongPress == JNI_TRUE, isRepeat == JNI_TRUE
+    ));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMediaHandleVideoKey(
+    JNIEnv* /* env */, jobject /* thiz */, jint keyCode, jboolean isLongPress, jboolean isRepeat
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::mediaHandleVideoKey(
+        static_cast<NokiaKeyCode>(keyCode), isLongPress == JNI_TRUE, isRepeat == JNI_TRUE
+    ));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMediaSeekDeltaForKey(
+    JNIEnv* /* env */, jobject /* thiz */, jboolean isForward, jboolean isRepeat
+) {
+    const uint64_t step = nokia::NokiaOsCore::mediaSeekDeltaForKey(
+        isForward == JNI_TRUE, isRepeat == JNI_TRUE
+    );
+    return isForward == JNI_TRUE ? static_cast<jint>(step) : -static_cast<jint>(step);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicSetPlaylist(
+    JNIEnv* env, jobject /* thiz */,
+    jlongArray ids, jobjectArray names, jobjectArray paths, jobjectArray mimeTypes, jintArray sizesKb
+) {
+    osCore().musicSetPlaylist(readMediaTracksFromJni(env, ids, names, paths, mimeTypes, sizesKb, NOKIA_MEDIA_AUDIO));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicOpen(
+    JNIEnv* env, jobject /* thiz */, jlong fileId, jstring path, jstring name, jint indexInList
+) {
+    return osCore().musicOpen(
+        static_cast<int64_t>(fileId), fromJString(env, path), fromJString(env, name), static_cast<int32_t>(indexInList)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicPlay(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().musicPlay() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicPause(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().musicPause() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicStop(JNIEnv* /* env */, jobject /* thiz */) {
+    osCore().musicStop();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicSeekBy(JNIEnv* /* env */, jobject /* thiz */, jlong deltaMs) {
+    return static_cast<jlong>(osCore().musicSeekBy(static_cast<int64_t>(deltaMs)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicStepTrack(JNIEnv* /* env */, jobject /* thiz */, jint delta) {
+    return static_cast<jint>(osCore().musicStepTrack(static_cast<int32_t>(delta)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicNextIndexOnComplete(JNIEnv* /* env */, jobject /* thiz */, jlong seed) {
+    return static_cast<jint>(osCore().musicNextIndexOnComplete(static_cast<uint64_t>(seed)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicAdjustVolume(JNIEnv* /* env */, jobject /* thiz */, jint delta) {
+    return static_cast<jint>(osCore().musicAdjustVolume(static_cast<int32_t>(delta)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicSetVolume(JNIEnv* /* env */, jobject /* thiz */, jint percent) {
+    return static_cast<jint>(osCore().musicSetVolume(static_cast<int32_t>(percent)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicToggleRepeat(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().musicToggleRepeat() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicToggleShuffle(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().musicToggleShuffle() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicSyncState(
+    JNIEnv* env, jobject /* thiz */, jint stateId, jlong positionMs, jlong durationMs, jstring error
+) {
+    osCore().musicSyncState(
+        toMediaState(stateId),
+        positionMs < 0 ? 0ULL : static_cast<uint64_t>(positionMs),
+        durationMs < 0 ? 0ULL : static_cast<uint64_t>(durationMs),
+        fromJString(env, error)
+    );
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSetPlaylist(
+    JNIEnv* env, jobject /* thiz */,
+    jlongArray ids, jobjectArray names, jobjectArray paths, jobjectArray mimeTypes, jintArray sizesKb
+) {
+    osCore().videoSetPlaylist(readMediaTracksFromJni(env, ids, names, paths, mimeTypes, sizesKb, NOKIA_MEDIA_VIDEO));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoOpen(
+    JNIEnv* env, jobject /* thiz */, jlong fileId, jstring path, jstring name, jint indexInList
+) {
+    return osCore().videoOpen(
+        static_cast<int64_t>(fileId), fromJString(env, path), fromJString(env, name), static_cast<int32_t>(indexInList)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoPlay(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().videoPlay() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoPause(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().videoPause() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoStop(JNIEnv* /* env */, jobject /* thiz */) {
+    osCore().videoStop();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSeekBy(JNIEnv* /* env */, jobject /* thiz */, jlong deltaMs) {
+    return static_cast<jlong>(osCore().videoSeekBy(static_cast<int64_t>(deltaMs)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoAdjustVolume(JNIEnv* /* env */, jobject /* thiz */, jint delta) {
+    return static_cast<jint>(osCore().videoAdjustVolume(static_cast<int32_t>(delta)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSetVolume(JNIEnv* /* env */, jobject /* thiz */, jint percent) {
+    return static_cast<jint>(osCore().videoSetVolume(static_cast<int32_t>(percent)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoToggleMute(JNIEnv* /* env */, jobject /* thiz */) {
+    return osCore().videoToggleMute() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSyncState(
+    JNIEnv* env, jobject /* thiz */, jint stateId, jlong positionMs, jlong durationMs, jstring error
+) {
+    osCore().videoSyncState(
+        toMediaState(stateId),
+        positionMs < 0 ? 0ULL : static_cast<uint64_t>(positionMs),
+        durationMs < 0 ? 0ULL : static_cast<uint64_t>(durationMs),
+        fromJString(env, error)
+    );
 }
 
 } // extern "C"

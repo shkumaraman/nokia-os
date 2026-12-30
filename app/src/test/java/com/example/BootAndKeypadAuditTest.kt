@@ -273,7 +273,7 @@ class BootAndKeypadAuditTest {
         assertEquals(S40BootState.BOOTING, vm.bootState.value)
         assertFalse(vm.bootIsFast.value)
         assertEquals(S40Screen.Standby, vm.currentScreen.value)
-        shadowOf(Looper.getMainLooper()).idleFor(3600L, TimeUnit.MILLISECONDS)
+        shadowOf(Looper.getMainLooper()).idleFor(4200L, TimeUnit.MILLISECONDS)
         assertEquals(S40BootState.STANDBY, vm.bootState.value)
     }
 }

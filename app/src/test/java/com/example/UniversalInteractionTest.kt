@@ -5,6 +5,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.example.accessibility.AccessibilityConfig
 import com.example.accessibility.AnnouncementPriority
@@ -17,6 +20,7 @@ import com.example.browser.BrowserInteractionMode
 import com.example.browser.NokiaBrowserFacade
 import com.example.engine.S40Settings
 import com.example.model.S40Key
+import com.example.model.S40ThemePreset
 import com.example.platform.AndroidClipboardBackend
 import com.example.platform.ClipboardStatus
 import com.example.platform.InMemoryClipboardBackend
@@ -29,13 +33,16 @@ import com.example.platform.ShareStatus
 import com.example.platform.UnsupportedShareProvider
 import com.example.texteditor.NokiaTextEditor
 import com.example.texteditor.TextEditorOptionId
+import com.example.texteditor.TextEditorState
 import com.example.texteditor.buildTextEditorOptions
+import com.example.ui.S40TextEditorField
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -44,6 +51,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class UniversalInteractionTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
 
     private lateinit var memoryBackend: InMemoryClipboardBackend
 
@@ -528,5 +538,26 @@ class UniversalInteractionTest {
         NokiaAccessibility.updateConfig(cfg.copy(announcementsEnabled = false))
         NokiaAccessibility.announce("Muted message")
         assertEquals(1, provider.recordedAnnouncements.size)
+    }
+
+    // Scenario 21: S40TextEditorField uses zero-width caret overlay (never inserts '▏' glyph gap)
+    @Test
+    fun scenario21_textEditorFieldZeroGapOverlayCaret() {
+        composeRule.setContent {
+            S40TextEditorField(
+                state = TextEditorState(
+                    text = "HelloWorld",
+                    caret = 5,
+                    anchor = 5
+                ),
+                label = "Message",
+                placeholder = "Type message...",
+                theme = S40ThemePreset.GRAPHITE_SILVER,
+                focused = true
+            )
+        }
+        composeRule.onNodeWithText("HelloWorld").assertIsDisplayed()
+        composeRule.onNodeWithText("Hello\u258FWorld").assertDoesNotExist()
+        composeRule.onNodeWithText("Hello|World").assertDoesNotExist()
     }
 }

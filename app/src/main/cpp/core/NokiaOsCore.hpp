@@ -11,11 +11,14 @@
 #include "NokiaTelephonyService.hpp"
 #include "NokiaPermissionService.hpp"
 #include "NokiaRadioService.hpp"
+#include "NokiaMediaPlayerService.hpp"
 #include "NokiaCalculatorService.hpp"
 #include "NokiaThemeService.hpp"
 #include "NokiaProfileService.hpp"
 #include "NokiaInputService.hpp"
 #include "NokiaConnectivityService.hpp"
+#include "NokiaSettingsService.hpp"
+#include "NokiaAccessibility.hpp"
 #include "NokiaJvmCore.hpp"
 #include "NokiaJvmInterpreter.hpp"
 #include "../hal/nokia_hal.h"
@@ -80,20 +83,22 @@ public:
     [[nodiscard]] bool isCharging() const;
     [[nodiscard]] uint64_t uptimeMs() const;
 
-    // Mail / Gmail WebApp OS Service
+    // SMTP Email OS Service
     [[nodiscard]] NokiaMailAppMode mailMode() const;
     void setMailMode(NokiaMailAppMode mode);
-    [[nodiscard]] std::string mailInboxUrl() const;
-    [[nodiscard]] std::string mailAccountUrl() const;
-    [[nodiscard]] std::string mailComposeUrl(
-        const std::string& to,
+    void setMailSmtpConfig(const NokiaSmtpConfig& cfg);
+    [[nodiscard]] NokiaSmtpConfig mailSmtpConfig() const;
+    [[nodiscard]] bool isMailSmtpConfigured() const;
+    [[nodiscard]] std::string mailBuildRfc5322(
+        const std::string& fromEmail,
+        const std::string& fromName,
+        const std::string& toEmail,
         const std::string& subject,
-        const std::string& body
+        const std::string& body,
+        const std::string& dateRfc2822
     ) const;
-    [[nodiscard]] bool isTrustedGmailUrl(const std::string& url) const;
-    [[nodiscard]] bool hasGoogleSessionCookie(const std::string& rawCookieHeader) const;
 
-    // Media playback HAL delegation (Audio & Video Player)
+    // Media playback HAL + Pure C++20 Music & Video Player OS Service
     bool mediaOpen(const char* path, NokiaMediaKind kind);
     bool mediaPlay();
     bool mediaPause();
@@ -104,6 +109,47 @@ public:
     [[nodiscard]] NokiaMediaState mediaState() const;
     [[nodiscard]] uint64_t mediaPositionMs() const;
     [[nodiscard]] uint64_t mediaDurationMs() const;
+
+    [[nodiscard]] static bool mediaIsAudioFile(const std::string& name, const std::string& mimeType, const std::string& folder);
+    [[nodiscard]] static bool mediaIsVideoFile(const std::string& name, const std::string& mimeType, const std::string& folder);
+    [[nodiscard]] static NokiaMediaKind mediaClassifyKind(const std::string& name, const std::string& mimeType, const std::string& folder);
+    [[nodiscard]] static MediaKeyAction mediaHandleMusicKey(NokiaKeyCode code, bool isLongPress, bool isRepeat) noexcept;
+    [[nodiscard]] static MediaKeyAction mediaHandleVideoKey(NokiaKeyCode code, bool isLongPress, bool isRepeat) noexcept;
+    [[nodiscard]] static uint64_t mediaSeekDeltaForKey(bool isForward, bool isRepeat) noexcept;
+
+    void musicSetPlaylist(const std::vector<NokiaMediaTrack>& tracks);
+    [[nodiscard]] NokiaMusicPlayerState musicState() const;
+    bool musicOpen(int64_t fileId, const std::string& path, const std::string& name, int32_t indexInList);
+    bool musicPlay();
+    bool musicPause();
+    void musicStop();
+    uint64_t musicSeekBy(int64_t deltaMs);
+    uint64_t musicSeekTo(uint64_t positionMs);
+    int32_t musicSelectTrack(int32_t index);
+    int32_t musicStepTrack(int32_t delta);
+    int32_t musicNextIndexOnComplete(uint64_t randomSeed);
+    uint8_t musicSetVolume(int32_t percent);
+    uint8_t musicAdjustVolume(int32_t delta);
+    void musicSetRepeat(bool enabled);
+    bool musicToggleRepeat();
+    void musicSetShuffle(bool enabled);
+    bool musicToggleShuffle();
+    void musicSyncState(NokiaMediaState state, uint64_t positionMs, uint64_t durationMs, const std::string& error = "");
+
+    void videoSetPlaylist(const std::vector<NokiaMediaTrack>& tracks);
+    [[nodiscard]] NokiaVideoPlayerState videoState() const;
+    bool videoOpen(int64_t fileId, const std::string& path, const std::string& name, int32_t indexInList);
+    bool videoPlay();
+    bool videoPause();
+    void videoStop();
+    uint64_t videoSeekBy(int64_t deltaMs);
+    uint64_t videoSeekTo(uint64_t positionMs);
+    int32_t videoStep(int32_t delta);
+    uint8_t videoSetVolume(int32_t percent);
+    uint8_t videoAdjustVolume(int32_t delta);
+    void videoSetMuted(bool muted);
+    bool videoToggleMute();
+    void videoSyncState(NokiaMediaState state, uint64_t positionMs, uint64_t durationMs, const std::string& error = "");
 
     // Camera HAL + Nokia S40 OS Camera Service delegation (V4L2 on Linux / CameraX in Android APK host)
     [[nodiscard]] bool cameraAvailable() const;
@@ -298,6 +344,14 @@ public:
         int32_t mode,
         const std::string& langCode
     );
+    [[nodiscard]] static const std::vector<std::string>& inputEmojiPalette();
+    [[nodiscard]] static const std::vector<std::string>& inputSymbolPalette();
+    [[nodiscard]] static NokiaInputService::SymbolPickerNavResult inputSymbolPickerHandleKey(
+        int32_t activeTab,
+        bool inTabBar,
+        int32_t selectedIndex,
+        int32_t keyCode
+    ) noexcept;
 
     // Connectivity OS Service delegation (Bluetooth, Wi-Fi, Hotspot, Mobile Data, Flight, USB, Location)
     void connSyncState(const NokiaConnectivityState& state);
@@ -319,6 +373,41 @@ public:
     ) noexcept;
     [[nodiscard]] static std::string connCycleHotspotSecurity(const std::string& current);
     [[nodiscard]] static std::string connNormalizeUsbMode(const std::string& rawMode);
+
+    // Settings OS Service delegation (Language, 12h/24h Time, APN, Dual SIM)
+    void settingsSyncState(const NokiaSettingsState& state);
+    [[nodiscard]] NokiaSettingsState settingsState() const;
+    [[nodiscard]] std::string settingsStatusSummary() const;
+    [[nodiscard]] static std::string settingsNormalizeLanguageCode(const std::string& rawCode);
+    [[nodiscard]] static std::string settingsLanguageLabel(const std::string& rawCode);
+    [[nodiscard]] static std::string settingsNormalizeDateFormat(const std::string& rawFormat);
+    [[nodiscard]] static std::string settingsFormatTimeHm(int32_t hour24, int32_t minute, bool time24h);
+    [[nodiscard]] static bool settingsIsValidApn(const std::string& rawApn) noexcept;
+    [[nodiscard]] static bool settingsIsValidProxyPort(int32_t port) noexcept;
+    [[nodiscard]] static std::string settingsNormalizeApnAuth(const std::string& rawAuth);
+    [[nodiscard]] static std::string settingsNormalizeDualSimMode(const std::string& rawMode);
+    [[nodiscard]] static SimSlotResolution settingsResolveSimSlot(
+        SimActionKind kind,
+        const std::string& dualSimMode,
+        const std::string& defaultPref,
+        bool sim1Ready,
+        bool sim2Ready
+    );
+
+    // Accessibility OS Service delegation
+    void a11ySetProvider(const NokiaAccessibilityOps* ops);
+    NokiaA11yConfig a11ySetConfig(const NokiaA11yConfig& config);
+    [[nodiscard]] NokiaA11yConfig a11yConfig() const;
+    [[nodiscard]] bool a11yIsScreenReaderActive() const;
+    [[nodiscard]] bool a11yShouldAnnounce(const std::string& message) const;
+    [[nodiscard]] bool a11yShouldSpeak(const std::string& message) const;
+    void a11yRecordAnnouncement(const std::string& message);
+    [[nodiscard]] std::string a11yLastAnnouncement() const;
+    [[nodiscard]] std::string a11yStatusSummary() const;
+    NokiaServiceStatus a11yAnnounce(const std::string& message,
+                                    NokiaA11yPriority priority = NokiaA11yPriority::NOKIA_A11Y_POLITE);
+    NokiaServiceStatus a11ySpeak(const std::string& message, bool interruptPrevious = true);
+    void a11yStopSpeaking();
 
     // CLDC 1.1 / MIDP 2.0 JVM Core Service delegation
     [[nodiscard]] static bool jvmParseClassSerialized(
@@ -363,8 +452,11 @@ private:
     NokiaMailService mailService_{};
     NokiaPermissionService permissionService_{};
     NokiaRadioService radioService_{};
+    NokiaMediaPlayerService mediaService_{};
     NokiaThemeService themeService_{};
     NokiaConnectivityService connectivityService_{};
+    NokiaSettingsService settingsService_{};
+    NokiaAccessibility accessibilityService_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

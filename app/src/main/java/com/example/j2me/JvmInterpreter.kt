@@ -43,7 +43,7 @@ class JvmInterpreter(
     private val stepCounter = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
-    override var maxStepsPerCall: Int = 600_000
+    override var maxStepsPerCall: Int = 8_000_000
     override val totalStepsExecuted: Long get() = stepCounter.get()
 
     override fun resetActiveStepBudget() {
@@ -171,6 +171,11 @@ class JvmInterpreter(
         }
 
         if (resolved != null && !resolved.second.isNative && resolved.second.code != null) {
+            if (!isStatic && receiver == null) {
+                throw JvmThrowable(JvmObject("java/lang/NullPointerException").apply {
+                    fields["detailMessage"] = "invoke $name on null"
+                })
+            }
             return executeMethodInternal(resolved.first, resolved.second, receiver, args, budget)
         }
 
@@ -556,8 +561,11 @@ class JvmInterpreter(
                     }
 
                     0xBB -> { // new
-                        val cls = cf.getClassName(u2(pc)); pc += 2
-                        push(newInstance(cls))
+                        val cls = cf.getClassName(u2(pc)).replace('.', '/'); pc += 2
+                        ensureClassInitialized(cls, budget)
+                        val obj = JvmObject(cls)
+                        initInstanceFields(obj, cls)
+                        push(obj)
                     }
                     0xBC -> { // newarray
                         val atype = u1(pc); pc += 1

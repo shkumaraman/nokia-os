@@ -824,7 +824,7 @@ fun FileManagerFolderScreen(
                             S40ListRow(
                                 title = entry.name,
                                 subtitle = "${entry.childCount} items",
-                                trailing = if (entry.isBuiltIn) "SYS" else "DIR",
+                                trailing = "",
                                 selected = isSel,
                                 theme = settings.theme,
                                 fontScale = settings.fontScale,
@@ -874,12 +874,7 @@ fun FileManagerFolderScreen(
                             S40ListRow(
                                 title = f.name,
                                 subtitle = "${FileStorageEngine.formatSize(f.sizeKb)} • $dateStr",
-                                trailing = when {
-                                    isJar -> "APP"
-                                    isJad -> "INFO"
-                                    isVideo -> "VID"
-                                    else -> ""
-                                },
+                                trailing = "",
                                 selected = isSel,
                                 theme = settings.theme,
                                 fontScale = settings.fontScale,
@@ -1746,7 +1741,10 @@ fun MediaHomeScreen(
 fun MusicPlayerScreen(
     media: MediaUiState,
     musicFiles: List<FileItemEntity>,
-    settings: S40Settings
+    settings: S40Settings,
+    onPrev: () -> Unit = {},
+    onTogglePlay: () -> Unit = {},
+    onNext: () -> Unit = {}
 ) {
     val activeFile = remember(musicFiles, media.trackIdx, media.activeMusicFileId) {
         musicFiles.firstOrNull { it.id == media.activeMusicFileId }
@@ -1758,8 +1756,15 @@ fun MusicPlayerScreen(
         else -> "No audio files"
     }
     val hasTrack = activeFile != null || media.currentTrackName.isNotBlank()
-    val inf = rememberInfiniteTransition(label = "eq")
-    val phase by inf.animateFloat(0f, 6.28f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    val trackIdxLabel = if (musicFiles.isNotEmpty() && activeFile != null) {
+        val idx = musicFiles.indexOfFirst { it.id == activeFile.id }.coerceAtLeast(0)
+        "Track ${idx + 1}/${musicFiles.size}"
+    } else "Music Player"
+    val fileExt = activeFile?.name?.substringAfterLast('.', "")?.uppercase()?.takeIf { it.isNotBlank() && it.length <= 5 }
+    val fileMeta = buildList {
+        if (fileExt != null) add(fileExt)
+        if (activeFile != null && activeFile.sizeKb > 0) add(FileStorageEngine.formatSize(activeFile.sizeKb))
+    }.joinToString(" • ")
     val progressFraction = if (media.musicDurationMs > 0) {
         (media.musicPositionMs.toFloat() / media.musicDurationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -1779,7 +1784,7 @@ fun MusicPlayerScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "EQ: ${media.equalizerPreset}",
+                text = trackIdxLabel,
                 fontSize = 10.5.sp,
                 color = settings.theme.accent
             )
@@ -1791,24 +1796,54 @@ fun MusicPlayerScreen(
             )
         }
 
-        Canvas(
+        // Real status & audio disc emblem (no simulated equalizer bars)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(74.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.6f))
-                .padding(6.dp)
+                .height(82.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.45f))
+                .border(
+                    width = 1.dp,
+                    color = if (media.isPlaying) settings.theme.accent.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(10.dp)
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            val bars = 14
-            val w = size.width / bars
-            for (i in 0 until bars) {
-                val amp = if (media.isPlaying) (0.22f + 0.72f * abs(sin(phase + i * 0.55f))) else 0.10f
-                val h = size.height * amp
-                drawRect(
-                    color = if (media.isPlaying) settings.theme.accent else settings.theme.accent.copy(alpha = 0.4f),
-                    topLeft = Offset(i * w + 2f, size.height - h),
-                    size = Size(w - 4f, h)
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (media.isPlaying) settings.theme.accent.copy(alpha = 0.22f)
+                            else Color.White.copy(alpha = 0.08f)
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            color = if (media.isPlaying) settings.theme.accent else Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = if (media.isPlaying) settings.theme.accent else Color.LightGray,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                if (fileMeta.isNotBlank()) {
+                    Text(
+                        text = fileMeta,
+                        fontFamily = S40Mono,
+                        fontSize = 9.5.sp,
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
+                }
             }
         }
 
@@ -1835,22 +1870,18 @@ fun MusicPlayerScreen(
                     textAlign = TextAlign.Center
                 )
                 !hasTrack -> Text(
-                    text = "Options → Import audio",
+                    text = "No audio files found",
                     fontSize = 10.5.sp,
                     color = Color.LightGray
                 )
                 else -> {
-                    val idxText = if (musicFiles.isNotEmpty() && activeFile != null) {
-                        val idx = musicFiles.indexOfFirst { it.id == activeFile.id }.coerceAtLeast(0)
-                        "Track ${idx + 1}/${musicFiles.size}"
-                    } else "Playing"
                     val stateTag = when {
                         media.isPlaying -> "Playing"
                         media.musicPaused -> "Paused"
                         else -> "Stopped"
                     }
                     Text(
-                        text = "$idxText • $stateTag",
+                        text = stateTag,
                         fontSize = 10.5.sp,
                         color = if (media.isPlaying) Color(0xFF80F5FF) else Color.LightGray
                     )
@@ -1873,7 +1904,7 @@ fun MusicPlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(if (hasTrack) progressFraction.coerceAtLeast(0.01f) else 0f)
+                        .fillMaxWidth(if (hasTrack && media.musicDurationMs > 0) progressFraction else 0f)
                         .clip(RoundedCornerShape(2.dp))
                         .background(settings.theme.accent)
                 )
@@ -1889,9 +1920,9 @@ fun MusicPlayerScreen(
                     color = Color.White.copy(alpha = 0.85f)
                 )
                 Text(
-                    text = "◄► Track  ▲▼ Vol  4/6 ±5s",
+                    text = "◄► Track • Hold ±5s  ▲▼ Vol",
                     fontFamily = S40Mono,
-                    fontSize = 8.5.sp,
+                    fontSize = 8.sp,
                     color = Color.White.copy(alpha = 0.55f)
                 )
                 Text(
@@ -1903,15 +1934,45 @@ fun MusicPlayerScreen(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(38.dp).clip(CircleShape).background(settings.theme.accent),
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onPrev)
+                    .testTag("music_prev_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(if (media.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = "Play/Pause", tint = Color.White)
+                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
             }
-            Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onTogglePlay)
+                    .testTag("music_play_pause_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(settings.theme.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(if (media.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (media.isPlaying) "Pause" else "Play", tint = Color.White)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onNext)
+                    .testTag("music_next_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.SkipNext, contentDescription = "Next track", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+            }
         }
         Text(
             text = "Rpt: ${if (media.repeatOn) "ON" else "OFF"} • Shf: ${if (media.shuffleOn) "ON" else "OFF"}",

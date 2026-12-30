@@ -18,6 +18,7 @@ public:
     void clear();
 
     [[nodiscard]] const BrowserFocusNode* currentFocus() const noexcept;
+    [[nodiscard]] const std::vector<BrowserFocusNode>& candidates() const noexcept { return nodes_; }
     [[nodiscard]] int32_t currentNodeId() const noexcept { return activeNodeId_; }
     [[nodiscard]] size_t candidateCount() const noexcept { return nodes_.size(); }
 

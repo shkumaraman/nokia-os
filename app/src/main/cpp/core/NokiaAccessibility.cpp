@@ -1,8 +1,20 @@
 #include "NokiaAccessibility.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <iomanip>
+#include <sstream>
 
 namespace nokia {
+
+namespace {
+bool hasNonWhitespace(std::string_view text) {
+    for (unsigned char ch : text) {
+        if (!std::isspace(ch)) return true;
+    }
+    return false;
+}
+} // namespace
 
 NokiaAccessibility::NokiaAccessibility() {
     config_.high_contrast_focus = false;
@@ -35,6 +47,9 @@ void NokiaAccessibility::setProvider(const NokiaAccessibilityOps* ops) {
 void NokiaAccessibility::setConfig(const NokiaA11yConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
     config_ = clampConfig(config);
+    if (!config_.tts_enabled && provider_ != nullptr && provider_->stop_speaking != nullptr) {
+        provider_->stop_speaking(provider_->user_data);
+    }
     if (provider_ != nullptr && provider_->on_config_changed != nullptr) {
         provider_->on_config_changed(provider_->user_data, &config_);
     }
@@ -53,9 +68,43 @@ bool NokiaAccessibility::isScreenReaderActive() const {
     return false;
 }
 
-NokiaServiceStatus NokiaAccessibility::announce(std::string_view message, NokiaA11yPriority priority) {
-    if (message.empty()) return NokiaServiceStatus::NOKIA_SVC_EMPTY;
+bool NokiaAccessibility::shouldAnnounce(std::string_view message) const {
+    if (!hasNonWhitespace(message)) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    return config_.announcements_enabled;
+}
+
+bool NokiaAccessibility::shouldSpeak(std::string_view message) const {
+    if (!hasNonWhitespace(message)) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    return config_.tts_enabled;
+}
+
+void NokiaAccessibility::recordAnnouncement(std::string_view message) {
+    if (!hasNonWhitespace(message)) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    lastAnnouncement_.assign(message);
+}
+
+std::string NokiaAccessibility::lastAnnouncement() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastAnnouncement_;
+}
+
+std::string NokiaAccessibility::statusSummary() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::ostringstream os;
+    os << (config_.high_contrast_focus ? "HC" : "STD")
+       << "/" << (config_.announcements_enabled ? "Ann" : "Mute")
+       << "/" << (config_.tts_enabled ? "TTS" : "NoTTS")
+       << "/" << std::fixed << std::setprecision(1) << config_.pointer_speed << "x";
+    return os.str();
+}
+
+NokiaServiceStatus NokiaAccessibility::announce(std::string_view message, NokiaA11yPriority priority) {
+    if (!hasNonWhitespace(message)) return NokiaServiceStatus::NOKIA_SVC_EMPTY;
+    std::lock_guard<std::mutex> lock(mutex_);
+    lastAnnouncement_.assign(message);
     if (!config_.announcements_enabled) return NokiaServiceStatus::NOKIA_SVC_OK;
     if (provider_ == nullptr || provider_->announce == nullptr) {
         return NokiaServiceStatus::NOKIA_SVC_UNSUPPORTED;
@@ -65,7 +114,7 @@ NokiaServiceStatus NokiaAccessibility::announce(std::string_view message, NokiaA
 }
 
 NokiaServiceStatus NokiaAccessibility::speak(std::string_view message, bool interruptPrevious) {
-    if (message.empty()) return NokiaServiceStatus::NOKIA_SVC_EMPTY;
+    if (!hasNonWhitespace(message)) return NokiaServiceStatus::NOKIA_SVC_EMPTY;
     std::lock_guard<std::mutex> lock(mutex_);
     if (!config_.tts_enabled) return NokiaServiceStatus::NOKIA_SVC_OK;
     if (provider_ == nullptr || provider_->speak == nullptr) {

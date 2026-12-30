@@ -196,5 +196,43 @@ class MediaPlayerIntegrationTest {
         assertEquals(0f, vm.mediaState.value.viewerPanX, 0.001f)
         assertEquals(0f, vm.mediaState.value.viewerPanY, 0.001f)
     }
-}
 
+    @Test
+    fun holdLeftRightDispatchesSeekInVideoAndMusicPlayers() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        val events = mutableListOf<Pair<S40Key, Boolean>>()
+        vm.activeScreenLongPressAction = { key, isRepeat ->
+            events += key to isRepeat
+            true
+        }
+
+        vm.navigateTo(S40Screen.VideoPlayer(777L))
+        vm.onKeyLongPress(S40Key.DPAD_RIGHT, isRepeat = false)
+        vm.onKeyLongPress(S40Key.DPAD_RIGHT, isRepeat = true)
+        vm.onKeyLongPress(S40Key.DPAD_LEFT, isRepeat = false)
+        assertEquals(
+            listOf(
+                S40Key.DPAD_RIGHT to false,
+                S40Key.DPAD_RIGHT to true,
+                S40Key.DPAD_LEFT to false
+            ),
+            events
+        )
+
+        val beforeVol = vm.mediaState.value.videoVolumePercent
+        vm.onKeyLongPress(S40Key.DPAD_DOWN, isRepeat = false)
+        assertEquals((beforeVol - 5).coerceIn(0, 100), vm.mediaState.value.videoVolumePercent)
+
+        vm.navigateTo(S40Screen.MusicPlayer)
+        val beforeTrack = vm.mediaState.value.trackIdx
+        vm.onKeyLongPress(S40Key.DPAD_RIGHT, isRepeat = false)
+        vm.onKeyLongPress(S40Key.DPAD_LEFT, isRepeat = true)
+        assertEquals(beforeTrack, vm.mediaState.value.trackIdx)
+        val beforeMusicVol = vm.mediaState.value.musicVolumePercent
+        vm.onKeyLongPress(S40Key.DPAD_DOWN, isRepeat = false)
+        assertEquals((beforeMusicVol - 5).coerceIn(0, 100), vm.mediaState.value.musicVolumePercent)
+    }
+}

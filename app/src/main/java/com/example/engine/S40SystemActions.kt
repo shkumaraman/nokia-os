@@ -1,5 +1,7 @@
 package com.example.engine
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,8 +16,11 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.Settings
+import android.telephony.SubscriptionInfo
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.annotation.VisibleForTesting
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.Locale
@@ -32,10 +37,16 @@ data class DeviceSimInfo(
     val status: DeviceSimStatus,
     val operatorLabel: String = "",
     val isAirplaneMode: Boolean = false,
-    val hasStkApp: Boolean = false
+    val hasStkApp: Boolean = false,
+    val sim1Ready: Boolean = (status == DeviceSimStatus.READY && !isAirplaneMode),
+    val sim2Ready: Boolean = false,
+    val sim1Label: String = operatorLabel,
+    val sim2Label: String = ""
 ) {
     val hasReadySim: Boolean
-        get() = status == DeviceSimStatus.READY && !isAirplaneMode
+        get() = !isAirplaneMode && (sim1Ready || sim2Ready || status == DeviceSimStatus.READY)
+    val activeSimCount: Int
+        get() = if (isAirplaneMode) 0 else (if (sim1Ready) 1 else 0) + (if (sim2Ready) 1 else 0)
 }
 
 data class DeviceRadioState(
@@ -147,11 +158,43 @@ object S40SystemActions {
                     val op = runCatching {
                         tm.networkOperatorName.ifBlank { tm.simOperatorName }
                     }.getOrDefault("").trim()
+                    var s1Ready = !airplane
+                    var s2Ready = false
+                    var s1Label = op
+                    var s2Label = ""
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val slot0Ready = runCatching { tm.getSimState(0) == TelephonyManager.SIM_STATE_READY }.getOrDefault(s1Ready)
+                        val slot1Ready = runCatching { tm.getSimState(1) == TelephonyManager.SIM_STATE_READY }.getOrDefault(false)
+                        if (slot0Ready || slot1Ready) {
+                            s1Ready = !airplane && slot0Ready
+                            s2Ready = !airplane && slot1Ready
+                        }
+                    }
+                    val activeSubs = readActiveSubscriptionsSafely(context)
+                    if (activeSubs.isNotEmpty()) {
+                        val slot0 = activeSubs.find { it.simSlotIndex == 0 } ?: activeSubs.getOrNull(0)
+                        val slot1 = activeSubs.find { it.simSlotIndex == 1 && it != slot0 }
+                            ?: activeSubs.getOrNull(1)
+                        s1Ready = !airplane && slot0 != null
+                        s2Ready = !airplane && slot1 != null
+                        s1Label = slot0?.let { sub ->
+                            (sub.displayName?.toString()?.takeIf { it.isNotBlank() }
+                                ?: sub.carrierName?.toString().orEmpty()).trim()
+                        }.orEmpty().ifBlank { op }
+                        s2Label = slot1?.let { sub ->
+                            (sub.displayName?.toString()?.takeIf { it.isNotBlank() }
+                                ?: sub.carrierName?.toString().orEmpty()).trim()
+                        }.orEmpty()
+                    }
                     DeviceSimInfo(
                         status = DeviceSimStatus.READY,
-                        operatorLabel = op,
+                        operatorLabel = s1Label.ifBlank { op },
                         isAirplaneMode = airplane,
-                        hasStkApp = hasStk
+                        hasStkApp = hasStk,
+                        sim1Ready = s1Ready,
+                        sim2Ready = s2Ready,
+                        sim1Label = s1Label,
+                        sim2Label = s2Label
                     )
                 }
                 TelephonyManager.SIM_STATE_PUK_REQUIRED -> {
@@ -234,10 +277,9 @@ object S40SystemActions {
             0
         }
 
-        // Real OS data network generation — wrapped in runCatching (returns "" if OS denies permission).
+        // Real OS data network generation — only read TelephonyManager.dataNetworkType when runtime permission is granted.
         val cellLabel = if (hasCellData && tm != null) {
-            val rawType = runCatching { tm.dataNetworkType }.getOrDefault(TelephonyManager.NETWORK_TYPE_UNKNOWN)
-            mapNetworkTypeLabel(rawType)
+            mapNetworkTypeLabel(readDataNetworkTypeSafely(context, tm))
         } else {
             ""
         }
@@ -258,6 +300,42 @@ object S40SystemActions {
             isCharging = charging,
             isOsPowerSaveMode = osPowerSave
         )
+    }
+
+    // READ_PHONE_STATE / READ_BASIC_PHONE_STATE are intentionally optional (not requested at runtime);
+    // these helpers check permission dynamically and handle SecurityException cleanly.
+    @SuppressLint("MissingPermission")
+    private fun readActiveSubscriptionsSafely(context: Context): List<SubscriptionInfo> {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return emptyList()
+        return try {
+            val subMgr = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            subMgr?.activeSubscriptionInfoList.orEmpty()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readDataNetworkTypeSafely(context: Context, tm: TelephonyManager): Int {
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasBasicPhoneState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_BASIC_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState && !hasBasicPhoneState) return TelephonyManager.NETWORK_TYPE_UNKNOWN
+        return try {
+            tm.dataNetworkType
+        } catch (_: SecurityException) {
+            TelephonyManager.NETWORK_TYPE_UNKNOWN
+        }
     }
 
     fun isOsBatterySaverOn(context: Context): Boolean {

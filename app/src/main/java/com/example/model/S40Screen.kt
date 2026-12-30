@@ -15,6 +15,7 @@ sealed class S40Screen(
     // A. Messaging
     data object MessagingHome : S40Screen("Messaging", "Options", "Select", "Back")
     data object MailHome : S40Screen("Mail", "Options", "Open", "Back")
+    data object EmailSettings : S40Screen("SMTP settings", "Options", "Edit", "Back")
     data class MessageCompose(
         val type: String = "SMS",
         val initialRecipient: String = "",
@@ -38,7 +39,17 @@ sealed class S40Screen(
         "Back"
     )
     data class MessageSendTo(val type: String = "SMS") : S40Screen("Send to", "Options", "Send", "Back")
-    data class MessageFolder(val folder: String) : S40Screen(folder, "Options", "Open", "Back")
+    data class MessageFolder(
+        val folder: String,
+        val filterType: String? = null
+    ) : S40Screen(
+        if (filterType.equals("EMAIL", ignoreCase = true) && folder == "EMAIL") "Mailbox"
+        else if (filterType.equals("EMAIL", ignoreCase = true) && folder == "DRAFTS") "Mail drafts"
+        else folder,
+        "Options",
+        "Open",
+        "Back"
+    )
     data class MessageRead(val messageId: Long) : S40Screen("Message", "Options", "Reply", "Back")
     data object MessageTemplates : S40Screen("Templates", "Options", "Use", "Back")
     data object MessageSettings : S40Screen("Msg. settings", "Options", "Select", "Back")
@@ -81,6 +92,19 @@ sealed class S40Screen(
     data object ProfilesList : S40Screen("Profiles", "Options", "Activate", "Back")
     data class ProfileEdit(val profileId: String) : S40Screen("Personalise", "Save", "Change", "Back")
     data object TonesSettings : S40Screen("Tones", "Select", "Change", "Back")
+    data class TonePicker(
+        val kind: String,
+        val targetId: String = ""
+    ) : S40Screen(
+        title = when (kind) {
+            "message", "profile_message" -> "Message alert tone"
+            "alarm" -> "Alarm tone"
+            else -> "Ringing tone"
+        },
+        "Select",
+        "Select",
+        "Back"
+    )
     data object DisplaySettings : S40Screen("Display", "Select", "Change", "Back")
     data object DateTimeSettings : S40Screen("Date & time", "Select", "Change", "Back")
     data object ShortcutsSettings : S40Screen("My shortcuts", "Select", "Change", "Back")
@@ -159,7 +183,7 @@ sealed class S40Screen(
     data class WebBrowserView(
         val initialUrl: String = "https://www.google.com",
         val isMailApp: Boolean = false
-    ) : S40Screen(if (isMailApp) "Gmail" else "", "Options", "Open", "Back")
+    ) : S40Screen("", "Options", "Open", "Back")
     data class BookmarksList(val folder: String = "Bookmarks") : S40Screen(folder, "Options", "Open", "Back")
     data object BrowserDownloads : S40Screen("Downloads", "Options", "Open", "Back")
     data object BrowserTabs : S40Screen("Tabs", "Options", "Open", "Back")
@@ -247,4 +271,11 @@ data class AlarmRingingState(
     val alarmId: Long,
     val label: String,
     val timeHm: String
+)
+
+data class SymbolPickerState(
+    val activeTab: Int = 0, // 0 = Emoji, 1 = Symbol
+    val inTabBar: Boolean = true,
+    val selectedIndex: Int = 0,
+    val onInsert: (String) -> Unit = {}
 )

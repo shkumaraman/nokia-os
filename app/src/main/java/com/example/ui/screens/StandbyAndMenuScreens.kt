@@ -95,7 +95,7 @@ fun buildMainMenuItems(
     showSimServices: Boolean = false
 ): List<MainMenuItem> = buildList {
     add(MainMenuItem("messaging", str.messaging, Icons.Filled.Email, Color(0xFFF59E0B), S40Screen.MessagingHome))
-    add(MainMenuItem("email", "Gmail", Icons.Filled.AlternateEmail, Color(0xFFD93025), S40Screen.WebBrowserView(com.example.nativeos.NokiaNativeBridge.GMAIL_INBOX_URL, isMailApp = true)))
+    add(MainMenuItem("email", "Mail", Icons.Filled.AlternateEmail, Color(0xFF0284C7), S40Screen.MailHome))
     add(MainMenuItem("contacts", str.contacts, Icons.Filled.Contacts, Color(0xFF3B82F6), S40Screen.ContactsList))
     add(MainMenuItem("log", str.callRegister, Icons.Filled.Call, Color(0xFF22C55E), S40Screen.CallRegisterHome))
     add(MainMenuItem("gallery", str.gallery, Icons.Filled.PhotoLibrary, Color(0xFFEC4899), S40Screen.GalleryHome))
@@ -220,6 +220,15 @@ fun StandbyScreen(
                         simInfo.status == com.example.engine.DeviceSimStatus.NO_SIM ||
                             simInfo.status == com.example.engine.DeviceSimStatus.NO_CELLULAR -> "Insert SIM"
                         simInfo.status == com.example.engine.DeviceSimStatus.PIN_LOCKED -> "SIM locked"
+                        settings.dualSimMode == "SIM 1 only" ->
+                            if (simInfo.sim1Ready) simInfo.sim1Label.ifBlank { settings.sim1Name } else "No SIM 1"
+                        settings.dualSimMode == "SIM 2 only" ->
+                            if (simInfo.sim2Ready) simInfo.sim2Label.ifBlank { settings.sim2Name } else "No SIM 2"
+                        simInfo.sim1Ready && simInfo.sim2Ready -> {
+                            val s1 = simInfo.sim1Label.ifBlank { settings.sim1Name }
+                            val s2 = simInfo.sim2Label.ifBlank { settings.sim2Name }
+                            "$s1 / $s2"
+                        }
                         simInfo.operatorLabel.isNotBlank() -> simInfo.operatorLabel
                         else -> "No service"
                     }
@@ -700,6 +709,14 @@ fun DialerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            } else if (dialBuffer.isEmpty() || dialBuffer == "*") {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Tap * twice quickly or hold */0 for +",
+                    fontSize = 10.5.sp,
+                    color = settings.theme.textSecondary.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }

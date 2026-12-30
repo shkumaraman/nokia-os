@@ -19,23 +19,24 @@ A keypad-driven **Nokia Series 40 (S40)** operating system built on a portable *
 
 | Layer | Location | Responsibility |
 | --- | --- | --- |
-| **Pure C17 HAL** | `app/src/main/cpp/hal/` | Torch, Media, Camera, USB, and Platform service contracts (`nokia_hal.h`) |
-| **Pure C++20 OS Core** | `app/src/main/cpp/core/` | `NokiaOsCore`, File Manager, Themes, Profiles, Input (`NokiaInputType`), Calculator, Connectivity, Radio, Telephony, Mail, Camera, Display Engine, Clipboard, Text Editor, Accessibility, Permissions, `NokiaJvmCore`, `NokiaJvmInterpreter` |
+| **Pure C17 HAL** | `app/src/main/cpp/hal/` | Torch, Media, Camera, USB, and Platform service contracts (`nokia_hal.h`, `nokia_platform_services.h`) |
+| **Pure C++20 OS Core** | `app/src/main/cpp/core/` & `app/src/main/cpp/browser/` | `NokiaOsCore` (owning `NokiaAccessibility` & `NokiaDisplayEngine`), `NokiaSettingsService`, File Manager, Themes, Profiles, Input (`NokiaInputType`), Calculator, Connectivity, Radio, Telephony, Mail (SMTP), Camera, Media Player, Clipboard, Text Editor, Permissions, `NokiaJvmCore`, `NokiaJvmInterpreter`, and `NokiaBrowserController` (D-pad pointer + spatial focus) |
 | **JNI Bridges** | `app/src/main/cpp/platform/android/` | `nokia_jni_bridge.cpp`, `nokia_jvm_jni_bridge.cpp`, `browser_jni_bridge.cpp` → `libnokia_os.so` |
-| **Android Host Layer** | `app/src/main/java/com/example/` | Compose UI shell, CameraX, MediaPlayer, WebView, Room DB, and Kotlin fallbacks for Robolectric JVM tests when `.so` isn't loaded |
+| **Android Host Layer** | `app/src/main/java/com/example/` | Compose UI shell (`S40TextEditorField` zero-width caret, screens, dialogs), CameraX, MediaPlayer/VideoView, OkHttp SMTP sockets, WebView, Room DB, and JVM test fallbacks |
 
 See [docs/ARCHITECTURE_INTERACTION.md](docs/ARCHITECTURE_INTERACTION.md) for details.
 
 ## Key Features
 
 - **Boot & Recovery**: Fast boot option, crash watchdog, and `NOKIA OS RECOVERY` (normal boot, fast boot, safe boot, diagnostics, cache wipe).
+- **OS-Wide Settings & Dual SIM**: Driven by C++20 `NokiaSettingsService` — Language selection, 12h/24h time format, date formats, APN/proxy validation, and Dual SIM call routing (`SIM 1`, `SIM 2`, or `Ask always` stacked picker).
 - **OS-Wide Themes**: Driven by C++20 `NokiaThemeService` (including neutral titanium **Graphite Silver**), applied across headers, accents, Calculator, Gallery/Editor, Music Player, Camera, Browser, Recovery, and J2ME screens.
 - **File Manager**: C++20 `NokiaFileManagerService` with Phone memory / SD card root browser, custom folders (create, rename, copy, cut, paste, move, duplicate, delete, find, sort), live SD detection, and 32 MB `.jar` safety validation.
-- **Keypad & Input Types**: `NokiaInputService` enforces `NokiaInputType` (`TEXT`, `NUMBER`, `PHONE`, `PASSWORD`, `PIN`, `DATE`, `TIME`, `EMAIL`, `URL`) across dialogs, Contacts Add/Edit (D-pad scrollable), Calendar **Jump to date** (`DD/MM/YYYY`), and browser inputs.
-- **Web Browser & Mail**: Direct HTTPS launch to `https://www.google.com`, D-pad pointer with dynamic cursors, `.jar`/`.jad` downloads, and fullscreen Gmail via `NokiaMailService`.
-- **Camera, Gallery & Media**: Real CameraX photo/video capture, Gallery with zoom/pan/edit and video thumbnails, Music & Video players, and Torch (long-press **Up** on Standby).
+- **Keypad & Input Types**: `NokiaInputService` & `NokiaTextEditor` enforce `NokiaInputType` (`TEXT`, `NUMBER`, `PHONE`, `PASSWORD`, `PIN`, `DATE`, `TIME`, `EMAIL`, `URL`) across dialogs, zero-gap overlay caret fields (`S40TextEditorField`), Contacts Add/Edit, Calendar **Jump to date** (`DD/MM/YYYY`), and browser inputs.
+- **Web Browser & Mail**: Direct HTTPS launch to `https://www.google.com`, C++20 `NokiaBrowserController` D-pad pointer with Android-style dynamic cursors, `.jar`/`.jad` downloads, and native SMTP **Mail** via `NokiaMailService`.
+- **Camera, Gallery & Media**: Real CameraX photo/video capture, Gallery with zoom/pan/edit and video thumbnails, C++20 `NokiaMediaPlayerService`-driven Music & Video players, and Torch (long-press **Up** on Standby).
 - **Native Share & Clipboard**: Unified bottom-up Share Sheet (`NokiaShare`) for Message, Contact, E-mail, Notes, Copy, and Bluetooth.
-- **USB & Real Telemetry**: C17 USB mode bottom sheet (`File storage` / `Charge only`), live SIM/signal/battery state with zero fake values, 12h/24h clock, and Accessibility settings.
+- **USB & Real Telemetry**: C17 USB mode bottom sheet (`File storage` / `Charge only`), live SIM/signal/battery state with zero fake values, 12h/24h clock, and `NokiaOsCore`-owned Accessibility settings.
 
 ## J2ME (`.jar` / `.jad`) Runtime & Sandbox
 

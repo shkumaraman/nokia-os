@@ -217,9 +217,10 @@ object BrowserClipboardPolicy {
             "var curVal=(editable&&!isPwd)?String((tag==='INPUT'||tag==='TEXTAREA')?(target.value||''):(target.innerText||'')).slice(0,500):'';" +
             "if(editable){window.__nokiaLastEditable=target;}" +
             "var r=isInteractive&&target.getBoundingClientRect?target.getBoundingClientRect():null;" +
+            "var cl=r?Math.max(0,r.left):0,ct=r?Math.max(0,r.top):0,cr=r?Math.min(vw,r.right):0,cb=r?Math.min(vh,r.bottom):0;" +
             "var sel=(window.getSelection&&String(window.getSelection().toString()||''))||'';" +
             "return JSON.stringify({tag:isInteractive?tag:'',label:label,href:href,editable:editable,interactive:isInteractive,inputType:inputType,value:curVal,selection:sel.slice(0,4000)," +
-            "x:r?Math.max(0,r.left/vw):0,y:r?Math.max(0,r.top/vh):0,w:r?Math.min(1,r.width/vw):0,h:r?Math.min(1,r.height/vh):0});" +
+            "x:r?(cl/vw):0,y:r?(ct/vh):0,w:r?(Math.max(0,cr-cl)/vw):0,h:r?(Math.max(0,cb-ct)/vh):0});" +
             "}catch(e){return '';}})();"
     }
 

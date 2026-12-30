@@ -229,8 +229,11 @@ object InputEngine {
         }
     }
 
-    val commonSymbols: List<String> = listOf(
-        ".", ",", "?", "!", "'", "\"", "-", "(", ")", "@", "/", ":", "_",
-        ";", "+", "&", "%", "*", "=", "<", ">", "£", "$", "€", "#", "☺", "♥", "♪"
-    )
+    val emojiPalette: List<String>
+        get() = NokiaNativeBridge.inputEmojiPalette()
+
+    val commonSymbols: List<String>
+        get() = NokiaNativeBridge.inputSymbolPalette()
+
+    const val SYMBOL_PICKER_COLUMNS = NokiaNativeBridge.SYMBOL_PICKER_COLUMNS
 }

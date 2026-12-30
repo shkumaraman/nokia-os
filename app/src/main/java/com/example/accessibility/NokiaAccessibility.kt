@@ -176,28 +176,24 @@ object NokiaAccessibility {
     }
 
     fun updateConfig(newConfig: AccessibilityConfig) {
-        val clamped = newConfig.copy(
-            pointerSpeed = newConfig.pointerSpeed.coerceIn(0.5f, 3.0f),
-            textScale = newConfig.textScale.coerceIn(0.85f, 1.6f),
-            longPressMs = newConfig.longPressMs.coerceIn(250L, 1000L),
-            keyRepeatMs = newConfig.keyRepeatMs.coerceIn(60L, 300L)
-        )
-        _config.value = clamped
-        if (!clamped.ttsEnabled) {
+        val synced = com.example.nativeos.NokiaNativeBridge.syncAccessibilityConfig(newConfig)
+        _config.value = synced
+        if (!synced.ttsEnabled) {
             provider.stopSpeaking()
         }
     }
 
     fun isScreenReaderActive(): Boolean = provider.isScreenReaderActive()
 
+    fun osStatusSummary(): String = com.example.nativeos.NokiaNativeBridge.a11yStatusSummary()
+
     fun announce(message: String, priority: AnnouncementPriority = AnnouncementPriority.POLITE) {
         if (message.isBlank()) return
-        val cfg = _config.value
         _lastAnnouncement.value = message
-        if (cfg.announcementsEnabled) {
+        if (com.example.nativeos.NokiaNativeBridge.a11yShouldAnnounce(message)) {
             provider.announce(message, priority)
         }
-        if (cfg.ttsEnabled) {
+        if (com.example.nativeos.NokiaNativeBridge.a11yShouldSpeak(message)) {
             provider.speak(message, interruptPrevious = priority == AnnouncementPriority.ASSERTIVE)
         }
     }

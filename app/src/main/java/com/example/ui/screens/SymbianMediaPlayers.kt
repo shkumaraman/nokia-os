@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.Surface
 import android.view.TextureView
@@ -229,6 +230,8 @@ fun NokiaVideoPlayerScreen(
     }
 
     var handledSeek by remember(realPath) { mutableIntStateOf(seekRequestSeq) }
+    var lastSeekTargetMs by remember(realPath) { mutableIntStateOf(0) }
+    var lastSeekAtMs by remember(realPath) { mutableStateOf(0L) }
     LaunchedEffect(seekRequestSeq, mediaPlayer, isPrepared) {
         if (seekRequestSeq == handledSeek) return@LaunchedEffect
         handledSeek = seekRequestSeq
@@ -236,8 +239,16 @@ fun NokiaVideoPlayerScreen(
         if (!isPrepared) return@LaunchedEffect
         runCatching {
             val dur = mp.duration.coerceAtLeast(0)
-            val target = (mp.currentPosition + seekDeltaMs).coerceIn(0, dur)
+            val now = SystemClock.elapsedRealtime()
+            val base = if (lastSeekAtMs > 0L && (now - lastSeekAtMs) < 700L) {
+                lastSeekTargetMs
+            } else {
+                mp.currentPosition.coerceAtLeast(0)
+            }
+            val target = (base + seekDeltaMs).coerceIn(0, dur)
             mp.seekTo(target)
+            lastSeekTargetMs = target
+            lastSeekAtMs = now
             positionMs = target
             durationMs = dur
             if (target < dur) isCompleted = false
@@ -255,6 +266,8 @@ fun NokiaVideoPlayerScreen(
             mp.seekTo(0)
             mp.start()
             positionMs = 0
+            lastSeekTargetMs = 0
+            lastSeekAtMs = 0L
             isCompleted = false
             isPlaying = true
             onPlaybackStateChanged(true, 0, durationMs)
@@ -266,7 +279,10 @@ fun NokiaVideoPlayerScreen(
         while (isPrepared && isPlaying) {
             val mp = mediaPlayer ?: break
             runCatching {
-                positionMs = mp.currentPosition.coerceAtLeast(0)
+                val now = SystemClock.elapsedRealtime()
+                if (lastSeekAtMs == 0L || (now - lastSeekAtMs) >= 350L) {
+                    positionMs = mp.currentPosition.coerceAtLeast(0)
+                }
                 val dur = mp.duration.coerceAtLeast(0)
                 if (dur > 0) durationMs = dur
                 onPlaybackStateChanged(true, positionMs, durationMs)
@@ -591,9 +607,9 @@ fun NokiaVideoPlayerScreen(
                         )
                     }
                     Text(
-                        text = "◄► ±5s  ▲▼ Vol",
+                        text = "◄► / Hold Seek  ▲▼ Vol",
                         fontFamily = S40Mono,
-                        fontSize = 9.sp,
+                        fontSize = 8.5.sp,
                         color = Color.White.copy(alpha = 0.65f)
                     )
                     Text(

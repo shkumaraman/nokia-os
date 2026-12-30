@@ -635,56 +635,6 @@ fun AppPermissionDetailScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (onUninstallApp != null || declaredPermissions.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (declaredPermissions.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(settings.theme.dividerColor.copy(alpha = 0.35f))
-                                .border(1.dp, settings.theme.dividerColor, RoundedCornerShape(8.dp))
-                                .testTag("app_detail_reset_perms_button")
-                                .clickable { onResetApp() }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Reset perms",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = settings.theme.textPrimary
-                            )
-                        }
-                    }
-                    if (onUninstallApp != null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFFD32F2F).copy(alpha = 0.14f))
-                                .border(1.dp, Color(0xFFD32F2F).copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                .testTag("app_detail_uninstall_button")
-                                .clickable { onUninstallApp() }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Uninstall",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFD32F2F)
-                            )
-                        }
-                    }
-                }
-            }
         }
         if (declaredPermissions.isEmpty()) {
             Box(

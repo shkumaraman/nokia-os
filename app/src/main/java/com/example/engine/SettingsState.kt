@@ -130,8 +130,13 @@ data class S40Settings(
     val loopsetConnected: Boolean = false,
     val configDefaultName: String = "Nokia Personal",
     val configApn: String = "internet",
+    val configProxy: String = "",
+    val configProxyPort: Int = 0,
+    val configApnUser: String = "",
+    val configApnAuth: String = "None",
     val configPreferredBrowser: String = "Chromium WebView",
     val configTlsRequired: Boolean = true,
+    val configActive: Boolean = true,
     val bootStyle: S40BootStyle = S40BootStyle.CLASSIC_HANDS,
     val bootSoundEnabled: Boolean = true,
     val bootSkipAllowed: Boolean = true,
@@ -143,6 +148,13 @@ data class S40Settings(
     val mmsRetrievalMode: String = "Always automatic",
     val mmsDeliveryReports: Boolean = true,
     val mmsAllowAnonymous: Boolean = false,
+    val smtpSenderEmail: String = "",
+    val smtpSenderName: String = "",
+    val smtpHost: String = "",
+    val smtpPort: Int = 587,
+    val smtpSecurity: String = "STARTTLS",
+    val smtpUsername: String = "",
+    val smtpPassword: String = "",
     val browserHome: String = "https://www.google.com",
     val browserImages: Boolean = true,
     val browserJs: Boolean = true,
@@ -200,6 +212,30 @@ data class S40Settings(
         } else {
             wallpaper.displayName
         }
+
+    fun formatDateTime(millis: Long, includeYear: Boolean = false): String {
+        val tz = runCatching { java.util.TimeZone.getTimeZone(timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
+        val timePattern = if (time24h) "HH:mm" else "h:mm a"
+        val pattern = if (includeYear) "dd MMM yyyy, $timePattern" else "dd/MM $timePattern"
+        return java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+            timeZone = tz
+        }.format(java.util.Date(millis))
+    }
+
+    fun formatShortDateTime(millis: Long, withYear: Boolean = true): String {
+        val tz = runCatching { java.util.TimeZone.getTimeZone(timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
+        val timePattern = if (time24h) "HH:mm" else "h:mm a"
+        val pattern = if (withYear) "$dateFormat $timePattern" else "dd/MM $timePattern"
+        return runCatching {
+            java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+                timeZone = tz
+            }.format(java.util.Date(millis))
+        }.getOrElse {
+            java.text.SimpleDateFormat(if (withYear) "dd.MM.yyyy $timePattern" else "dd/MM $timePattern", java.util.Locale.US).apply {
+                timeZone = tz
+            }.format(java.util.Date(millis))
+        }
+    }
 
     companion object {
         fun fromMap(map: Map<String, String>): S40Settings {
@@ -333,8 +369,13 @@ data class S40Settings(
                 loopsetConnected = (map["loopset_connected"] ?: "false").toBoolean(),
                 configDefaultName = map["config_default_name"] ?: "Nokia Personal",
                 configApn = map["config_apn"] ?: "internet",
+                configProxy = map["config_proxy"] ?: "",
+                configProxyPort = (map["config_proxy_port"]?.toIntOrNull() ?: 0).coerceIn(0, 65535),
+                configApnUser = map["config_apn_user"] ?: "",
+                configApnAuth = map["config_apn_auth"] ?: "None",
                 configPreferredBrowser = map["config_preferred_browser"] ?: "Chromium WebView",
                 configTlsRequired = (map["config_tls_required"] ?: "true").toBoolean(),
+                configActive = (map["config_active"] ?: "true").toBoolean(),
                 bootStyle = S40BootStyle.fromId(map["boot_style"] ?: "classic_hands"),
                 bootSoundEnabled = (map["boot_sound"] ?: "true").toBoolean(),
                 bootSkipAllowed = (map["boot_skip"] ?: "true").toBoolean(),
@@ -346,6 +387,13 @@ data class S40Settings(
                 mmsRetrievalMode = map["mms_retrieval_mode"] ?: "Always automatic",
                 mmsDeliveryReports = (map["mms_delivery_reports"] ?: "true").toBoolean(),
                 mmsAllowAnonymous = (map["mms_allow_anonymous"] ?: "false").toBoolean(),
+                smtpSenderEmail = map["smtp_sender_email"] ?: "",
+                smtpSenderName = map["smtp_sender_name"] ?: "",
+                smtpHost = map["smtp_host"] ?: "",
+                smtpPort = (map["smtp_port"]?.toIntOrNull() ?: 587).coerceIn(1, 65535),
+                smtpSecurity = map["smtp_security"] ?: "STARTTLS",
+                smtpUsername = map["smtp_username"] ?: "",
+                smtpPassword = map["smtp_password"] ?: "",
                 browserHome = map["browser_home"] ?: "https://www.google.com",
                 browserImages = (map["browser_images"] ?: "true").toBoolean(),
                 browserJs = (map["browser_js"] ?: "true").toBoolean(),

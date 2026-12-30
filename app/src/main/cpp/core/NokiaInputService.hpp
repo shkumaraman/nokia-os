@@ -33,6 +33,24 @@ public:
     static constexpr int32_t kTypeEmail = 7;
     static constexpr int32_t kTypeUrl = 8;
 
+    static constexpr int32_t kSymbolPickerColumns = 5;
+    static constexpr int32_t kSymbolTabEmoji = 0;
+    static constexpr int32_t kSymbolTabSymbol = 1;
+
+    enum class SymbolPickerAction : int32_t {
+        NONE = 0,
+        UPDATE = 1,
+        INSERT = 2,
+        CLOSE = 3
+    };
+
+    struct SymbolPickerNavResult {
+        SymbolPickerAction action = SymbolPickerAction::NONE;
+        int32_t activeTab = kSymbolTabEmoji;
+        bool inTabBar = true;
+        int32_t selectedIndex = 0;
+    };
+
     [[nodiscard]] static int32_t nextMode(int32_t mode) noexcept;
     [[nodiscard]] static int32_t defaultModeForType(int32_t inputType) noexcept;
     [[nodiscard]] static bool isNumericOnlyType(int32_t inputType) noexcept;
@@ -51,6 +69,14 @@ public:
         int32_t mode,
         const std::string& langCode
     );
+    [[nodiscard]] static const std::vector<std::string>& emojiPalette();
+    [[nodiscard]] static const std::vector<std::string>& symbolPalette();
+    [[nodiscard]] static SymbolPickerNavResult symbolPickerHandleKey(
+        int32_t activeTab,
+        bool inTabBar,
+        int32_t selectedIndex,
+        int32_t keyCode
+    ) noexcept;
 };
 
 } // namespace nokia

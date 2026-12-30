@@ -366,7 +366,7 @@ class NativeJvmEngine(
     private val nextHostId = AtomicLong(-1L)
 
     @Volatile
-    private var maxSteps: Int = 600_000
+    private var maxSteps: Int = 8_000_000
 
     private val callback = NativeJvmHostCallback(
         loader = loader,

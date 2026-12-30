@@ -8,6 +8,7 @@
 #include "../../browser/backends/chromium/ChromiumContentEngine.hpp"
 #include "../../browser/backends/chromium/ChromiumMemoryPolicy.hpp"
 #include "../../browser/include/NokiaBrowserEngine.hpp"
+#include "nokia_jni_utf.hpp"
 
 #define BLOG_TAG "NokiaBrowserNative"
 #define BLOGI(...) __android_log_print(ANDROID_LOG_INFO, BLOG_TAG, __VA_ARGS__)
@@ -79,7 +80,7 @@ Java_com_example_browser_NokiaBrowserFacade_nativeGetEngineSummary(
     JNIEnv* env,
     jobject /* thiz */
 ) {
-    return env->NewStringUTF(browserController().engineSummary().c_str());
+    return nokia::jni::toJString(env, browserController().engineSummary());
 }
 
 JNIEXPORT jstring JNICALL
@@ -89,7 +90,7 @@ Java_com_example_browser_NokiaBrowserFacade_nativeGetMemoryPolicySummary(
 ) {
     const auto pol = browserController().currentMemoryPolicy();
     const auto summary = nokia::browser::ChromiumMemoryPolicy::diagnosticSummary(pol);
-    return env->NewStringUTF(summary.c_str());
+    return nokia::jni::toJString(env, summary);
 }
 
 JNIEXPORT jstring JNICALL
@@ -98,12 +99,10 @@ Java_com_example_browser_NokiaBrowserFacade_nativeNormalizeUrl(
     jobject /* thiz */,
     jstring rawInput
 ) {
-    if (!rawInput) return env->NewStringUTF("https://www.google.com");
-    const char* chars = env->GetStringUTFChars(rawInput, nullptr);
-    std::string input = chars ? chars : "";
-    if (chars) env->ReleaseStringUTFChars(rawInput, chars);
+    if (!rawInput) return nokia::jni::toJString(env, "https://www.google.com");
+    const std::string input = nokia::jni::fromJString(env, rawInput);
     const std::string normalized = browserController().normalizeAddressOrSearch(input);
-    return env->NewStringUTF(normalized.c_str());
+    return nokia::jni::toJString(env, normalized);
 }
 
 JNIEXPORT void JNICALL
@@ -127,12 +126,10 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateSettings(
     cfg.zoomPercent = zoomPercent;
     cfg.textScalePercent = textScalePercent;
     if (homeUrl) {
-        const char* h = env->GetStringUTFChars(homeUrl, nullptr);
-        if (h) { cfg.homeUrl = h; env->ReleaseStringUTFChars(homeUrl, h); }
+        cfg.homeUrl = nokia::jni::fromJString(env, homeUrl);
     }
     if (searchTemplate) {
-        const char* s = env->GetStringUTFChars(searchTemplate, nullptr);
-        if (s) { cfg.searchEngineTemplate = s; env->ReleaseStringUTFChars(searchTemplate, s); }
+        cfg.searchEngineTemplate = nokia::jni::fromJString(env, searchTemplate);
     }
     browserController().updateSettings(cfg);
 }
@@ -183,6 +180,8 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
     jintArray nodeIds,
     jfloatArray rects4f,
     jbooleanArray interactives,
+    jbooleanArray editables,
+    jobjectArray tags,
     jobjectArray labels,
     jobjectArray hrefs
 ) {
@@ -194,6 +193,8 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
     jint* ids = env->GetIntArrayElements(nodeIds, nullptr);
     jfloat* rects = env->GetFloatArrayElements(rects4f, nullptr);
     jboolean* inter = interactives ? env->GetBooleanArrayElements(interactives, nullptr) : nullptr;
+    jboolean* edits = editables ? env->GetBooleanArrayElements(editables, nullptr) : nullptr;
+    const jsize tagCount = tags ? env->GetArrayLength(tags) : 0;
     const jsize labelCount = labels ? env->GetArrayLength(labels) : 0;
     const jsize hrefCount = hrefs ? env->GetArrayLength(hrefs) : 0;
 
@@ -201,9 +202,7 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
         if (!arr || idx >= len) return {};
         auto jstr = static_cast<jstring>(env->GetObjectArrayElement(arr, idx));
         if (!jstr) return {};
-        const char* chars = env->GetStringUTFChars(jstr, nullptr);
-        std::string out = chars ? chars : "";
-        if (chars) env->ReleaseStringUTFChars(jstr, chars);
+        std::string out = nokia::jni::fromJString(env, jstr);
         env->DeleteLocalRef(jstr);
         return out;
     };
@@ -218,6 +217,8 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
         n.rect.w = rects[i * 4 + 2];
         n.rect.h = rects[i * 4 + 3];
         n.isInteractive = inter ? (inter[i] == JNI_TRUE) : true;
+        n.isEditable = edits ? (edits[i] == JNI_TRUE) : false;
+        n.tagName = readJStringAt(tags, tagCount, i);
         n.label = readJStringAt(labels, labelCount, i);
         n.href = readJStringAt(hrefs, hrefCount, i);
         nodes.push_back(std::move(n));
@@ -226,6 +227,7 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateFocusNodes(
     if (ids) env->ReleaseIntArrayElements(nodeIds, ids, JNI_ABORT);
     if (rects) env->ReleaseFloatArrayElements(rects4f, rects, JNI_ABORT);
     if (inter) env->ReleaseBooleanArrayElements(interactives, inter, JNI_ABORT);
+    if (edits) env->ReleaseBooleanArrayElements(editables, edits, JNI_ABORT);
 
     browserController().updateFocusNodes(std::move(nodes));
 }
@@ -238,11 +240,8 @@ Java_com_example_browser_NokiaBrowserFacade_nativeOpenMailApp(
 ) {
     std::string target = "https://mail.google.com/";
     if (gmailUrl) {
-        const char* chars = env->GetStringUTFChars(gmailUrl, nullptr);
-        if (chars) {
-            if (chars[0] != '\0') target = chars;
-            env->ReleaseStringUTFChars(gmailUrl, chars);
-        }
+        const std::string custom = nokia::jni::fromJString(env, gmailUrl);
+        if (!custom.empty()) target = custom;
     }
     const bool ok = browserController().openMailApp(target);
     return ok ? JNI_TRUE : JNI_FALSE;
@@ -274,6 +273,155 @@ Java_com_example_browser_NokiaBrowserFacade_nativeResolveCursorKind(
         isInteractive == JNI_TRUE
     );
     return static_cast<jint>(kind);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSetPointerMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean enabled
+) {
+    browserController().setPointerMode(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSetPointerSpeed(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jfloat speed
+) {
+    browserController().setPointerSpeed(speed);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeResetPointer(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    browserController().resetPointer();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeOnPointerViewportScrolled(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    browserController().onPointerViewportScrolled();
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeMovePointer(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint halKeyCode,
+    jboolean isLongPress,
+    jint repeatTicks
+) {
+    const auto cmd = browserController().movePointer(
+        toHalKey(halKeyCode),
+        isLongPress == JNI_TRUE,
+        repeatTicks
+    );
+    jint out[5] = {
+        static_cast<jint>(cmd.type),
+        cmd.scrollDx,
+        cmd.scrollDy,
+        cmd.targetNodeId,
+        cmd.repeatMultiplier
+    };
+    jintArray arr = env->NewIntArray(5);
+    if (arr != nullptr) {
+        env->SetIntArrayRegion(arr, 0, 5, out);
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeUpdatePointerHoverFromDom(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring tag,
+    jstring label,
+    jstring href,
+    jboolean isEditable,
+    jboolean isInteractive,
+    jfloat rectX,
+    jfloat rectY,
+    jfloat rectW,
+    jfloat rectH
+) {
+    const nokia::browser::FocusRect rect{rectX, rectY, rectW, rectH};
+    browserController().updatePointerHoverFromDom(
+        nokia::jni::fromJString(env, tag),
+        nokia::jni::fromJString(env, label),
+        nokia::jni::fromJString(env, href),
+        isEditable == JNI_TRUE,
+        isInteractive == JNI_TRUE,
+        rect
+    );
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeGetPointerFloats(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto ptr = browserController().pointerState();
+    jfloat out[7] = {
+        ptr.normX,
+        ptr.normY,
+        ptr.speed,
+        ptr.hoveredRect.x,
+        ptr.hoveredRect.y,
+        ptr.hoveredRect.w,
+        ptr.hoveredRect.h
+    };
+    jfloatArray arr = env->NewFloatArray(7);
+    if (arr != nullptr) {
+        env->SetFloatArrayRegion(arr, 0, 7, out);
+    }
+    return arr;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeGetPointerFlags(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto ptr = browserController().pointerState();
+    jint out[4] = {
+        ptr.visible ? 1 : 0,
+        ptr.hoveredNodeId,
+        ptr.hoveredIsEditable ? 1 : 0,
+        ptr.hoveredIsInteractive ? 1 : 0
+    };
+    jintArray arr = env->NewIntArray(4);
+    if (arr != nullptr) {
+        env->SetIntArrayRegion(arr, 0, 4, out);
+    }
+    return arr;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeGetPointerStrings(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto ptr = browserController().pointerState();
+    jclass strCls = env->FindClass("java/lang/String");
+    if (!strCls) return nullptr;
+    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
+    if (!arr) return nullptr;
+    jstring jTag = nokia::jni::toJString(env, ptr.hoveredTag);
+    jstring jLabel = nokia::jni::toJString(env, ptr.hoveredLabel);
+    jstring jHref = nokia::jni::toJString(env, ptr.hoveredHref);
+    env->SetObjectArrayElement(arr, 0, jTag);
+    env->SetObjectArrayElement(arr, 1, jLabel);
+    env->SetObjectArrayElement(arr, 2, jHref);
+    env->DeleteLocalRef(jTag);
+    env->DeleteLocalRef(jLabel);
+    env->DeleteLocalRef(jHref);
+    return arr;
 }
 
 } // extern "C"

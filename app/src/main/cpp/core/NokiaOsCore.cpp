@@ -349,40 +349,34 @@ void NokiaOsCore::setMailMode(NokiaMailAppMode mode) {
     }
 }
 
-std::string NokiaOsCore::mailInboxUrl() const {
+void NokiaOsCore::setMailSmtpConfig(const NokiaSmtpConfig& cfg) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return mailService_.inboxUrl();
+    mailService_.setSmtpConfig(cfg);
 }
 
-std::string NokiaOsCore::mailAccountUrl() const {
+NokiaSmtpConfig NokiaOsCore::mailSmtpConfig() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return mailService_.accountUrl();
+    return mailService_.smtpConfig();
 }
 
-std::string NokiaOsCore::mailComposeUrl(
-    const std::string& to,
+bool NokiaOsCore::isMailSmtpConfigured() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (mailService_.isConfigured()) return true;
+    return hal_.mail.is_smtp_configured && hal_.mail.is_smtp_configured(hal_.user_ctx);
+}
+
+std::string NokiaOsCore::mailBuildRfc5322(
+    const std::string& fromEmail,
+    const std::string& fromName,
+    const std::string& toEmail,
     const std::string& subject,
-    const std::string& body
+    const std::string& body,
+    const std::string& dateRfc2822
 ) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return mailService_.composeGmailUrl(to, subject, body);
-}
-
-bool NokiaOsCore::isTrustedGmailUrl(const std::string& url) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (hal_.mail.is_trusted_origin) {
-        return hal_.mail.is_trusted_origin(hal_.user_ctx, url.c_str()) ||
-               NokiaMailService::isTrustedGmailUrl(url);
-    }
-    return NokiaMailService::isTrustedGmailUrl(url);
-}
-
-bool NokiaOsCore::hasGoogleSessionCookie(const std::string& rawCookieHeader) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (hal_.mail.has_session_cookie) {
-        return hal_.mail.has_session_cookie(hal_.user_ctx, rawCookieHeader.c_str());
-    }
-    return NokiaMailService::hasGoogleSessionCookie(rawCookieHeader);
+    return NokiaMailService::buildRfc5322Message(
+        fromEmail, fromName, toEmail, subject, body, dateRfc2822
+    );
 }
 
 bool NokiaOsCore::mediaOpen(const char* path, NokiaMediaKind kind) {
@@ -443,6 +437,190 @@ uint64_t NokiaOsCore::mediaPositionMs() const {
 uint64_t NokiaOsCore::mediaDurationMs() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return hal_.media.get_duration_ms ? hal_.media.get_duration_ms(hal_.user_ctx) : 0ULL;
+}
+
+bool NokiaOsCore::mediaIsAudioFile(const std::string& name, const std::string& mimeType, const std::string& folder) {
+    return NokiaMediaPlayerService::isAudioFile(name, mimeType, folder);
+}
+
+bool NokiaOsCore::mediaIsVideoFile(const std::string& name, const std::string& mimeType, const std::string& folder) {
+    return NokiaMediaPlayerService::isVideoFile(name, mimeType, folder);
+}
+
+NokiaMediaKind NokiaOsCore::mediaClassifyKind(const std::string& name, const std::string& mimeType, const std::string& folder) {
+    return NokiaMediaPlayerService::classifyMediaKind(name, mimeType, folder);
+}
+
+MediaKeyAction NokiaOsCore::mediaHandleMusicKey(NokiaKeyCode code, bool isLongPress, bool isRepeat) noexcept {
+    return NokiaMediaPlayerService::handleMusicKey(code, isLongPress, isRepeat);
+}
+
+MediaKeyAction NokiaOsCore::mediaHandleVideoKey(NokiaKeyCode code, bool isLongPress, bool isRepeat) noexcept {
+    return NokiaMediaPlayerService::handleVideoKey(code, isLongPress, isRepeat);
+}
+
+uint64_t NokiaOsCore::mediaSeekDeltaForKey(bool isForward, bool isRepeat) noexcept {
+    return NokiaMediaPlayerService::seekDeltaForKey(isForward, isRepeat);
+}
+
+void NokiaOsCore::musicSetPlaylist(const std::vector<NokiaMediaTrack>& tracks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setAudioPlaylist(tracks);
+}
+
+NokiaMusicPlayerState NokiaOsCore::musicState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.musicState();
+}
+
+bool NokiaOsCore::musicOpen(int64_t fileId, const std::string& path, const std::string& name, int32_t indexInList) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.openAudio(hal_, fileId, path, name, indexInList);
+}
+
+bool NokiaOsCore::musicPlay() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.playAudio(hal_);
+}
+
+bool NokiaOsCore::musicPause() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.pauseAudio(hal_);
+}
+
+void NokiaOsCore::musicStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.stopAudio(hal_);
+}
+
+uint64_t NokiaOsCore::musicSeekBy(int64_t deltaMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.seekAudioBy(hal_, deltaMs);
+}
+
+uint64_t NokiaOsCore::musicSeekTo(uint64_t positionMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.seekAudioTo(hal_, positionMs);
+}
+
+int32_t NokiaOsCore::musicSelectTrack(int32_t index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.selectAudioTrack(index);
+}
+
+int32_t NokiaOsCore::musicStepTrack(int32_t delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.stepAudioTrack(delta);
+}
+
+int32_t NokiaOsCore::musicNextIndexOnComplete(uint64_t randomSeed) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.nextIndexOnAudioComplete(randomSeed);
+}
+
+uint8_t NokiaOsCore::musicSetVolume(int32_t percent) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.setAudioVolume(hal_, percent);
+}
+
+uint8_t NokiaOsCore::musicAdjustVolume(int32_t delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.adjustAudioVolume(hal_, delta);
+}
+
+void NokiaOsCore::musicSetRepeat(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setRepeat(enabled);
+}
+
+bool NokiaOsCore::musicToggleRepeat() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.toggleRepeat();
+}
+
+void NokiaOsCore::musicSetShuffle(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setShuffle(enabled);
+}
+
+bool NokiaOsCore::musicToggleShuffle() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.toggleShuffle();
+}
+
+void NokiaOsCore::musicSyncState(NokiaMediaState state, uint64_t positionMs, uint64_t durationMs, const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.syncAudioState(state, positionMs, durationMs, error);
+}
+
+void NokiaOsCore::videoSetPlaylist(const std::vector<NokiaMediaTrack>& tracks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setVideoPlaylist(tracks);
+}
+
+NokiaVideoPlayerState NokiaOsCore::videoState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.videoState();
+}
+
+bool NokiaOsCore::videoOpen(int64_t fileId, const std::string& path, const std::string& name, int32_t indexInList) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.openVideo(hal_, fileId, path, name, indexInList);
+}
+
+bool NokiaOsCore::videoPlay() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.playVideo(hal_);
+}
+
+bool NokiaOsCore::videoPause() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.pauseVideo(hal_);
+}
+
+void NokiaOsCore::videoStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.stopVideo(hal_);
+}
+
+uint64_t NokiaOsCore::videoSeekBy(int64_t deltaMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.seekVideoBy(hal_, deltaMs);
+}
+
+uint64_t NokiaOsCore::videoSeekTo(uint64_t positionMs) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.seekVideoTo(hal_, positionMs);
+}
+
+int32_t NokiaOsCore::videoStep(int32_t delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.stepVideo(delta);
+}
+
+uint8_t NokiaOsCore::videoSetVolume(int32_t percent) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.setVideoVolume(hal_, percent);
+}
+
+uint8_t NokiaOsCore::videoAdjustVolume(int32_t delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.adjustVideoVolume(hal_, delta);
+}
+
+void NokiaOsCore::videoSetMuted(bool muted) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setVideoMuted(hal_, muted);
+}
+
+bool NokiaOsCore::videoToggleMute() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.toggleVideoMute(hal_);
+}
+
+void NokiaOsCore::videoSyncState(NokiaMediaState state, uint64_t positionMs, uint64_t durationMs, const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.syncVideoState(state, positionMs, durationMs, error);
 }
 
 bool NokiaOsCore::cameraAvailable() const {
@@ -1096,6 +1274,23 @@ std::string NokiaOsCore::inputCharForMultiTap(
     return NokiaInputService::charForMultiTap(keyChar, tapCount, mode, langCode);
 }
 
+const std::vector<std::string>& NokiaOsCore::inputEmojiPalette() {
+    return NokiaInputService::emojiPalette();
+}
+
+const std::vector<std::string>& NokiaOsCore::inputSymbolPalette() {
+    return NokiaInputService::symbolPalette();
+}
+
+NokiaInputService::SymbolPickerNavResult NokiaOsCore::inputSymbolPickerHandleKey(
+    int32_t activeTab,
+    bool inTabBar,
+    int32_t selectedIndex,
+    int32_t keyCode
+) noexcept {
+    return NokiaInputService::symbolPickerHandleKey(activeTab, inTabBar, selectedIndex, keyCode);
+}
+
 void NokiaOsCore::connSyncState(const NokiaConnectivityState& state) {
     std::lock_guard<std::mutex> lock(mutex_);
     connectivityService_.syncState(state);
@@ -1151,6 +1346,112 @@ std::string NokiaOsCore::connNormalizeUsbMode(const std::string& rawMode) {
     return NokiaConnectivityService::normalizeUsbMode(rawMode);
 }
 
+void NokiaOsCore::settingsSyncState(const NokiaSettingsState& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settingsService_.syncState(state);
+}
+
+NokiaSettingsState NokiaOsCore::settingsState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return settingsService_.state();
+}
+
+std::string NokiaOsCore::settingsStatusSummary() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return settingsService_.statusSummary();
+}
+
+std::string NokiaOsCore::settingsNormalizeLanguageCode(const std::string& rawCode) {
+    return NokiaSettingsService::normalizeLanguageCode(rawCode);
+}
+
+std::string NokiaOsCore::settingsLanguageLabel(const std::string& rawCode) {
+    return NokiaSettingsService::languageLabel(rawCode);
+}
+
+std::string NokiaOsCore::settingsNormalizeDateFormat(const std::string& rawFormat) {
+    return NokiaSettingsService::normalizeDateFormat(rawFormat);
+}
+
+std::string NokiaOsCore::settingsFormatTimeHm(int32_t hour24, int32_t minute, bool time24h) {
+    return NokiaSettingsService::formatTimeHm(hour24, minute, time24h);
+}
+
+bool NokiaOsCore::settingsIsValidApn(const std::string& rawApn) noexcept {
+    return NokiaSettingsService::isValidApn(rawApn);
+}
+
+bool NokiaOsCore::settingsIsValidProxyPort(int32_t port) noexcept {
+    return NokiaSettingsService::isValidProxyPort(port);
+}
+
+std::string NokiaOsCore::settingsNormalizeApnAuth(const std::string& rawAuth) {
+    return NokiaSettingsService::normalizeApnAuth(rawAuth);
+}
+
+std::string NokiaOsCore::settingsNormalizeDualSimMode(const std::string& rawMode) {
+    return NokiaSettingsService::normalizeDualSimMode(rawMode);
+}
+
+SimSlotResolution NokiaOsCore::settingsResolveSimSlot(
+    SimActionKind kind,
+    const std::string& dualSimMode,
+    const std::string& defaultPref,
+    bool sim1Ready,
+    bool sim2Ready
+) {
+    return NokiaSettingsService::resolveSimSlot(kind, dualSimMode, defaultPref, sim1Ready, sim2Ready);
+}
+
+void NokiaOsCore::a11ySetProvider(const NokiaAccessibilityOps* ops) {
+    accessibilityService_.setProvider(ops);
+}
+
+NokiaA11yConfig NokiaOsCore::a11ySetConfig(const NokiaA11yConfig& config) {
+    accessibilityService_.setConfig(config);
+    return accessibilityService_.config();
+}
+
+NokiaA11yConfig NokiaOsCore::a11yConfig() const {
+    return accessibilityService_.config();
+}
+
+bool NokiaOsCore::a11yIsScreenReaderActive() const {
+    return accessibilityService_.isScreenReaderActive();
+}
+
+bool NokiaOsCore::a11yShouldAnnounce(const std::string& message) const {
+    return accessibilityService_.shouldAnnounce(message);
+}
+
+bool NokiaOsCore::a11yShouldSpeak(const std::string& message) const {
+    return accessibilityService_.shouldSpeak(message);
+}
+
+void NokiaOsCore::a11yRecordAnnouncement(const std::string& message) {
+    accessibilityService_.recordAnnouncement(message);
+}
+
+std::string NokiaOsCore::a11yLastAnnouncement() const {
+    return accessibilityService_.lastAnnouncement();
+}
+
+std::string NokiaOsCore::a11yStatusSummary() const {
+    return accessibilityService_.statusSummary();
+}
+
+NokiaServiceStatus NokiaOsCore::a11yAnnounce(const std::string& message, NokiaA11yPriority priority) {
+    return accessibilityService_.announce(message, priority);
+}
+
+NokiaServiceStatus NokiaOsCore::a11ySpeak(const std::string& message, bool interruptPrevious) {
+    return accessibilityService_.speak(message, interruptPrevious);
+}
+
+void NokiaOsCore::a11yStopSpeaking() {
+    accessibilityService_.stopSpeaking();
+}
+
 std::string NokiaOsCore::telemetrySummary() const {
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t upSec = 0;
@@ -1162,6 +1463,16 @@ std::string NokiaOsCore::telemetrySummary() const {
     std::ostringstream os;
     const auto cam = cameraService_.state();
     const auto radioState = radioService_.playState();
+    const auto musState = mediaService_.musicState().playState;
+    const auto vidState = mediaService_.videoState().playState;
+    auto mediaLabel = [](NokiaMediaState s) -> const char* {
+        switch (s) {
+            case NOKIA_MEDIA_PLAYING: return "PLAY";
+            case NOKIA_MEDIA_PAUSED: return "PAUSE";
+            case NOKIA_MEDIA_ERROR: return "ERR";
+            default: return "OFF";
+        }
+    };
     os << "NokiaOS Core (Pure C++20) | HAL: "
        << (hal_.backend_name ? hal_.backend_name : "Unbound")
        << " | Phys: " << activeMetrics_.physicalW << "x" << activeMetrics_.physicalH
@@ -1170,10 +1481,14 @@ std::string NokiaOsCore::telemetrySummary() const {
        << " (" << activeMetrics_.scalePercent << "%)"
        << " | Theme: " << themeService_.activeThemeId()
        << " | Conn: " << connectivityService_.statusSummary()
+       << " | Settings: " << settingsService_.statusSummary()
+       << " | A11y: " << accessibilityService_.statusSummary()
        << " | Bat: " << static_cast<int>(bat) << "%"
        << " | Torch: " << (torchOn_ ? "ON" : "OFF")
        << " | Cam: " << (cam.isOpen ? (cam.recording ? "REC" : (cam.frontLens ? "FRONT" : "BACK")) : "OFF")
        << " | Radio: " << (radioState == RadioPlayState::PLAYING ? "LIVE" : (radioState == RadioPlayState::BUFFERING ? "BUF" : "OFF"))
+       << " | Music: " << mediaLabel(musState)
+       << " | Video: " << mediaLabel(vidState)
        << " | Keys: " << keyCount_
        << " | Up: " << upSec << "s";
     return os.str();

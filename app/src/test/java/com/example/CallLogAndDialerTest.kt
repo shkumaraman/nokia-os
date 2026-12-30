@@ -179,5 +179,60 @@ class CallLogAndDialerTest {
         assertTrue(vm.currentScreen.value is S40Screen.Standby)
         assertEquals("", vm.dialBuffer.value)
     }
+
+    @Test
+    fun dialerSupportsInternationalPlusViaQuickStarDoubleTapAndLongPressStarOrZero() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        // 1. From Standby, tap '*' once -> Dialer with "*", tap '*' again quickly -> "+", then 9 1 -> "+91"
+        vm.onKeyPress(S40Key.STAR)
+        assertTrue(vm.currentScreen.value is S40Screen.Dialer)
+        assertEquals("*", vm.dialBuffer.value)
+
+        vm.onKeyPress(S40Key.STAR)
+        assertEquals("+", vm.dialBuffer.value)
+
+        // Continuing rapid '*' taps cycles + -> p -> w -> *
+        vm.onKeyPress(S40Key.STAR)
+        assertEquals("p", vm.dialBuffer.value)
+        vm.onKeyPress(S40Key.STAR)
+        assertEquals("w", vm.dialBuffer.value)
+        vm.onKeyPress(S40Key.STAR)
+        assertEquals("*", vm.dialBuffer.value)
+        vm.onKeyPress(S40Key.STAR)
+        assertEquals("+", vm.dialBuffer.value)
+
+        vm.onKeyPress(S40Key.NUM_9)
+        vm.onKeyPress(S40Key.NUM_1)
+        assertEquals("+91", vm.dialBuffer.value)
+
+        // Clear back to empty/Standby then reopen Dialer
+        vm.onKeyPress(S40Key.END_POWER)
+        assertTrue(vm.currentScreen.value is S40Screen.Standby)
+        assertEquals("", vm.dialBuffer.value)
+
+        // 2. Inside Dialer, long-pressing '*' (touchscreen style: direct onKeyLongPress) appends '+'
+        vm.navigateTo(S40Screen.Dialer)
+        vm.onKeyLongPress(S40Key.STAR)
+        vm.onKeyPress(S40Key.NUM_9)
+        vm.onKeyPress(S40Key.NUM_1)
+        assertEquals("+91", vm.dialBuffer.value)
+
+        // 3. Long-pressing '0' (hardware keyboard style: press 0 then long-press 0) replaces trailing '0' with '+'
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        vm.navigateTo(S40Screen.Dialer)
+        vm.onKeyPress(S40Key.NUM_0)
+        assertEquals("0", vm.dialBuffer.value)
+        vm.onKeyLongPress(S40Key.NUM_0)
+        assertEquals("+", vm.dialBuffer.value)
+        vm.onKeyPress(S40Key.NUM_9)
+        vm.onKeyPress(S40Key.NUM_1)
+        assertEquals("+91", vm.dialBuffer.value)
+    }
 }
 

@@ -77,11 +77,8 @@ class MainMenuAndOrganizerAuditTest {
         assertTrue(
             items.any {
                 it.id == "email" &&
-                    it.label == "Gmail" &&
-                    it.screen == S40Screen.WebBrowserView(
-                        com.example.nativeos.NokiaNativeBridge.GMAIL_INBOX_URL,
-                        isMailApp = true
-                    )
+                    it.label == "Mail" &&
+                    it.screen == S40Screen.MailHome
             }
         )
 
@@ -119,7 +116,7 @@ class MainMenuAndOrganizerAuditTest {
         composeRule.onNodeWithTag("calc_btn_div").assertIsDisplayed()
         composeRule.onNodeWithTag("calc_btn_equals").assertIsDisplayed()
         composeRule.onNodeWithText("▲  +").assertDoesNotExist()
-        composeRule.onNodeWithText("0–9 Digits • * Decimal • # Equals").assertIsDisplayed()
+        composeRule.onNodeWithText("* Decimal • # Equals").assertIsDisplayed()
 
         val vm = S40ViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
@@ -267,11 +264,10 @@ class MainMenuAndOrganizerAuditTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mail_home_list").assertIsDisplayed()
-        composeRule.onNodeWithText("Gmail").assertIsDisplayed()
-        composeRule.onNodeWithText("Compose Gmail").assertIsDisplayed()
-        composeRule.onNodeWithText("Google Account").assertIsDisplayed()
-        composeRule.onNodeWithText("Local Mailbox").assertIsDisplayed()
-        composeRule.onNodeWithText("Account status").assertIsDisplayed()
+        composeRule.onNodeWithText("Write mail").assertIsDisplayed()
+        composeRule.onNodeWithText("Mailbox").assertIsDisplayed()
+        composeRule.onNodeWithText("Drafts").assertIsDisplayed()
+        composeRule.onNodeWithText("SMTP settings").assertIsDisplayed()
 
         val vm = S40ViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)

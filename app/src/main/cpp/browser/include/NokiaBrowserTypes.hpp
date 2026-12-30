@@ -148,9 +148,12 @@ struct BrowserPointerState {
     float speed = 1.0f;
     bool visible = false;
     int32_t hoveredNodeId = -1;
+    std::string hoveredTag;
     std::string hoveredLabel;
     std::string hoveredHref;
     bool hoveredIsEditable = false;
+    bool hoveredIsInteractive = false;
+    FocusRect hoveredRect{};
 };
 
 struct BrowserNavigationCommand {

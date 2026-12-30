@@ -1,5 +1,6 @@
 package com.example
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
 import android.view.KeyEvent
@@ -59,9 +60,26 @@ class MainActivity : ComponentActivity() {
                 val lastKey by viewModel.lastPressedKey.collectAsStateWithLifecycle()
                 val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
                 val torchOn by viewModel.torchEnabled.collectAsStateWithLifecycle()
+                val simPicker by viewModel.simPickerPrompt.collectAsStateWithLifecycle()
+                val activeDialog by viewModel.dialog.collectAsStateWithLifecycle()
+                val contextMenu by viewModel.contextMenu.collectAsStateWithLifecycle()
+                val pendingPerm by viewModel.pendingPermission.collectAsStateWithLifecycle()
+                val usbPrompt by viewModel.usbPromptVisible.collectAsStateWithLifecycle()
+                val shareReq by viewModel.shareSheetRequest.collectAsStateWithLifecycle()
+                val installOverlay by viewModel.installOverlay.collectAsStateWithLifecycle()
+                val standbyFocus by viewModel.standbyFocusIdx.collectAsStateWithLifecycle()
                 val focusRequester = remember { FocusRequester() }
+                val canNavigateBack = currentScreen !is S40Screen.Standby ||
+                    simPicker != null ||
+                    activeDialog != null ||
+                    contextMenu.isNotEmpty() ||
+                    pendingPerm != null ||
+                    usbPrompt ||
+                    shareReq != null ||
+                    installOverlay != null ||
+                    standbyFocus >= 0
 
-                BackHandler(enabled = currentScreen !is S40Screen.Standby) {
+                BackHandler(enabled = canNavigateBack) {
                     viewModel.navigateBack()
                 }
 
@@ -161,6 +179,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // System/gesture back is handled by Compose BackHandler above; this only maps hardware/emulator key events to S40 Soft Right.
+    @SuppressLint("GestureBackNavigation")
     private fun mapAndroidKey(code: Int): S40Key? = when (code) {
         KeyEvent.KEYCODE_DPAD_UP -> S40Key.DPAD_UP
         KeyEvent.KEYCODE_DPAD_DOWN -> S40Key.DPAD_DOWN
