@@ -933,6 +933,18 @@ std::string NokiaOsCore::telBuildVCard21(
     return NokiaTelephonyService::buildVCard21(name, phone, phone2, email);
 }
 
+bool NokiaOsCore::telIsValidDtmfChar(char ch) noexcept {
+    return NokiaTelephonyService::isValidDtmfChar(ch);
+}
+
+std::string NokiaOsCore::telAppendDtmfDigit(const std::string& currentBuffer, char ch) {
+    return NokiaTelephonyService::appendDtmfDigit(currentBuffer, ch);
+}
+
+std::string NokiaOsCore::telBackspaceDtmfDigit(const std::string& currentBuffer) {
+    return NokiaTelephonyService::backspaceDtmfDigit(currentBuffer);
+}
+
 bool NokiaOsCore::permSupportsOneTime(NokiaSandboxPermission perm) noexcept {
     return NokiaPermissionService::supportsOneTime(perm);
 }
@@ -1450,6 +1462,78 @@ NokiaServiceStatus NokiaOsCore::a11ySpeak(const std::string& message, bool inter
 
 void NokiaOsCore::a11yStopSpeaking() {
     accessibilityService_.stopSpeaking();
+}
+
+void NokiaOsCore::alertSyncConfig(const EmergencyAlertConfig& config) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    emergencyAlertService_.syncConfig(config);
+}
+
+EmergencyAlertConfig NokiaOsCore::alertConfig() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.config();
+}
+
+bool NokiaOsCore::alertCanDisableCategory(int32_t categoryId) noexcept {
+    return NokiaEmergencyAlertService::canDisableCategory(categoryId);
+}
+
+int32_t NokiaOsCore::alertChannelForCategory(int32_t categoryId) noexcept {
+    return NokiaEmergencyAlertService::channelForCategory(categoryId);
+}
+
+std::string NokiaOsCore::alertCategoryLabel(int32_t categoryId) {
+    return NokiaEmergencyAlertService::categoryLabel(categoryId);
+}
+
+bool NokiaOsCore::alertIsCategoryEnabled(int32_t categoryId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.isCategoryEnabled(categoryId);
+}
+
+bool NokiaOsCore::alertSetCategoryEnabled(int32_t categoryId, bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.setCategoryEnabled(categoryId, enabled);
+}
+
+bool NokiaOsCore::alertShouldDisplay(int32_t categoryId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.shouldDisplayAlert(categoryId);
+}
+
+bool NokiaOsCore::alertDispatch(
+    int32_t categoryId,
+    const std::string& titleUtf8,
+    const std::string& bodyUtf8,
+    int64_t timestampMs
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.dispatchAlert(categoryId, titleUtf8, bodyUtf8, timestampMs);
+}
+
+bool NokiaOsCore::alertHasActive() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.hasActiveAlert();
+}
+
+EmergencyAlertRecord NokiaOsCore::alertActive() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.activeAlert();
+}
+
+void NokiaOsCore::alertDismissActive() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    emergencyAlertService_.dismissActiveAlert();
+}
+
+std::vector<EmergencyAlertRecord> NokiaOsCore::alertHistory() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return emergencyAlertService_.history();
+}
+
+void NokiaOsCore::alertClearHistory() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    emergencyAlertService_.clearHistory();
 }
 
 std::string NokiaOsCore::telemetrySummary() const {

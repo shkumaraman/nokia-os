@@ -96,6 +96,12 @@ public:
         const std::string& phone2,
         const std::string& email
     );
+
+    // In-call DTMF keypad tone buffer helpers (0-9, *, #, +, p, w)
+    static constexpr size_t kMaxDtmfLength = 32;
+    [[nodiscard]] static bool isValidDtmfChar(char ch) noexcept;
+    [[nodiscard]] static std::string appendDtmfDigit(const std::string& currentBuffer, char ch);
+    [[nodiscard]] static std::string backspaceDtmfDigit(const std::string& currentBuffer);
 };
 
 } // namespace nokia

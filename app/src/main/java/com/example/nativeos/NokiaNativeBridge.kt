@@ -182,6 +182,32 @@ object NokiaNativeBridge {
     private external fun nativeTelSmsSegments(text: String): IntArray
     private external fun nativeTelEstimateMmsKb(subject: String, body: String, attachmentKb: Int): Int
     private external fun nativeTelBuildVCard(name: String, phone: String, phone2: String, email: String): String
+    private external fun nativeTelAppendDtmfDigit(currentBuffer: String, ch: Char): String
+    private external fun nativeTelBackspaceDtmfDigit(currentBuffer: String): String
+
+    private external fun nativeAlertSyncConfig(
+        extremeEnabled: Boolean,
+        severeEnabled: Boolean,
+        amberEnabled: Boolean,
+        testEnabled: Boolean,
+        soundEnabled: Boolean,
+        vibrateEnabled: Boolean
+    )
+    private external fun nativeAlertCanDisableCategory(categoryId: Int): Boolean
+    private external fun nativeAlertIsCategoryEnabled(categoryId: Int): Boolean
+    private external fun nativeAlertSetCategoryEnabled(categoryId: Int, enabled: Boolean): Boolean
+    private external fun nativeAlertShouldDisplay(categoryId: Int): Boolean
+    private external fun nativeAlertDispatch(
+        categoryId: Int,
+        titleUtf8: String,
+        bodyUtf8: String,
+        timestampMs: Long
+    ): Boolean
+    private external fun nativeAlertHasActive(): Boolean
+    private external fun nativeAlertActiveFields(): Array<String>?
+    private external fun nativeAlertDismissActive()
+    private external fun nativeAlertHistoryFields(): Array<String>?
+    private external fun nativeAlertClearHistory()
 
     private external fun nativePermSupportsOneTime(permId: Int): Boolean
     private external fun nativePermNextDecision(decisionId: Int): Int
@@ -419,6 +445,15 @@ object NokiaNativeBridge {
     private var jvmVideoTracks: List<MediaTrack> = emptyList()
     private var jvmVideoVolume: Int = 85
     private var jvmVideoMuted: Boolean = false
+    private var jvmAlertExtreme: Boolean = true
+    private var jvmAlertSevere: Boolean = true
+    private var jvmAlertAmber: Boolean = true
+    private var jvmAlertTest: Boolean = false
+    private var jvmAlertSound: Boolean = true
+    private var jvmAlertVibrate: Boolean = true
+    private var jvmActiveAlert: EmergencyAlertRecord? = null
+    private val jvmAlertHistory = mutableListOf<EmergencyAlertRecord>()
+    private var jvmNextAlertId: Long = 1L
 
     fun beginBoot(requestedMode: Int): Int {
         return if (nativeLoaded) nativeBeginBoot(requestedMode) else requestedMode
@@ -1582,6 +1617,188 @@ object NokiaNativeBridge {
             if (email.isNotEmpty()) appendLine("EMAIL:$email")
             append("END:VCARD")
         }
+    }
+
+    fun telIsValidDtmfChar(ch: Char): Boolean =
+        ch in '0'..'9' || ch == '*' || ch == '#' || ch == '+' || ch == 'p' || ch == 'w'
+
+    fun telAppendDtmfDigit(currentBuffer: String, ch: Char): String {
+        if (nativeLoaded) return nativeTelAppendDtmfDigit(currentBuffer, ch)
+        if (!telIsValidDtmfChar(ch) || currentBuffer.length >= 32) return currentBuffer
+        return currentBuffer + ch
+    }
+
+    fun telBackspaceDtmfDigit(currentBuffer: String): String {
+        if (nativeLoaded) return nativeTelBackspaceDtmfDigit(currentBuffer)
+        return if (currentBuffer.isEmpty()) "" else currentBuffer.dropLast(1)
+    }
+
+    // ==================== Nokia S40 OS Emergency Alerts (WEA) ====================
+
+    enum class AlertCategory(val id: Int, val label: String, val channelId: Int, val canDisable: Boolean) {
+        NATIONAL_MANDATORY(0, "National alert (Mandatory)", 4370, false),
+        EXTREME_THREAT(1, "Extreme threat", 4371, true),
+        SEVERE_THREAT(2, "Severe threat", 4375, true),
+        AMBER_ALERT(3, "AMBER alert", 4379, true),
+        TEST_ALERT(4, "Test alert", 4380, true);
+
+        companion object {
+            fun fromId(id: Int): AlertCategory = entries.firstOrNull { it.id == id } ?: NATIONAL_MANDATORY
+        }
+    }
+
+    data class EmergencyAlertRecord(
+        val id: Long,
+        val channelId: Int,
+        val category: AlertCategory,
+        val categoryLabel: String,
+        val title: String,
+        val body: String,
+        val timestampMs: Long,
+        val acknowledged: Boolean = false
+    )
+
+    fun alertSyncConfig(
+        extremeEnabled: Boolean,
+        severeEnabled: Boolean,
+        amberEnabled: Boolean,
+        testEnabled: Boolean,
+        soundEnabled: Boolean,
+        vibrateEnabled: Boolean
+    ) {
+        jvmAlertExtreme = extremeEnabled
+        jvmAlertSevere = severeEnabled
+        jvmAlertAmber = amberEnabled
+        jvmAlertTest = testEnabled
+        jvmAlertSound = soundEnabled
+        jvmAlertVibrate = vibrateEnabled
+        if (nativeLoaded) {
+            nativeAlertSyncConfig(
+                extremeEnabled = extremeEnabled,
+                severeEnabled = severeEnabled,
+                amberEnabled = amberEnabled,
+                testEnabled = testEnabled,
+                soundEnabled = soundEnabled,
+                vibrateEnabled = vibrateEnabled
+            )
+        }
+    }
+
+    fun alertCanDisableCategory(category: AlertCategory): Boolean =
+        if (nativeLoaded) nativeAlertCanDisableCategory(category.id) else category.canDisable
+
+    fun alertIsCategoryEnabled(category: AlertCategory): Boolean {
+        if (nativeLoaded) return nativeAlertIsCategoryEnabled(category.id)
+        return when (category) {
+            AlertCategory.NATIONAL_MANDATORY -> true
+            AlertCategory.EXTREME_THREAT -> jvmAlertExtreme
+            AlertCategory.SEVERE_THREAT -> jvmAlertSevere
+            AlertCategory.AMBER_ALERT -> jvmAlertAmber
+            AlertCategory.TEST_ALERT -> jvmAlertTest
+        }
+    }
+
+    fun alertSetCategoryEnabled(category: AlertCategory, enabled: Boolean): Boolean {
+        if (nativeLoaded) return nativeAlertSetCategoryEnabled(category.id, enabled)
+        if (category == AlertCategory.NATIONAL_MANDATORY) return false
+        when (category) {
+            AlertCategory.EXTREME_THREAT -> jvmAlertExtreme = enabled
+            AlertCategory.SEVERE_THREAT -> jvmAlertSevere = enabled
+            AlertCategory.AMBER_ALERT -> jvmAlertAmber = enabled
+            AlertCategory.TEST_ALERT -> jvmAlertTest = enabled
+            AlertCategory.NATIONAL_MANDATORY -> return false
+        }
+        return true
+    }
+
+    fun alertShouldDisplay(category: AlertCategory): Boolean =
+        if (nativeLoaded) nativeAlertShouldDisplay(category.id) else alertIsCategoryEnabled(category)
+
+    fun alertDispatch(
+        category: AlertCategory,
+        title: String,
+        body: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (nativeLoaded) {
+            return nativeAlertDispatch(category.id, title, body, timestampMs)
+        }
+        if (!alertShouldDisplay(category)) return false
+        val rec = EmergencyAlertRecord(
+            id = jvmNextAlertId++,
+            channelId = category.channelId,
+            category = category,
+            categoryLabel = category.label,
+            title = title.ifBlank { category.label },
+            body = body,
+            timestampMs = timestampMs,
+            acknowledged = false
+        )
+        jvmActiveAlert = rec
+        jvmAlertHistory.add(0, rec)
+        if (jvmAlertHistory.size > 30) {
+            jvmAlertHistory.subList(30, jvmAlertHistory.size).clear()
+        }
+        return true
+    }
+
+    private fun unpackAlertRecord(fields: Array<String>, offset: Int = 0): EmergencyAlertRecord? {
+        if (fields.size < offset + 8) return null
+        val cat = AlertCategory.fromId(fields[offset + 2].toIntOrNull() ?: 0)
+        return EmergencyAlertRecord(
+            id = fields[offset].toLongOrNull() ?: 0L,
+            channelId = fields[offset + 1].toIntOrNull() ?: cat.channelId,
+            category = cat,
+            categoryLabel = fields[offset + 3].ifBlank { cat.label },
+            title = fields[offset + 4],
+            body = fields[offset + 5],
+            timestampMs = fields[offset + 6].toLongOrNull() ?: 0L,
+            acknowledged = fields[offset + 7] == "1"
+        )
+    }
+
+    fun alertActive(): EmergencyAlertRecord? {
+        if (nativeLoaded) {
+            val fields = nativeAlertActiveFields() ?: return null
+            return unpackAlertRecord(fields, 0)
+        }
+        return jvmActiveAlert
+    }
+
+    fun alertDismissActive() {
+        if (nativeLoaded) {
+            nativeAlertDismissActive()
+            return
+        }
+        val active = jvmActiveAlert ?: return
+        val ack = active.copy(acknowledged = true)
+        val idx = jvmAlertHistory.indexOfFirst { it.id == active.id }
+        if (idx >= 0) {
+            jvmAlertHistory[idx] = ack
+        }
+        jvmActiveAlert = null
+    }
+
+    fun alertHistory(): List<EmergencyAlertRecord> {
+        if (nativeLoaded) {
+            val fields = nativeAlertHistoryFields() ?: return emptyList()
+            val out = mutableListOf<EmergencyAlertRecord>()
+            var off = 0
+            while (off + 8 <= fields.size) {
+                unpackAlertRecord(fields, off)?.let { out.add(it) }
+                off += 8
+            }
+            return out
+        }
+        return jvmAlertHistory.toList()
+    }
+
+    fun alertClearHistory() {
+        if (nativeLoaded) {
+            nativeAlertClearHistory()
+            return
+        }
+        jvmAlertHistory.clear()
     }
 
     // ==================== Nokia S40 OS Sandbox Permission Engine ====================

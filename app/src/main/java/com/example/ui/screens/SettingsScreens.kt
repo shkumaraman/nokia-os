@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,12 +25,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.example.nativeos.NokiaNativeBridge
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,7 +44,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -87,6 +95,7 @@ fun SettingsHomeScreen(
         ("Configuration" to settings.configApn) to { onNavigate(S40Screen.ConfigSettings) },
         ("Security" to if (settings.pinRequest) "PIN On" else "") to { onNavigate(S40Screen.SecuritySettings) },
         ("Accessibility" to if (settings.a11yHighContrastFocus) "High Contrast" else "Standard") to { onNavigate(S40Screen.AccessibilitySettings) },
+        ("Emergency alerts" to if (settings.emergencyTestAlerts) "Test On" else "Active") to { onNavigate(S40Screen.EmergencyAlertsSettings) },
         ("Apps" to "Manage") to { onNavigate(S40Screen.PermissionManagerScreen) },
         ("Phone updates" to settings.modelProfile.firmware) to { onNavigate(S40Screen.SoftwareUpdate) },
         ("Memory & storage" to "") to { onNavigate(S40Screen.MemoryStatus) },
@@ -708,4 +717,324 @@ fun nextLanguage(cur: S40Language): S40Language {
 fun nextBootStyle(cur: S40BootStyle): S40BootStyle {
     val all = S40BootStyle.entries
     return all[(all.indexOf(cur) + 1) % all.size]
+}
+
+private data class EmergencyAlertRowSpec(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val checked: Boolean?,
+    val lockedOn: Boolean = false,
+    val trailingText: String = "",
+    val testTag: String,
+    val switchTag: String = "",
+    val onActivate: () -> Unit
+)
+
+@Composable
+fun EmergencyAlertsSettingsScreen(
+    settings: S40Settings,
+    historyCount: Int,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onLockedMandatoryAttempt: () -> Unit,
+    onToggleTestAlerts: () -> Unit,
+    onToggleExtremeAlerts: () -> Unit,
+    onToggleSevereAlerts: () -> Unit,
+    onToggleAmberAlerts: () -> Unit,
+    onToggleAlertSound: () -> Unit,
+    onToggleAlertVibrate: () -> Unit,
+    onTriggerTestAlert: () -> Unit,
+    onPreviewNationalAlert: () -> Unit,
+    onOpenHistory: () -> Unit
+) {
+    val rows = listOf(
+        EmergencyAlertRowSpec(
+            id = "national_mandatory",
+            title = "National alerts (Mandatory)",
+            subtitle = "Always ON • Required (cannot disable)",
+            checked = true,
+            lockedOn = true,
+            testTag = "emergency_mandatory_row",
+            switchTag = "emergency_mandatory_switch",
+            onActivate = onLockedMandatoryAttempt
+        ),
+        EmergencyAlertRowSpec(
+            id = "test_alerts",
+            title = "Test alerts",
+            subtitle = if (settings.emergencyTestAlerts) "Carrier & Nokia OS test alerts ON" else "Test alerts ignored when OFF",
+            checked = settings.emergencyTestAlerts,
+            testTag = "emergency_test_switch_row",
+            switchTag = "emergency_test_switch",
+            onActivate = onToggleTestAlerts
+        ),
+        EmergencyAlertRowSpec(
+            id = "extreme",
+            title = "Extreme threats",
+            subtitle = "Extreme threats to life and property",
+            checked = settings.emergencyExtremeAlerts,
+            testTag = "emergency_extreme_row",
+            switchTag = "emergency_extreme_switch",
+            onActivate = onToggleExtremeAlerts
+        ),
+        EmergencyAlertRowSpec(
+            id = "severe",
+            title = "Severe threats",
+            subtitle = "Severe weather and civil emergencies",
+            checked = settings.emergencySevereAlerts,
+            testTag = "emergency_severe_row",
+            switchTag = "emergency_severe_switch",
+            onActivate = onToggleSevereAlerts
+        ),
+        EmergencyAlertRowSpec(
+            id = "amber",
+            title = "AMBER alerts",
+            subtitle = "Child abduction emergency bulletins",
+            checked = settings.emergencyAmberAlerts,
+            testTag = "emergency_amber_row",
+            switchTag = "emergency_amber_switch",
+            onActivate = onToggleAmberAlerts
+        ),
+        EmergencyAlertRowSpec(
+            id = "sound",
+            title = "Alert sound",
+            subtitle = "Play WEA attention tone on alert",
+            checked = settings.emergencyAlertSound,
+            testTag = "emergency_sound_row",
+            onActivate = onToggleAlertSound
+        ),
+        EmergencyAlertRowSpec(
+            id = "vibrate",
+            title = "Alert vibration",
+            subtitle = "Vibrate when alert arrives",
+            checked = settings.emergencyAlertVibrate,
+            testTag = "emergency_vibrate_row",
+            onActivate = onToggleAlertVibrate
+        ),
+        EmergencyAlertRowSpec(
+            id = "send_test",
+            title = "Send test emergency alert",
+            subtitle = if (settings.emergencyTestAlerts) "Simulate CH 4380 broadcast now" else "Turn ON Test alerts first",
+            checked = null,
+            trailingText = "Send",
+            testTag = "emergency_send_test_row",
+            onActivate = onTriggerTestAlert
+        ),
+        EmergencyAlertRowSpec(
+            id = "preview_national",
+            title = "Preview national alert",
+            subtitle = "Mandatory CH 4370 broadcast demo",
+            checked = null,
+            trailingText = "Demo",
+            testTag = "emergency_preview_national_row",
+            onActivate = onPreviewNationalAlert
+        ),
+        EmergencyAlertRowSpec(
+            id = "history",
+            title = "Emergency alert history",
+            subtitle = "Past wireless emergency broadcasts",
+            checked = null,
+            trailingText = "$historyCount",
+            testTag = "emergency_history_row",
+            onActivate = onOpenHistory
+        )
+    )
+    val safeIdx = selectedIndex.coerceIn(0, rows.lastIndex)
+    val listState = rememberLazyListState()
+    LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .padding(vertical = 4.dp)
+            .testTag("emergency_alerts_list")
+    ) {
+        itemsIndexed(rows, key = { _, it -> it.id }) { idx, row ->
+            val isSel = idx == safeIdx
+            val rowBg = if (isSel) {
+                Brush.verticalGradient(listOf(settings.theme.highlightTop, settings.theme.highlightBottom))
+            } else {
+                Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(rowBg)
+                    .then(
+                        if (row.lockedOn && !isSel) {
+                            Modifier.background(settings.theme.dividerColor.copy(alpha = 0.25f))
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable {
+                        onSelect(idx)
+                        row.onActivate()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag(row.testTag),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (row.lockedOn) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Mandatory alert locked on",
+                        tint = if (isSel) Color.White.copy(alpha = 0.85f) else settings.theme.textSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .alpha(if (isSel) 0.9f else 0.65f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .alpha(if (row.lockedOn && !isSel) 0.62f else 1f)
+                ) {
+                    Text(
+                        text = row.title,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isSel) Color.White else settings.theme.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = row.subtitle,
+                        fontSize = 10.5.sp,
+                        color = if (isSel) Color.White.copy(alpha = 0.88f) else settings.theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                if (row.checked != null) {
+                    Switch(
+                        checked = row.checked,
+                        onCheckedChange = if (row.lockedOn) null else { { onSelect(idx); row.onActivate() } },
+                        enabled = !row.lockedOn,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = if (isSel) Color.White.copy(alpha = 0.35f) else settings.theme.accent,
+                            disabledCheckedThumbColor = Color(0xFFE5E7EB),
+                            disabledCheckedTrackColor = Color(0xFF9CA3AF).copy(alpha = 0.65f)
+                        ),
+                        modifier = if (row.switchTag.isNotEmpty()) Modifier.testTag(row.switchTag) else Modifier
+                    )
+                } else if (row.trailingText.isNotBlank()) {
+                    Text(
+                        text = row.trailingText,
+                        fontFamily = S40Mono,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSel) Color.White else settings.theme.accent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EmergencyAlertsHistoryScreen(
+    history: List<com.example.nativeos.NokiaNativeBridge.EmergencyAlertRecord>,
+    settings: S40Settings,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onInspect: (com.example.nativeos.NokiaNativeBridge.EmergencyAlertRecord) -> Unit
+) {
+    if (history.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(settings.theme.screenBg)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = settings.theme.textSecondary.copy(alpha = 0.6f),
+                modifier = Modifier.size(34.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "No emergency alerts received",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = settings.theme.textPrimary
+            )
+            Text(
+                text = "Enable Test alerts in Emergency alerts settings to test.",
+                fontSize = 11.sp,
+                color = settings.theme.textSecondary
+            )
+        }
+        return
+    }
+    val safeIdx = selectedIndex.coerceIn(0, history.lastIndex)
+    val listState = rememberLazyListState()
+    LaunchedEffect(safeIdx, history.size) { listState.ensureVisibleItem(safeIdx) }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .padding(vertical = 4.dp)
+            .testTag("emergency_history_list")
+    ) {
+        itemsIndexed(history, key = { _, rec -> rec.id }) { idx, rec ->
+            S40ListRow(
+                title = rec.title,
+                subtitle = "${rec.categoryLabel} • CH ${rec.channelId}",
+                trailing = if (rec.acknowledged) "Read" else "New",
+                selected = idx == safeIdx,
+                theme = settings.theme,
+                fontScale = settings.fontScale,
+                onClick = { onSelect(idx); onInspect(rec) }
+            )
+        }
+    }
+}
+
+@Composable
+fun S40RenderSettingsScreen(
+    screen: S40Screen,
+    settings: S40Settings,
+    selectedIndex: Int,
+    emergencyAlertHistory: List<NokiaNativeBridge.EmergencyAlertRecord>,
+    vm: com.example.viewmodel.S40ViewModel
+) {
+    when (screen) {
+        is S40Screen.EmergencyAlertsSettings -> EmergencyAlertsSettingsScreen(
+            settings = settings,
+            historyCount = emergencyAlertHistory.size,
+            selectedIndex = selectedIndex,
+            onSelect = { vm.setSelectedIndex(it) },
+            onLockedMandatoryAttempt = { vm.showToast("National mandatory alerts cannot be turned off", 1200L) },
+            onToggleTestAlerts = { vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.TEST_ALERT) },
+            onToggleExtremeAlerts = { vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.EXTREME_THREAT) },
+            onToggleSevereAlerts = { vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.SEVERE_THREAT) },
+            onToggleAmberAlerts = { vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.AMBER_ALERT) },
+            onToggleAlertSound = { vm.setSetting("emergency_alert_sound", (!settings.emergencyAlertSound).toString()) },
+            onToggleAlertVibrate = { vm.setSetting("emergency_alert_vibrate", (!settings.emergencyAlertVibrate).toString()) },
+            onTriggerTestAlert = { vm.triggerTestEmergencyAlert() },
+            onPreviewNationalAlert = { vm.triggerNationalEmergencyAlertPreview() },
+            onOpenHistory = { vm.navigateTo(S40Screen.EmergencyAlertsHistory) }
+        )
+        is S40Screen.EmergencyAlertsHistory -> EmergencyAlertsHistoryScreen(
+            history = emergencyAlertHistory,
+            settings = settings,
+            selectedIndex = selectedIndex,
+            onSelect = { vm.setSelectedIndex(it) },
+            onInspect = { vm.inspectEmergencyAlert(it) }
+        )
+        else -> Unit
+    }
 }

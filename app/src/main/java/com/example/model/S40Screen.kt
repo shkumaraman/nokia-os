@@ -129,6 +129,8 @@ sealed class S40Screen(
     data object SoftwareUpdate : S40Screen("SW update", "Check", "Check", "Back")
     data object MemoryStatus : S40Screen("Memory & storage", "Clean", "Select", "Back")
     data object SimServices : S40Screen("SIM services", "Options", "Select", "Back")
+    data object EmergencyAlertsSettings : S40Screen("Emergency alerts", "Select", "Toggle", "Back")
+    data object EmergencyAlertsHistory : S40Screen("Alert history", "Clear", "OK", "Back")
     data object RestoreFactory : S40Screen("Restore factory sett.", "Select", "Select", "Back")
 
     // E. Gallery & File Manager
@@ -259,7 +261,8 @@ data class InCallState(
     val statusNote: String = "",
     val participants: List<CallParticipant> = emptyList(),
     val isConference: Boolean = false,
-    val conferenceHeld: Boolean = false
+    val conferenceHeld: Boolean = false,
+    val dtmfBuffer: String = ""
 ) {
     val activeParticipant: CallParticipant?
         get() = participants.firstOrNull { !it.isHeld } ?: participants.firstOrNull()

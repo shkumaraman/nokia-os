@@ -170,6 +170,44 @@ class SoundEngine(private val context: Context) {
         playSequence(listOf(440.0 to 90, 0.0 to 50, 349.2 to 130), 0.18f)
     }
 
+    fun playDtmfTone(ch: Char) {
+        val pair = when (ch) {
+            '1' -> 697.0 to 1209.0
+            '2' -> 697.0 to 1336.0
+            '3' -> 697.0 to 1477.0
+            '4' -> 770.0 to 1209.0
+            '5' -> 770.0 to 1336.0
+            '6' -> 770.0 to 1477.0
+            '7' -> 852.0 to 1209.0
+            '8' -> 852.0 to 1336.0
+            '9' -> 852.0 to 1477.0
+            '*' -> 941.0 to 1209.0
+            '0' -> 941.0 to 1336.0
+            '#' -> 941.0 to 1477.0
+            else -> return
+        }
+        keyToneJob?.cancel()
+        keyToneJob = scope.launch {
+            playToneBurst(pair.first, 90, 0.24f, secondFreqHz = pair.second)
+        }
+    }
+
+    fun playEmergencyAlertTone(soundEnabled: Boolean, vibrateEnabled: Boolean, mandatory: Boolean) {
+        if (mandatory || vibrateEnabled) {
+            vibrate(320L, true)
+        }
+        if (!mandatory && !soundEnabled) return
+        melodyJob?.cancel()
+        melodyJob = scope.launch {
+            repeat(2) {
+                playToneBurst(853.0, 220, 0.30f, secondFreqHz = 960.0)
+                kotlinx.coroutines.delay(90L)
+                playToneBurst(853.0, 220, 0.30f, secondFreqHz = 960.0)
+                kotlinx.coroutines.delay(140L)
+            }
+        }
+    }
+
     fun playRingtone(
         name: String,
         volumeLevel: Int,

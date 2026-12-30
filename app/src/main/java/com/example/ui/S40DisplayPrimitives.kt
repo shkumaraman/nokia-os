@@ -65,8 +65,11 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -111,6 +114,7 @@ import com.example.model.S40Dialog
 import com.example.model.S40ProfileId
 import com.example.model.S40ThemePreset
 import com.example.model.SymbolPickerState
+import com.example.nativeos.NokiaNativeBridge
 import com.example.ui.theme.KeyCallGreen
 import com.example.ui.theme.KeyEndRed
 import com.example.ui.theme.S40Mono
@@ -2593,8 +2597,80 @@ fun S40ActiveCallOverlay(
                 )
             }
 
-            // Classic Nokia S40 Caller / Conference list body (clean text-only, zero icons)
-            if (participants.size <= 1) {
+            // Classic Nokia S40: when user dials DTMF digits mid-call (e.g. IVR menu), display digits prominently;
+            // clearing back to empty restores normal Calling / Active call view cleanly.
+            if (call.dtmfBuffer.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (call.contactName != call.number) "${call.contactName} • ${call.number}" else call.number,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = theme.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            call.isHeld -> "On hold • ${S40ViewModel.formatDuration(call.durationSeconds)}"
+                            call.isConnected -> S40ViewModel.formatDuration(call.durationSeconds)
+                            else -> "Calling..."
+                        },
+                        fontSize = 12.sp,
+                        fontFamily = S40Mono,
+                        fontWeight = FontWeight.Bold,
+                        color = if (call.isHeld) Color(0xFFD97706) else theme.accent
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.screenBg)
+                            .border(1.5.dp, theme.accent, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("in_call_dtmf_display"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val dtmfText = call.dtmfBuffer
+                        val dtmfFontSize = when {
+                            dtmfText.length <= 10 -> 24.sp
+                            dtmfText.length <= 16 -> 19.sp
+                            else -> 15.sp
+                        }
+                        var dtmfTextLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                        Text(
+                            text = dtmfText,
+                            fontFamily = S40Mono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = dtmfFontSize,
+                            color = theme.textPrimary,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            onTextLayout = { dtmfTextLayout = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .s40CaretOverlay(
+                                    textLayout = dtmfTextLayout,
+                                    visible = true,
+                                    caretOffset = dtmfText.length,
+                                    color = theme.accent
+                                )
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Keypad tone input • Right key: Clear",
+                            fontSize = 10.5.sp,
+                            color = theme.textSecondary
+                        )
+                    }
+                }
+            } else if (participants.size <= 1) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2735,10 +2811,128 @@ fun S40ActiveCallOverlay(
                     }
                 }
                 Text(
-                    text = "End call: Press red key",
+                    text = if (call.dtmfBuffer.isNotEmpty()) {
+                        "Right key: Clear digit • Hold: Clear all"
+                    } else {
+                        "End call: Press red key"
+                    },
                     fontSize = 11.sp,
                     color = theme.textSecondary.copy(alpha = 0.85f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun S40EmergencyAlertOverlay(
+    alert: NokiaNativeBridge.EmergencyAlertRecord,
+    theme: S40ThemePreset,
+    settings: S40Settings,
+    onDismiss: () -> Unit
+) {
+    val headerBg = when (alert.category) {
+        NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY -> Color(0xFFB71C1C)
+        NokiaNativeBridge.AlertCategory.EXTREME_THREAT -> Color(0xFFC62828)
+        NokiaNativeBridge.AlertCategory.SEVERE_THREAT -> Color(0xFFD97706)
+        NokiaNativeBridge.AlertCategory.AMBER_ALERT -> Color(0xFFB45309)
+        NokiaNativeBridge.AlertCategory.TEST_ALERT -> Color(0xFF1D4ED8)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(14.dp)
+            .testTag("emergency_alert_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(theme.screenBg)
+                .border(2.dp, headerBg, RoundedCornerShape(14.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = "Emergency Alert",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = alert.categoryLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Cell Broadcast • CH ${alert.channelId}",
+                        fontSize = 10.sp,
+                        fontFamily = S40Mono,
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = alert.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.textPrimary
+                )
+                Text(
+                    text = alert.body,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = theme.textPrimary
+                )
+                if (alert.timestampMs > 0L) {
+                    Text(
+                        text = settings.formatShortDateTime(alert.timestampMs, withYear = true),
+                        fontSize = 11.sp,
+                        fontFamily = S40Mono,
+                        color = theme.textSecondary
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = headerBg,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("emergency_alert_ok_button")
+                ) {
+                    Text("OK", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
             }
         }
     }

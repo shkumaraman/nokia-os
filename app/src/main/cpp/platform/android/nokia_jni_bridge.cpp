@@ -1178,6 +1178,28 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelBuildVCard(
     return toJString(env, vcard);
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelAppendDtmfDigit(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring currentBuffer,
+    jchar ch
+) {
+    const std::string buf = fromJString(env, currentBuffer);
+    const char asciiCh = (ch <= 0x7F) ? static_cast<char>(ch) : '\0';
+    return toJString(env, nokia::NokiaOsCore::telAppendDtmfDigit(buf, asciiCh));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeTelBackspaceDtmfDigit(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring currentBuffer
+) {
+    const std::string buf = fromJString(env, currentBuffer);
+    return toJString(env, nokia::NokiaOsCore::telBackspaceDtmfDigit(buf));
+}
+
 // ==================== Sandbox Permission Engine ====================
 
 JNIEXPORT jboolean JNICALL
@@ -2441,6 +2463,189 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSyncState(
         durationMs < 0 ? 0ULL : static_cast<uint64_t>(durationMs),
         fromJString(env, error)
     );
+}
+
+// ============================================================================
+// Pure C++20 Nokia S40 OS Emergency Alerts (WEA / Cell Broadcast) JNI Bridge
+// ============================================================================
+
+static jobjectArray packAlertRecordToStringArray(JNIEnv* env, const nokia::EmergencyAlertRecord& rec) {
+    jclass strCls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(8, strCls, nullptr);
+    if (arr != nullptr) {
+        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(rec.id)));
+        env->SetObjectArrayElement(arr, 1, toJString(env, std::to_string(rec.channelId)));
+        const int32_t catId = static_cast<int32_t>(rec.category);
+        env->SetObjectArrayElement(arr, 2, toJString(env, std::to_string(catId)));
+        env->SetObjectArrayElement(arr, 3, toJString(env, nokia::NokiaOsCore::alertCategoryLabel(catId)));
+        env->SetObjectArrayElement(arr, 4, toJString(env, rec.title));
+        env->SetObjectArrayElement(arr, 5, toJString(env, rec.body));
+        env->SetObjectArrayElement(arr, 6, toJString(env, std::to_string(rec.timestampMs)));
+        env->SetObjectArrayElement(arr, 7, toJString(env, rec.acknowledged ? "1" : "0"));
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertSyncConfig(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean extremeEnabled,
+    jboolean severeEnabled,
+    jboolean amberEnabled,
+    jboolean testEnabled,
+    jboolean soundEnabled,
+    jboolean vibrateEnabled
+) {
+    nokia::EmergencyAlertConfig cfg{};
+    cfg.nationalMandatoryAlwaysOn = true;
+    cfg.extremeAlertsEnabled = (extremeEnabled == JNI_TRUE);
+    cfg.severeAlertsEnabled = (severeEnabled == JNI_TRUE);
+    cfg.amberAlertsEnabled = (amberEnabled == JNI_TRUE);
+    cfg.testAlertsEnabled = (testEnabled == JNI_TRUE);
+    cfg.alertSoundEnabled = (soundEnabled == JNI_TRUE);
+    cfg.alertVibrateEnabled = (vibrateEnabled == JNI_TRUE);
+    osCore().alertSyncConfig(cfg);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertCanDisableCategory(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId
+) {
+    return nokia::NokiaOsCore::alertCanDisableCategory(static_cast<int32_t>(categoryId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertIsCategoryEnabled(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId
+) {
+    return osCore().alertIsCategoryEnabled(static_cast<int32_t>(categoryId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertSetCategoryEnabled(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId,
+    jboolean enabled
+) {
+    return osCore().alertSetCategoryEnabled(static_cast<int32_t>(categoryId), enabled == JNI_TRUE)
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertShouldDisplay(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint categoryId
+) {
+    return osCore().alertShouldDisplay(static_cast<int32_t>(categoryId))
+        ? JNI_TRUE
+        : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertDispatch(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint categoryId,
+    jstring titleUtf8,
+    jstring bodyUtf8,
+    jlong timestampMs
+) {
+    return osCore().alertDispatch(
+        static_cast<int32_t>(categoryId),
+        fromJString(env, titleUtf8),
+        fromJString(env, bodyUtf8),
+        static_cast<int64_t>(timestampMs)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertHasActive(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().alertHasActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertActiveFields(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    if (!osCore().alertHasActive()) {
+        return nullptr;
+    }
+    return packAlertRecordToStringArray(env, osCore().alertActive());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertDismissActive(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().alertDismissActive();
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertHistoryFields(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto list = osCore().alertHistory();
+    jclass strCls = env->FindClass("java/lang/String");
+    const size_t n = list.size();
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(n * 8u), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < n; ++i) {
+            const auto& rec = list[i];
+            const size_t base = i * 8u;
+            const int32_t catId = static_cast<int32_t>(rec.category);
+            jstring s0 = toJString(env, std::to_string(rec.id));
+            jstring s1 = toJString(env, std::to_string(rec.channelId));
+            jstring s2 = toJString(env, std::to_string(catId));
+            jstring s3 = toJString(env, nokia::NokiaOsCore::alertCategoryLabel(catId));
+            jstring s4 = toJString(env, rec.title);
+            jstring s5 = toJString(env, rec.body);
+            jstring s6 = toJString(env, std::to_string(rec.timestampMs));
+            jstring s7 = toJString(env, rec.acknowledged ? "1" : "0");
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 0u), s0);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 1u), s1);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 2u), s2);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 3u), s3);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 4u), s4);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 5u), s5);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 6u), s6);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(base + 7u), s7);
+            env->DeleteLocalRef(s0);
+            env->DeleteLocalRef(s1);
+            env->DeleteLocalRef(s2);
+            env->DeleteLocalRef(s3);
+            env->DeleteLocalRef(s4);
+            env->DeleteLocalRef(s5);
+            env->DeleteLocalRef(s6);
+            env->DeleteLocalRef(s7);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeAlertClearHistory(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().alertClearHistory();
 }
 
 } // extern "C"

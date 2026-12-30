@@ -182,7 +182,13 @@ data class S40Settings(
     val cameraGridEnabled: Boolean = false,
     val locationEnabled: Boolean = false,
     val locationMode: String = "High accuracy",
-    val locationServer: String = "supl.nokia.com"
+    val locationServer: String = "supl.nokia.com",
+    val emergencyExtremeAlerts: Boolean = true,
+    val emergencySevereAlerts: Boolean = true,
+    val emergencyAmberAlerts: Boolean = true,
+    val emergencyTestAlerts: Boolean = false,
+    val emergencyAlertSound: Boolean = true,
+    val emergencyAlertVibrate: Boolean = true
 ) {
     fun profileConfig(profile: S40ProfileId): ProfileConfig =
         profileConfigs[profile] ?: ProfileConfig.defaultFor(profile)
@@ -421,7 +427,13 @@ data class S40Settings(
                 cameraGridEnabled = (map["camera_grid_enabled"] ?: "false").toBoolean(),
                 locationEnabled = (map["location_enabled"] ?: "false").toBoolean(),
                 locationMode = map["location_mode"] ?: "High accuracy",
-                locationServer = map["location_server"] ?: "supl.nokia.com"
+                locationServer = map["location_server"] ?: "supl.nokia.com",
+                emergencyExtremeAlerts = (map["emergency_extreme_alerts"] ?: "true").toBoolean(),
+                emergencySevereAlerts = (map["emergency_severe_alerts"] ?: "true").toBoolean(),
+                emergencyAmberAlerts = (map["emergency_amber_alerts"] ?: "true").toBoolean(),
+                emergencyTestAlerts = (map["emergency_test_alerts"] ?: "false").toBoolean(),
+                emergencyAlertSound = (map["emergency_alert_sound"] ?: "true").toBoolean(),
+                emergencyAlertVibrate = (map["emergency_alert_vibrate"] ?: "true").toBoolean()
             )
         }
     }

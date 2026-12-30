@@ -44,6 +44,7 @@ add_library(nokia_os_core STATIC
     core/NokiaInputService.cpp
     core/NokiaConnectivityService.cpp
     core/NokiaSettingsService.cpp
+    core/NokiaEmergencyAlertService.cpp
     core/NokiaJvmCore.cpp
     core/NokiaJvmInterpreter.cpp
 )

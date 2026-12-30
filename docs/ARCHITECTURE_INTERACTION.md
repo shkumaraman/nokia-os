@@ -74,7 +74,9 @@ D-pad routing follows the active interaction context:
   - Caret rendering uses a **zero-width Compose `s40CaretOverlay`** (`TextLayoutResult.getCursorRect`) rather than inline block glyphs (`▏` / `|`), ensuring D-pad Left/Right never adds extra blank spacing to the right of the cursor.
   - `Long-press Left` / `Right`: word-wise navigation
   - `Up` / `Down`: move vertically across lines preserving preferred column (or move between recipient/body/suggestions)
-  - In **12-hour Time input dialogs**, `Up`/`Down` or `*`/`#` (and `Left`/`Right`) toggle **AM / PM**.
+  - `*` **2-Tab `[Emoji] [Symbol]` Grid Picker (`NokiaInputService::symbolPickerHandleKey` + `S40SymbolPickerOverlay`)**: in textareas and general `TEXT`/`PASSWORD` inputs/dialogs, `*` opens a 2-tab grid focused on the tab bar (`Left/Right` switches Emoji/Symbol tabs, `Down` enters cell 0, `Up` from the top row returns to the tab bar, `OK` inserts, `*` closes). Specialized fields keep Nokia shortcuts (`PHONE` → `+`, `EMAIL` → `@`/`.`, `URL` → `.`, 12h `TIME` → `AM`/`PM`).
+  - **Dialer (`S40Screen.Dialer`)**: rapid `*` taps cycle `*` → `+` → `p` → `w` → `*`, and holding `*` or `0` inserts `+` directly for international numbers (e.g. `+91`).
+  - All JNI string crossings use UTF-8 ↔ UTF-16 (`nokia_jni_utf.hpp`) so supplementary emojis and Devanagari clusters never trigger JNI `NewStringUTF` Modified UTF-8 aborts.
 - **Browser viewport (`NokiaWebViewportScreen`)**:
   - `PAGE_SCROLL` mode (default): classic spatial focus + smooth scrolling
   - `POINTER` mode: `NokiaBrowserController`-driven visible Android-style cursor (`ARROW`, `HAND`, `TEXT`, `WAIT`) with edge auto-scroll, viewport-clamped hover bounds, and DOM re-hit on scroll

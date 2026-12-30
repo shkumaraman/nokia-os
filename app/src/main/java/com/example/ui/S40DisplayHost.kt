@@ -117,6 +117,10 @@ import com.example.ui.screens.ServiceCommandsScreen
 import com.example.ui.screens.SettingsHomeScreen
 import com.example.ui.screens.SimServicesAppScreen
 import com.example.ui.screens.SimpleSettingsListScreen
+import com.example.nativeos.NokiaNativeBridge
+import com.example.ui.screens.EmergencyAlertsSettingsScreen
+import com.example.ui.screens.EmergencyAlertsHistoryScreen
+import com.example.ui.screens.S40RenderSettingsScreen
 import com.example.ui.screens.StandbyScreen
 import com.example.ui.screens.StopwatchScreen
 import com.example.ui.screens.ThemePickerScreen
@@ -177,6 +181,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val symbolPicker by vm.symbolPicker.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val inCall by vm.inCall.collectAsStateWithLifecycle()
+    val activeEmergencyAlert by vm.activeEmergencyAlert.collectAsStateWithLifecycle()
+    val emergencyAlertHistory by vm.emergencyAlertHistory.collectAsStateWithLifecycle()
     val imageEditState by vm.imageEditState.collectAsStateWithLifecycle()
     val slideshowState by vm.slideshowState.collectAsStateWithLifecycle()
     val ringingAlarm by vm.ringingAlarm.collectAsStateWithLifecycle()
@@ -430,7 +436,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.CallLogList -> callLogs.count { s.filter.equals("ALL", ignoreCase = true) || it.type.equals(s.filter, ignoreCase = true) }
             is S40Screen.CallTimers -> 4
             is S40Screen.DataCounters -> 2
-            is S40Screen.SettingsHome -> 19
+            is S40Screen.SettingsHome -> 20
+            is S40Screen.EmergencyAlertsSettings -> 10
+            is S40Screen.EmergencyAlertsHistory -> emergencyAlertHistory.size
             is S40Screen.ProfilesList -> S40ProfileId.entries.size
             is S40Screen.ProfileEdit -> 7
             is S40Screen.TonesSettings -> 8
@@ -1110,6 +1118,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     { vm.navigateTo(S40Screen.ConfigSettings) },
                     { vm.navigateTo(S40Screen.SecuritySettings) },
                     { vm.navigateTo(S40Screen.AccessibilitySettings) },
+                    { vm.navigateTo(S40Screen.EmergencyAlertsSettings) },
                     { vm.navigateTo(S40Screen.PermissionManagerScreen) },
                     { vm.navigateTo(S40Screen.SoftwareUpdate) },
                     { vm.navigateTo(S40Screen.MemoryStatus) },
@@ -3141,6 +3150,28 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     7 -> vm.setSetting("a11y_tts_enabled", (!settings.a11yTtsEnabled).toString())
                 }
             }
+            is S40Screen.EmergencyAlertsSettings -> {
+                when (selectedIndex.coerceIn(0, 9)) {
+                    0 -> vm.showToast("National mandatory alerts cannot be turned off", 1200L)
+                    1 -> vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.TEST_ALERT)
+                    2 -> vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.EXTREME_THREAT)
+                    3 -> vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.SEVERE_THREAT)
+                    4 -> vm.toggleEmergencyAlertCategory(NokiaNativeBridge.AlertCategory.AMBER_ALERT)
+                    5 -> vm.setSetting("emergency_alert_sound", (!settings.emergencyAlertSound).toString())
+                    6 -> vm.setSetting("emergency_alert_vibrate", (!settings.emergencyAlertVibrate).toString())
+                    7 -> vm.triggerTestEmergencyAlert()
+                    8 -> vm.triggerNationalEmergencyAlertPreview()
+                    9 -> vm.navigateTo(S40Screen.EmergencyAlertsHistory)
+                }
+            }
+            is S40Screen.EmergencyAlertsHistory -> {
+                if (isLeftSoft) {
+                    vm.clearEmergencyAlertHistory()
+                } else {
+                    val item = emergencyAlertHistory.getOrNull(selectedIndex.coerceIn(0, (emergencyAlertHistory.size - 1).coerceAtLeast(0)))
+                    if (item != null) vm.inspectEmergencyAlert(item)
+                }
+            }
             is S40Screen.MessageSettings -> {
                 when (selectedIndex.coerceIn(0, 5)) {
                     0 -> vm.setSetting("sms_delivery_reports", (!settings.smsDeliveryReports).toString())
@@ -4736,6 +4767,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     selectedIndex = selectedIndex,
                                     onSelect = { vm.setSelectedIndex(it) }
                                 )
+                                is S40Screen.EmergencyAlertsSettings, is S40Screen.EmergencyAlertsHistory -> S40RenderSettingsScreen(
+                                    screen = screen,
+                                    settings = settings,
+                                    selectedIndex = selectedIndex,
+                                    emergencyAlertHistory = emergencyAlertHistory,
+                                    vm = vm
+                                )
                                 is S40Screen.BootSettings -> {
                                     val bootSnap = remember(screen, bootState) {
                                         com.example.engine.BootCrashManager.readSnapshot(context)
@@ -5437,6 +5475,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
 
                 // Bottom-sheet & system overlays anchored cleanly right ABOVE S40SoftkeyBar
+                activeEmergencyAlert?.let { alert ->
+                    S40EmergencyAlertOverlay(
+                        alert = alert,
+                        theme = settings.theme,
+                        settings = settings,
+                        onDismiss = { vm.dismissEmergencyAlert() }
+                    )
+                }
                 if (contextMenu.isNotEmpty()) {
                     S40ContextMenuOverlay(
                         options = contextMenu,
@@ -5564,8 +5610,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 val activePerm = pendingPerm
                 val activeDialog = dialog
                 val activeCall = inCall
+                val activeAlert = activeEmergencyAlert
                 val hasVisibleAlarms = if (settings.modelProfile.supportsMultipleAlarms) alarms.isNotEmpty() else alarms.take(1).isNotEmpty()
                 val softLeftLabel = when {
+                    activeAlert != null -> "OK"
                     activePerm != null -> "Allow"
                     simPicker != null -> "Select"
                     usbPromptVisible -> "Storage"
@@ -5585,6 +5633,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     else -> screen.leftSoftLabel
                 }
                 val softCenterLabel = when {
+                    activeAlert != null -> "OK"
                     activePerm != null -> if (com.example.engine.PermissionManager.supportsOneTime(activePerm.permission)) "Once" else ""
                     simPicker != null -> "OK"
                     usbPromptVisible -> ""
@@ -5616,6 +5665,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     else -> screen.centerSoftLabel
                 }
                 val softRightLabel = when {
+                    activeAlert != null -> "Close"
                     pendingPerm != null -> "Deny"
                     simPicker != null -> "Cancel"
                     usbPromptVisible -> "Charge"
@@ -5633,7 +5683,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         com.example.viewmodel.InstallStage.DONE -> "Close"
                         com.example.viewmodel.InstallStage.ERROR -> "Close"
                     }
-                    activeCall != null -> if (activeCall.isSpeaker) "Handset" else "Loudsp."
+                    activeCall != null -> if (activeCall.dtmfBuffer.isNotEmpty()) "Clear" else if (activeCall.isSpeaker) "Handset" else "Loudsp."
                     keyguardLocked -> ""
                     isStandby -> if (standbyFocusIdx >= 0) strings.back else standbyRightLabel
                     screen is S40Screen.ServiceCommands && ussdCode.isNotEmpty() -> "Clear"

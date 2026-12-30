@@ -359,6 +359,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _inCall = MutableStateFlow<InCallState?>(null)
     val inCall: StateFlow<InCallState?> = _inCall.asStateFlow()
 
+    private val _activeEmergencyAlert = MutableStateFlow<NokiaNativeBridge.EmergencyAlertRecord?>(null)
+    val activeEmergencyAlert: StateFlow<NokiaNativeBridge.EmergencyAlertRecord?> = _activeEmergencyAlert.asStateFlow()
+
+    private val _emergencyAlertHistory = MutableStateFlow<List<NokiaNativeBridge.EmergencyAlertRecord>>(emptyList())
+    val emergencyAlertHistory: StateFlow<List<NokiaNativeBridge.EmergencyAlertRecord>> = _emergencyAlertHistory.asStateFlow()
+
     private val _simInfo = MutableStateFlow(com.example.engine.S40SystemActions.readDeviceSimInfo(application))
     val simInfo: StateFlow<com.example.engine.DeviceSimInfo> = _simInfo.asStateFlow()
 
@@ -602,6 +608,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     configActive = updated.configActive
                 )
                 NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
+                syncEmergencyAlertsToOs(updated)
                 soundEngine.setMusicVolume(_mediaState.value.musicVolumePercent, silent = updated.isSilent)
             }
         }
@@ -2290,6 +2297,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
+        // Emergency alert active overlay
+        if (_activeEmergencyAlert.value != null) {
+            dismissEmergencyAlert()
+            return
+        }
+
         // Nokia S40 Java package installer overlay (Installing -> Done with Open / Close)
         val activeInstall = _installOverlay.value
         if (activeInstall != null) {
@@ -2615,7 +2628,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         _inCall.value = call.copy(isMuted = !call.isMuted)
                     }
                 }
-                S40Key.SOFT_RIGHT -> _inCall.value = call.copy(isSpeaker = !call.isSpeaker)
+                S40Key.SOFT_RIGHT -> {
+                    if (call.dtmfBuffer.isNotEmpty()) {
+                        _inCall.value = call.copy(dtmfBuffer = NokiaNativeBridge.telBackspaceDtmfDigit(call.dtmfBuffer))
+                    } else {
+                        _inCall.value = call.copy(isSpeaker = !call.isSpeaker)
+                    }
+                }
                 S40Key.CALL -> {
                     if (call.participants.size > 1 && !call.isConference) {
                         swapCalls()
@@ -2624,7 +2643,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
                 S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9,
                 S40Key.STAR, S40Key.HASH -> {
-                    showToast("DTMF: ${key.label}", 700L)
+                    val ch = when (key) {
+                        S40Key.NUM_0 -> '0'
+                        S40Key.NUM_1 -> '1'
+                        S40Key.NUM_2 -> '2'
+                        S40Key.NUM_3 -> '3'
+                        S40Key.NUM_4 -> '4'
+                        S40Key.NUM_5 -> '5'
+                        S40Key.NUM_6 -> '6'
+                        S40Key.NUM_7 -> '7'
+                        S40Key.NUM_8 -> '8'
+                        S40Key.NUM_9 -> '9'
+                        S40Key.STAR -> '*'
+                        S40Key.HASH -> '#'
+                        else -> '0'
+                    }
+                    val nextBuf = NokiaNativeBridge.telAppendDtmfDigit(call.dtmfBuffer, ch)
+                    _inCall.value = call.copy(dtmfBuffer = nextBuf)
+                    soundEngine.playDtmfTone(ch)
                 }
                 else -> Unit
             }
@@ -3292,6 +3328,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (key == S40Key.END_POWER) {
             startShutdownSequence()
             return
+        }
+        _inCall.value?.let { call ->
+            if (key == S40Key.SOFT_RIGHT && call.dtmfBuffer.isNotEmpty()) {
+                _inCall.value = call.copy(dtmfBuffer = "")
+                showToast("DTMF cleared")
+                return
+            }
         }
         if (_bootState.value != S40BootState.STANDBY) return
 
@@ -4242,6 +4285,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         })
                     }
                 }
+                if (cur.dtmfBuffer.isNotEmpty()) {
+                    add(ContextOption("clear_dtmf", "Clear DTMF") {
+                        _inCall.value = _inCall.value?.copy(dtmfBuffer = "")
+                    })
+                }
                 add(ContextOption("dtmf", "Send DTMF") {
                     showDialog(
                         S40Dialog(
@@ -4252,7 +4300,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                             inputLabel = "DTMF",
                             inputInitial = "",
                             onConfirmText = { tones ->
-                                if (tones.isNotBlank()) showToast("Sent DTMF: $tones")
+                                if (tones.isNotBlank()) {
+                                    val curCall = _inCall.value
+                                    if (curCall != null) {
+                                        var buf = curCall.dtmfBuffer
+                                        for (ch in tones) {
+                                            if (NokiaNativeBridge.telIsValidDtmfChar(ch)) {
+                                                buf = NokiaNativeBridge.telAppendDtmfDigit(buf, ch)
+                                            }
+                                        }
+                                        _inCall.value = curCall.copy(dtmfBuffer = buf)
+                                    }
+                                    showToast("Sent DTMF: $tones")
+                                }
                             }
                         )
                     )
@@ -8935,6 +8995,104 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     override fun saveRms(appId: String, rmsJson: String) {
         viewModelScope.launch { repository.updateJ2meRms(appId, rmsJson) }
+    }
+
+    fun toggleEmergencyAlertCategory(category: NokiaNativeBridge.AlertCategory) {
+        if (!NokiaNativeBridge.alertCanDisableCategory(category)) {
+            showToast("National mandatory alerts cannot be turned off", 1200L)
+            return
+        }
+        val cur = when (category) {
+            NokiaNativeBridge.AlertCategory.EXTREME_THREAT -> settings.value.emergencyExtremeAlerts
+            NokiaNativeBridge.AlertCategory.SEVERE_THREAT -> settings.value.emergencySevereAlerts
+            NokiaNativeBridge.AlertCategory.AMBER_ALERT -> settings.value.emergencyAmberAlerts
+            NokiaNativeBridge.AlertCategory.TEST_ALERT -> settings.value.emergencyTestAlerts
+            NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY -> true
+        }
+        val next = !cur
+        val keyName = when (category) {
+            NokiaNativeBridge.AlertCategory.EXTREME_THREAT -> "emergency_extreme_alerts"
+            NokiaNativeBridge.AlertCategory.SEVERE_THREAT -> "emergency_severe_alerts"
+            NokiaNativeBridge.AlertCategory.AMBER_ALERT -> "emergency_amber_alerts"
+            NokiaNativeBridge.AlertCategory.TEST_ALERT -> "emergency_test_alerts"
+            NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY -> return
+        }
+        setSetting(keyName, next.toString())
+        syncEmergencyAlertsToOs(settings.value)
+        showToast("${category.label}: ${if (next) "On" else "Off"}", 900L)
+    }
+
+    fun dispatchEmergencyAlert(category: NokiaNativeBridge.AlertCategory, title: String, body: String): Boolean {
+        syncEmergencyAlertsToOs(settings.value)
+        val success = NokiaNativeBridge.alertDispatch(category, title, body)
+        if (!success) {
+            showToast("${category.label} is turned off in Settings", 1200L)
+            return false
+        }
+        refreshEmergencyAlertState()
+        val st = settings.value
+        soundEngine.playEmergencyAlertTone(st.emergencyAlertSound, st.emergencyAlertVibrate, category == NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY)
+        NokiaAccessibility.announce("Emergency alert: ${category.label}. $title", com.example.accessibility.AnnouncementPriority.ASSERTIVE)
+        return true
+    }
+
+    fun triggerTestEmergencyAlert() {
+        if (!settings.value.emergencyTestAlerts) {
+            showToast("Turn ON Test alerts in Settings first", 1200L)
+            return
+        }
+        dispatchEmergencyAlert(
+            NokiaNativeBridge.AlertCategory.TEST_ALERT,
+            "Test emergency alert ⚠️",
+            "This is a Nokia OS test broadcast (परीक्षण अलर्ट • परीक्षण संदेश). No action required."
+        )
+    }
+
+    fun triggerNationalEmergencyAlertPreview() {
+        dispatchEmergencyAlert(
+            NokiaNativeBridge.AlertCategory.NATIONAL_MANDATORY,
+            "Presidential / National Alert 🚨",
+            "MANDATORY EMERGENCY BROADCAST (चैनल 4370). Seek immediate shelter or follow local authorities."
+        )
+    }
+
+    fun inspectEmergencyAlert(record: NokiaNativeBridge.EmergencyAlertRecord) {
+        showDialog(
+            S40Dialog(
+                title = record.categoryLabel,
+                message = "${record.title}\n\n${record.body}\n\nCH ${record.channelId} • ${settings.value.formatShortDateTime(record.timestampMs, true)}",
+                isConfirm = true,
+                onConfirm = {}
+            )
+        )
+    }
+
+    fun dismissEmergencyAlert() {
+        NokiaNativeBridge.alertDismissActive()
+        refreshEmergencyAlertState()
+    }
+
+    fun clearEmergencyAlertHistory() {
+        NokiaNativeBridge.alertClearHistory()
+        refreshEmergencyAlertState()
+        showToast("Emergency alert history cleared", 900L)
+    }
+
+    private fun refreshEmergencyAlertState() {
+        _activeEmergencyAlert.value = NokiaNativeBridge.alertActive()
+        _emergencyAlertHistory.value = NokiaNativeBridge.alertHistory()
+    }
+
+    private fun syncEmergencyAlertsToOs(st: S40Settings) {
+        NokiaNativeBridge.alertSyncConfig(
+            extremeEnabled = st.emergencyExtremeAlerts,
+            severeEnabled = st.emergencySevereAlerts,
+            amberEnabled = st.emergencyAmberAlerts,
+            testEnabled = st.emergencyTestAlerts,
+            soundEnabled = st.emergencyAlertSound,
+            vibrateEnabled = st.emergencyAlertVibrate
+        )
+        refreshEmergencyAlertState()
     }
 
     override fun onCleared() {

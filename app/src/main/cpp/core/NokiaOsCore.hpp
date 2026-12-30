@@ -18,6 +18,7 @@
 #include "NokiaInputService.hpp"
 #include "NokiaConnectivityService.hpp"
 #include "NokiaSettingsService.hpp"
+#include "NokiaEmergencyAlertService.hpp"
 #include "NokiaAccessibility.hpp"
 #include "NokiaJvmCore.hpp"
 #include "NokiaJvmInterpreter.hpp"
@@ -268,6 +269,9 @@ public:
         const std::string& phone2,
         const std::string& email
     );
+    [[nodiscard]] static bool telIsValidDtmfChar(char ch) noexcept;
+    [[nodiscard]] static std::string telAppendDtmfDigit(const std::string& currentBuffer, char ch);
+    [[nodiscard]] static std::string telBackspaceDtmfDigit(const std::string& currentBuffer);
 
     // Sandbox Permission OS Service delegation
     [[nodiscard]] static bool permSupportsOneTime(NokiaSandboxPermission perm) noexcept;
@@ -409,6 +413,27 @@ public:
     NokiaServiceStatus a11ySpeak(const std::string& message, bool interruptPrevious = true);
     void a11yStopSpeaking();
 
+    // Emergency Alerts (WEA / Cell Broadcast) OS Service delegation
+    void alertSyncConfig(const EmergencyAlertConfig& config);
+    [[nodiscard]] EmergencyAlertConfig alertConfig() const;
+    [[nodiscard]] static bool alertCanDisableCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static int32_t alertChannelForCategory(int32_t categoryId) noexcept;
+    [[nodiscard]] static std::string alertCategoryLabel(int32_t categoryId);
+    [[nodiscard]] bool alertIsCategoryEnabled(int32_t categoryId) const;
+    bool alertSetCategoryEnabled(int32_t categoryId, bool enabled);
+    [[nodiscard]] bool alertShouldDisplay(int32_t categoryId) const;
+    bool alertDispatch(
+        int32_t categoryId,
+        const std::string& titleUtf8,
+        const std::string& bodyUtf8,
+        int64_t timestampMs
+    );
+    [[nodiscard]] bool alertHasActive() const;
+    [[nodiscard]] EmergencyAlertRecord alertActive() const;
+    void alertDismissActive();
+    [[nodiscard]] std::vector<EmergencyAlertRecord> alertHistory() const;
+    void alertClearHistory();
+
     // CLDC 1.1 / MIDP 2.0 JVM Core Service delegation
     [[nodiscard]] static bool jvmParseClassSerialized(
         const uint8_t* bytes,
@@ -456,6 +481,7 @@ private:
     NokiaThemeService themeService_{};
     NokiaConnectivityService connectivityService_{};
     NokiaSettingsService settingsService_{};
+    NokiaEmergencyAlertService emergencyAlertService_{};
     NokiaAccessibility accessibilityService_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;

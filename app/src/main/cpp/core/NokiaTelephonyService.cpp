@@ -354,4 +354,20 @@ std::string NokiaTelephonyService::buildVCard21(
     return out;
 }
 
+bool NokiaTelephonyService::isValidDtmfChar(char ch) noexcept {
+    if (ch >= '0' && ch <= '9') return true;
+    return ch == '*' || ch == '#' || ch == '+' || ch == 'p' || ch == 'w';
+}
+
+std::string NokiaTelephonyService::appendDtmfDigit(const std::string& currentBuffer, char ch) {
+    if (!isValidDtmfChar(ch)) return currentBuffer;
+    if (currentBuffer.size() >= kMaxDtmfLength) return currentBuffer;
+    return currentBuffer + ch;
+}
+
+std::string NokiaTelephonyService::backspaceDtmfDigit(const std::string& currentBuffer) {
+    if (currentBuffer.empty()) return {};
+    return currentBuffer.substr(0, currentBuffer.size() - 1);
+}
+
 } // namespace nokia

@@ -446,6 +446,26 @@ int main() {
     const std::string vc = nokia::NokiaOsCore::telBuildVCard21("Aman", "98765", "11223", "a@b.c");
     assert(vc.find("FN:Aman") != std::string::npos && vc.find("TEL;WORK:11223") != std::string::npos);
 
+    // In-call DTMF digit buffering
+    assert(nokia::NokiaOsCore::telIsValidDtmfChar('1'));
+    assert(nokia::NokiaOsCore::telIsValidDtmfChar('*'));
+    assert(nokia::NokiaOsCore::telIsValidDtmfChar('#'));
+    assert(!nokia::NokiaOsCore::telIsValidDtmfChar('A'));
+    std::string dtmf = nokia::NokiaOsCore::telAppendDtmfDigit("", '1');
+    dtmf = nokia::NokiaOsCore::telAppendDtmfDigit(dtmf, '2');
+    dtmf = nokia::NokiaOsCore::telAppendDtmfDigit(dtmf, '#');
+    assert(dtmf == "12#");
+    dtmf = nokia::NokiaOsCore::telBackspaceDtmfDigit(dtmf);
+    assert(dtmf == "12");
+    dtmf = nokia::NokiaOsCore::telBackspaceDtmfDigit("1");
+    assert(dtmf.empty());
+    assert(nokia::NokiaOsCore::telBackspaceDtmfDigit("").empty());
+    std::string longDtmf;
+    for (int i = 0; i < 40; ++i) {
+        longDtmf = nokia::NokiaOsCore::telAppendDtmfDigit(longDtmf, '5');
+    }
+    assert(longDtmf.size() == nokia::NokiaTelephonyService::kMaxDtmfLength);
+
     // Nokia S40 OS Sandbox Permission Engine (Pure C++20)
     assert(nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::CAMERA));
     assert(nokia::NokiaOsCore::permSupportsOneTime(nokia::NokiaSandboxPermission::MICROPHONE));
@@ -870,6 +890,32 @@ int main() {
     assert(sp.inTabBar && sp.selectedIndex == 0);
     sp = nokia::NokiaOsCore::inputSymbolPickerHandleKey(sp.activeTab, sp.inTabBar, sp.selectedIndex, NOKIA_KEY_STAR);
     assert(sp.action == nokia::NokiaInputService::SymbolPickerAction::CLOSE);
+
+    // Nokia S40 OS Emergency Alerts (WEA / Cell Broadcast, Pure C++20)
+    assert(!nokia::NokiaOsCore::alertCanDisableCategory(0));
+    assert(nokia::NokiaOsCore::alertCanDisableCategory(4));
+    assert(nokia::NokiaOsCore::alertChannelForCategory(0) == 4370);
+    assert(nokia::NokiaOsCore::alertChannelForCategory(4) == 4380);
+    assert(core.alertIsCategoryEnabled(0));
+    assert(!core.alertSetCategoryEnabled(0, false)); // National mandatory cannot be turned off
+    assert(core.alertIsCategoryEnabled(0));
+    assert(!core.alertIsCategoryEnabled(4)); // Test alerts default OFF
+    assert(!core.alertDispatch(4, "Test", "Should be blocked", 1000LL));
+    assert(!core.alertHasActive());
+    assert(core.alertSetCategoryEnabled(4, true));
+    assert(core.alertDispatch(4, "परीक्षण चेतावनी ⚠️", "यह Nokia OS परीक्षण अलर्ट है।", 2000LL));
+    assert(core.alertHasActive());
+    assert(core.alertActive().title == "परीक्षण चेतावनी ⚠️");
+    assert(core.alertActive().channelId == 4380);
+    core.alertDismissActive();
+    assert(!core.alertHasActive());
+    assert(core.alertHistory().size() == 1);
+    assert(core.alertHistory()[0].acknowledged);
+    assert(core.alertDispatch(0, "National Alert", "Severe weather warning", 3000LL));
+    assert(core.alertHasActive() && core.alertHistory().size() == 2);
+    core.alertDismissActive();
+    core.alertClearHistory();
+    assert(core.alertHistory().empty());
 
     std::cout << core.telemetrySummary() << '\n';
     return 0;
