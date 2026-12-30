@@ -42,6 +42,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import com.example.data.FileItemEntity
 import com.example.engine.EditorTool
@@ -208,6 +210,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val t9Idx by vm.t9CandidateIdx.collectAsStateWithLifecycle()
     val browserAddressEditor by vm.browserAddressEditor.collectAsStateWithLifecycle()
     val browserUrl by vm.browserUrl.collectAsStateWithLifecycle()
+    val browserLoadUrlEvent by vm.browserLoadUrlEvent.collectAsStateWithLifecycle()
     val browserTabs by vm.browserTabs.collectAsStateWithLifecycle()
     val browserPageInfo by vm.browserPageInfo.collectAsStateWithLifecycle()
     val browserFocusHighlight by vm.browserFocusHighlight.collectAsStateWithLifecycle()
@@ -999,14 +1002,15 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.ConnectivitySettings -> {
-                when (selectedIndex.coerceIn(0, 4)) {
+                when (selectedIndex.coerceIn(0, 5)) {
                     0 -> vm.navigateTo(S40Screen.BluetoothManager)
-                    1 -> vm.navigateTo(S40Screen.WifiHotspot)
-                    2 -> vm.toggleMobileData()
-                    3 -> vm.setSetting("flight_mode", (!settings.flightMode).toString())
-                    4 -> {
+                    1 -> vm.openWifiControlPanel()
+                    2 -> vm.navigateTo(S40Screen.WifiHotspot)
+                    3 -> vm.toggleMobileData()
+                    4 -> vm.openFlightModeSettings()
+                    5 -> {
                         val modes = listOf("Ask on connection", "File storage", "Charging only")
-                        val curMode = if (settings.usbMode == "File transfer") "File storage" else settings.usbMode
+                        val curMode = com.example.nativeos.NokiaNativeBridge.connNormalizeUsbMode(settings.usbMode)
                         val options = buildList {
                             if (usbState.isConnected) {
                                 add(ContextOption("usb_prompt", "Choose USB mode now") { vm.openUsbModePrompt() })
@@ -1036,7 +1040,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             },
                             ContextOption("pw", "Edit password") {
                                 vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
-                                    vm.setSetting("wifi_hotspot_password", it)
+                                    if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
+                                        vm.setSetting("wifi_hotspot_password", it)
+                                    } else {
+                                        vm.showToast("Password min. 8 chars")
+                                    }
                                 }))
                             }
                         )
@@ -1048,7 +1056,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             vm.setSetting("wifi_hotspot_ssid", it)
                         }))
                         2 -> vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
-                            vm.setSetting("wifi_hotspot_password", it)
+                            if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
+                                vm.setSetting("wifi_hotspot_password", it)
+                            } else {
+                                vm.showToast("Password min. 8 chars")
+                            }
                         }))
                         3 -> vm.cycleHotspotSecurity()
                     }
@@ -1212,14 +1224,21 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.FmRadio -> {
                 if (isLeftSoft) {
+                    val curStation = vm.currentRadioStation()
+                    val isPreset = curStation != null && media.radioPresets.any { it.streamUrl.equals(curStation.streamUrl, ignoreCase = true) }
                     vm.setContextMenu(
-                        listOf(
-                            ContextOption("play", if (media.fmPlaying) "Turn off" else "Turn on") { vm.toggleFmRadio() },
-                            ContextOption("fwd", "Seek forward (+0.5)") { vm.tuneFm(+0.5f) },
-                            ContextOption("back", "Seek back (-0.5)") { vm.tuneFm(-0.5f) },
-                            ContextOption("save", "Save station") { vm.saveFmPreset() },
-                            ContextOption("spk", if (media.fmLoudspeaker) "Headset audio" else "Loudspeaker") { vm.toggleFmLoudspeaker() }
-                        )
+                        buildList {
+                            add(ContextOption("play", if (media.fmPlaying || media.fmBuffering) "Stop" else "Play") { vm.toggleFmRadio() })
+                            add(ContextOption("next", "Next station") { vm.stepRadioStation(+1) })
+                            add(ContextOption("prev", "Prev station") { vm.stepRadioStation(-1) })
+                            add(ContextOption("in", "India stations") { vm.loadLiveRadioStations("IN", "") })
+                            add(ContextOption("world", "World top stations") { vm.loadLiveRadioStations("", "") })
+                            add(ContextOption("refresh", "Refresh stations") { vm.refreshRadioStations() })
+                            if (curStation != null) {
+                                add(ContextOption("save", if (isPreset) "Remove preset" else "Save preset") { vm.toggleRadioPreset() })
+                            }
+                            add(ContextOption("spk", if (media.fmLoudspeaker) "Headset audio" else "Loudspeaker") { vm.toggleFmLoudspeaker() })
+                        }
                     )
                 } else {
                     vm.toggleFmRadio()
@@ -1952,8 +1971,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 add(ContextOption("del_cur_dir", "Delete current folder") {
                                     vm.showDialog(
                                         S40Dialog("Delete folder", "Delete '$currentBaseName' and its contents?", isConfirm = true, onConfirm = {
-                                            vm.deleteFolder(normCurrentFolder, targetStorageForNew)
-                                            vm.navigateBack()
+                                            vm.deleteFolder(normCurrentFolder, targetStorageForNew) { ok ->
+                                                if (ok) vm.navigateBack()
+                                            }
                                         })
                                     )
                                 })
@@ -2319,6 +2339,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 })
                                 add(ContextOption("copy_url", "Copy Page URL") { vm.requestBrowserCopyUrl(browserUrl) })
                                 if (activeLinkHref.isNotBlank()) {
+                                    add(ContextOption("dl_link", "Download link") { vm.downloadBrowserUrl(activeLinkHref, activeLinkLabel) })
                                     add(ContextOption("share_link", "Share Link") { vm.requestBrowserShareUrl(activeLinkHref, activeLinkLabel.ifBlank { "Link" }) })
                                     add(ContextOption("copy_link", "Copy Link") { vm.requestBrowserCopyUrl(activeLinkHref) })
                                 }
@@ -2379,17 +2400,31 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     files.find { it.name.equals(d.fileName, ignoreCase = true) }
                 }
                 val isJ2mePkg = dl != null && (dl.fileName.endsWith(".jar", true) || dl.fileName.endsWith(".jad", true)) && dl.status == "Completed"
+                val isHttpSource = dl != null && (dl.url.startsWith("https://", true) || dl.url.startsWith("http://", true))
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         buildList {
-                            if (dl != null && isJ2mePkg && matchingFile != null) {
-                                add(ContextOption("inst", "Install package") {
-                                    if (matchingFile.name.endsWith(".jar", true)) vm.installJarFile(matchingFile)
-                                    else vm.installJadFile(matchingFile)
+                            if (dl != null && matchingFile != null && dl.status == "Completed") {
+                                if (isJ2mePkg) {
+                                    add(ContextOption("inst", "Install package") {
+                                        if (matchingFile.name.endsWith(".jar", true)) vm.installJarFile(matchingFile)
+                                        else vm.installJadFile(matchingFile)
+                                    })
+                                } else {
+                                    add(ContextOption("open_file", "Open file") {
+                                        vm.openMediaFile(matchingFile)
+                                    })
+                                }
+                            }
+                            if (dl != null && dl.status != "Completed" && isHttpSource) {
+                                add(ContextOption("retry_dl", "Retry download") {
+                                    vm.retryBrowserDownload(dl)
                                 })
                             }
-                            if (dl != null) {
+                            if (dl != null && isHttpSource) {
                                 add(ContextOption("open", "Open source URL") { vm.navigateTo(S40Screen.WebBrowserView(dl.url)) })
+                            }
+                            if (dl != null) {
                                 add(ContextOption("del", "Remove entry") { vm.deleteBrowserDownload(dl) })
                             }
                             if (browserDownloads.isNotEmpty()) {
@@ -2399,11 +2434,16 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         }
                     )
                 } else {
-                    if (isJ2mePkg && matchingFile != null) {
-                        if (matchingFile.name.endsWith(".jar", true)) vm.installJarFile(matchingFile)
-                        else vm.installJadFile(matchingFile)
-                    } else {
-                        dl?.let { vm.navigateTo(S40Screen.WebBrowserView(it.url)) }
+                    when {
+                        dl == null -> Unit
+                        isJ2mePkg && matchingFile != null -> {
+                            if (matchingFile.name.endsWith(".jar", true)) vm.installJarFile(matchingFile)
+                            else vm.installJadFile(matchingFile)
+                        }
+                        matchingFile != null && dl.status == "Completed" -> vm.openMediaFile(matchingFile)
+                        isHttpSource && dl.status != "Completed" -> vm.retryBrowserDownload(dl)
+                        isHttpSource -> vm.navigateTo(S40Screen.WebBrowserView(dl.url))
+                        else -> vm.showToast("File unavailable")
                     }
                 }
             }
@@ -2466,8 +2506,23 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 val all = com.example.model.S40ThemePreset.entries
                 val t = all.getOrNull(selectedIndex.coerceIn(0, all.lastIndex))
                 if (t != null) {
-                    vm.setSetting("theme", t.id)
-                    vm.showToast("${t.displayName} applied")
+                    if (isLeftSoft) {
+                        vm.setContextMenu(
+                            listOf(
+                                ContextOption("apply_wp", "Apply with wallpaper") {
+                                    vm.applyTheme(t, withMatchingWallpaper = true)
+                                },
+                                ContextOption("apply_colors", "Apply colors only") {
+                                    vm.applyTheme(t, withMatchingWallpaper = false)
+                                },
+                                ContextOption("reset_theme", "Reset to Nokia Blue") {
+                                    vm.applyTheme(com.example.model.S40ThemePreset.NOKIA_BLUE, withMatchingWallpaper = true)
+                                }
+                            )
+                        )
+                    } else {
+                        vm.applyTheme(t, withMatchingWallpaper = true)
+                    }
                 }
             }
             is S40Screen.WallpaperPicker -> {
@@ -3464,7 +3519,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             transparentOnStandby = isStandby,
                             simStatus = simInfo.status,
                             radioState = radioState,
-                            usbConnected = usbState.isConnected
+                            usbConnected = usbState.isConnected,
+                            modifier = Modifier.zIndex(2f)
                         )
                     }
 
@@ -3509,7 +3565,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         )
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clipToBounds()
+                    ) {
                         AnimatedContent(
                             targetState = screen,
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -3523,7 +3584,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     isMusicPlaying = media.isPlaying,
                                     playingTrackName = media.currentTrackName,
                                     isFmPlaying = media.fmPlaying,
-                                    fmFreq = media.fmFrequency,
+                                    fmStationName = vm.currentRadioStation()?.name.orEmpty(),
                                     unreadCount = unreadCount,
                                     focusedShortcutIdx = standbyFocusIdx,
                                     simInfo = simInfo,
@@ -3876,7 +3937,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         Triple("Active standby", if (settings.activeStandby) "On" else "Off") {
                                             vm.setSetting("active_standby", (!settings.activeStandby).toString())
                                         },
-                                        Triple("Font colour", settings.standbyFontColor) {
+                                        Triple("Font colour", settings.standbyFontColor.replaceFirstChar { it.uppercase() }) {
                                             val cols = listOf("white", "cyan", "black")
                                             vm.setSetting("standby_font_color", cols[(cols.indexOf(settings.standbyFontColor) + 1) % cols.size])
                                         },
@@ -4071,52 +4132,65 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         onSelect = { vm.setSelectedIndex(it) }
                                     )
                                 }
-                                is S40Screen.ConnectivitySettings -> SimpleSettingsListScreen(
-                                    rows = listOf(
-                                        Triple("Bluetooth", if (settings.bluetoothOn) "On" else "Off") { vm.navigateTo(S40Screen.BluetoothManager) },
-                                        Triple("Wi-Fi hotspot", if (settings.wifiHotspotOn) "On" else "Off") { vm.navigateTo(S40Screen.WifiHotspot) },
-                                        Triple("Mobile data", if (settings.mobileDataEnabled && !settings.flightMode) "On" else "Off") { vm.toggleMobileData() },
-                                        Triple("Flight mode", if (settings.flightMode) "On" else "Off") { vm.setSetting("flight_mode", (!settings.flightMode).toString()) },
-                                        Triple(
-                                            "USB mode",
-                                            when {
-                                                usbState.isConnected && usbSessionMode.isNotBlank() -> "$usbSessionMode • Live"
-                                                usbState.isDataCableConnected -> "PC connected"
-                                                usbState.isChargingViaUsb -> "USB charging"
-                                                settings.usbMode == "File transfer" -> "File storage"
-                                                else -> settings.usbMode
-                                            }
-                                        ) {
-                                            val modes = listOf("Ask on connection", "File storage", "Charging only")
-                                            val curMode = if (settings.usbMode == "File transfer") "File storage" else settings.usbMode
-                                            val options = buildList {
-                                                if (usbState.isConnected) {
-                                                    add(ContextOption("usb_prompt", "Choose USB mode now") { vm.openUsbModePrompt() })
+                                is S40Screen.ConnectivitySettings -> {
+                                    val realBt = com.example.engine.S40SystemActions.isDeviceBluetoothOn(context)
+                                    val btOn = realBt ?: settings.bluetoothOn
+                                    val wifiLabel = when {
+                                        radioState.hasWifi -> "Connected"
+                                        com.example.engine.S40SystemActions.isDeviceWifiEnabled(context) == true -> "On"
+                                        else -> "Off"
+                                    }
+                                    val usbNorm = com.example.nativeos.NokiaNativeBridge.connNormalizeUsbMode(settings.usbMode)
+                                    SimpleSettingsListScreen(
+                                        rows = listOf(
+                                            Triple("Bluetooth", if (btOn) "On" else "Off") { vm.navigateTo(S40Screen.BluetoothManager) },
+                                            Triple("Wi-Fi", wifiLabel) { vm.openWifiControlPanel() },
+                                            Triple("Wi-Fi hotspot", if (settings.wifiHotspotOn) "On" else "Off") { vm.navigateTo(S40Screen.WifiHotspot) },
+                                            Triple("Mobile data", if (settings.mobileDataEnabled && !settings.flightMode) "On" else "Off") { vm.toggleMobileData() },
+                                            Triple("Flight mode", if (settings.flightMode || radioState.isAirplaneMode) "On" else "Off") { vm.openFlightModeSettings() },
+                                            Triple(
+                                                "USB mode",
+                                                when {
+                                                    usbState.isConnected && usbSessionMode.isNotBlank() -> "$usbSessionMode • Live"
+                                                    usbState.isDataCableConnected -> "PC connected"
+                                                    usbState.isChargingViaUsb -> "USB charging"
+                                                    else -> usbNorm
                                                 }
-                                                modes.forEach { mode ->
-                                                    val mark = if (curMode == mode) " ✓" else ""
-                                                    add(ContextOption("usb_$mode", "$mode$mark") {
-                                                        vm.setSetting("usb_mode", mode)
-                                                        vm.showToast("USB mode: $mode")
-                                                    })
+                                            ) {
+                                                val modes = listOf("Ask on connection", "File storage", "Charging only")
+                                                val options = buildList {
+                                                    if (usbState.isConnected) {
+                                                        add(ContextOption("usb_prompt", "Choose USB mode now") { vm.openUsbModePrompt() })
+                                                    }
+                                                    modes.forEach { mode ->
+                                                        val mark = if (usbNorm == mode) " ✓" else ""
+                                                        add(ContextOption("usb_$mode", "$mode$mark") {
+                                                            vm.setSetting("usb_mode", mode)
+                                                            vm.showToast("USB mode: $mode")
+                                                        })
+                                                    }
                                                 }
+                                                vm.setContextMenu(options)
                                             }
-                                            vm.setContextMenu(options)
-                                        }
-                                    ),
-                                    settings = settings,
-                                    selectedIndex = selectedIndex,
-                                    onSelect = { vm.setSelectedIndex(it) }
-                                )
+                                        ),
+                                        settings = settings,
+                                        selectedIndex = selectedIndex,
+                                        onSelect = { vm.setSelectedIndex(it) }
+                                    )
+                                }
                                 is S40Screen.LocationSettings -> SimpleSettingsListScreen(
                                     rows = listOf(
                                         Triple("Positioning", if (settings.flightMode) "Off (Flight)" else if (settings.locationEnabled) "On" else "Off") {
-                                            if (settings.flightMode && !settings.locationEnabled) {
+                                            if (com.example.nativeos.NokiaNativeBridge.connCanEnableRadio(
+                                                    com.example.nativeos.NokiaNativeBridge.ConnectivityRadioKind.LOCATION,
+                                                    settings.flightMode
+                                                ) != com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ALLOW && !settings.locationEnabled
+                                            ) {
                                                 vm.showToast("Disabled in Flight mode")
                                             } else {
                                                 val next = !settings.locationEnabled
                                                 vm.setSetting("location_enabled", next.toString())
-                                                vm.showToast(if (next) "Positioning On" else "Positioning Off")
+                                                vm.openLocationControlPanel()
                                             }
                                         },
                                         Triple("Positioning mode", settings.locationMode) {
@@ -4180,7 +4254,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     },
                                     onEditPassword = {
                                         vm.showDialog(S40Dialog("Password", "Min. 8 chars:", isInput = true, isPassword = true, inputLabel = "Password", inputInitial = settings.wifiHotspotPassword, onConfirmText = {
-                                            vm.setSetting("wifi_hotspot_password", it)
+                                            if (com.example.nativeos.NokiaNativeBridge.connIsValidHotspotPassword(it, settings.wifiHotspotSecurity)) {
+                                                vm.setSetting("wifi_hotspot_password", it)
+                                            } else {
+                                                vm.showToast("Password min. 8 chars")
+                                            }
                                         }))
                                     },
                                     onCycleSecurity = { vm.cycleHotspotSecurity() }
@@ -4402,7 +4480,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     settings = settings,
                                     selectedIndex = selectedIndex,
                                     onSelect = { vm.setSelectedIndex(it) },
-                                    onApply = { vm.setSetting("theme", it.id) }
+                                    onApply = { vm.applyTheme(it, withMatchingWallpaper = true) }
                                 )
                                 is S40Screen.WallpaperPicker -> WallpaperPickerScreen(
                                     settings = settings,
@@ -4710,7 +4788,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 )
                                 is S40Screen.FmRadio -> FmRadioScreen(
                                     media = media,
-                                    settings = settings
+                                    settings = settings,
+                                    onEnsureLoaded = { vm.ensureRadioStationsLoaded() }
                                 )
                                 is S40Screen.VoiceRecorder -> VoiceRecorderScreen(media, settings)
                                 is S40Screen.OrganiserHome -> OrganiserHomeScreen(
@@ -4923,6 +5002,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     } else {
                                         NokiaWebViewportScreen(
                                             url = browserUrl,
+                                            loadUrlEvent = browserLoadUrlEvent,
                                             settings = settings,
                                             focusHighlight = browserFocusHighlight,
                                             pageInfo = browserPageInfo,
@@ -4957,8 +5037,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                                 vm.updateBrowserNavigationMeta(u, title, prog, loading, sslWarn, errTxt, canBack, canFwd)
                                             },
                                             onFocusNodesScanned = { vm.onBrowserFocusNodesScanned(it) },
-                                            onDownloadRequested = { fileName, dlUrl, mime, bytes ->
-                                                vm.recordBrowserDownload(fileName, dlUrl, mime, bytes)
+                                            onDownloadRequested = { fileName, dlUrl, mime, bytes, referer, ua ->
+                                                vm.recordBrowserDownload(fileName, dlUrl, mime, bytes, referer, ua)
                                             },
                                             onShowFileChooser = { callback, params ->
                                                 pendingBrowserFileCallback?.onReceiveValue(null)
@@ -5305,7 +5385,7 @@ private fun shortcutLabel(id: String): String = when (id) {
     "games" -> "Games"
     "apps" -> "Apps"
     "music" -> "Music player"
-    "radio" -> "FM Radio"
+    "radio" -> "Live Radio"
     "browser" -> "Internet"
     "calendar" -> "Calendar"
     "alarms" -> "Alarm clock"

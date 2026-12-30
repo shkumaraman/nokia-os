@@ -10,6 +10,12 @@
 #include "NokiaMailService.hpp"
 #include "NokiaTelephonyService.hpp"
 #include "NokiaPermissionService.hpp"
+#include "NokiaRadioService.hpp"
+#include "NokiaCalculatorService.hpp"
+#include "NokiaThemeService.hpp"
+#include "NokiaProfileService.hpp"
+#include "NokiaInputService.hpp"
+#include "NokiaConnectivityService.hpp"
 #include "NokiaJvmCore.hpp"
 #include "NokiaJvmInterpreter.hpp"
 #include "../hal/nokia_hal.h"
@@ -227,6 +233,86 @@ public:
     void permClearSessionForApp(const std::string& appId);
     void permClearAllSessions();
 
+    // Live Radio OS Service delegation
+    void radioSetStations(const std::vector<NokiaRadioStation>& stations);
+    void radioClearStations();
+    [[nodiscard]] int32_t radioStationCount() const;
+    [[nodiscard]] int32_t radioCurrentIndex() const;
+    [[nodiscard]] int32_t radioSelectStation(int32_t index);
+    [[nodiscard]] int32_t radioStepStation(int32_t delta);
+    [[nodiscard]] NokiaRadioStation radioCurrentStation() const;
+    void radioSetPlayState(RadioPlayState state);
+    [[nodiscard]] RadioPlayState radioPlayState() const;
+    void radioSetLastError(const std::string& error);
+    [[nodiscard]] std::string radioLastError() const;
+    void radioSetLoudspeaker(bool enabled);
+    [[nodiscard]] bool radioIsLoudspeaker() const;
+    [[nodiscard]] static bool radioIsValidStreamUrl(const std::string& url, bool requireHttps = true);
+    [[nodiscard]] static std::string radioBuildApiSearchUrl(
+        const std::string& host,
+        const std::string& countryCode,
+        const std::string& query,
+        int32_t limit = 25
+    );
+
+    // Calculator OS Service delegation
+    [[nodiscard]] static double calcEvaluateBinary(double a, double b, const std::string& op) noexcept;
+    [[nodiscard]] static double calcEvaluateUnary(double value, const std::string& fn) noexcept;
+    [[nodiscard]] static double calcEvaluatePercent(
+        double prev,
+        bool hasPrev,
+        const std::string& prevOp,
+        double current
+    ) noexcept;
+    [[nodiscard]] static std::string calcFormatNumber(double value);
+
+    // Theme & Wallpaper OS Service delegation
+    [[nodiscard]] static std::string themeResolveId(const std::string& rawId);
+    [[nodiscard]] static std::string themeResolveWallpaperId(const std::string& rawId);
+    [[nodiscard]] static NokiaThemePalette themePaletteForId(const std::string& rawId);
+    [[nodiscard]] static std::string themeMatchingWallpaper(const std::string& rawThemeId);
+    [[nodiscard]] static std::string themeNormalizeStandbyFontColor(const std::string& rawColor);
+    [[nodiscard]] static bool themeIsStandbyScrimLight(const std::string& rawFontColor) noexcept;
+    void themeSetActive(const std::string& rawId);
+    [[nodiscard]] std::string themeActiveId() const;
+    void themeSetActiveWallpaper(const std::string& rawId);
+    [[nodiscard]] std::string themeActiveWallpaperId() const;
+
+    // Sound Profile OS Service delegation
+    [[nodiscard]] static NokiaProfileDefaults profileDefaultsFor(const std::string& rawId);
+
+    // Multi-Tap & T9 Input OS Service delegation
+    [[nodiscard]] static int32_t inputNextMode(int32_t mode) noexcept;
+    [[nodiscard]] static std::string inputBadgeFor(int32_t mode, const std::string& langCode);
+    [[nodiscard]] static std::vector<std::string> inputT9Candidates(const std::string& digits);
+    [[nodiscard]] static std::string inputCharForMultiTap(
+        char keyChar,
+        int32_t tapCount,
+        int32_t mode,
+        const std::string& langCode
+    );
+
+    // Connectivity OS Service delegation (Bluetooth, Wi-Fi, Hotspot, Mobile Data, Flight, USB, Location)
+    void connSyncState(const NokiaConnectivityState& state);
+    [[nodiscard]] NokiaConnectivityState connState() const;
+    [[nodiscard]] std::string connStatusSummary() const;
+    [[nodiscard]] static ConnectivityPolicyResult connCanEnableBluetooth(bool flightMode) noexcept;
+    [[nodiscard]] static ConnectivityPolicyResult connCanEnableWifi(bool flightMode) noexcept;
+    [[nodiscard]] static ConnectivityPolicyResult connCanEnableMobileData(bool flightMode) noexcept;
+    [[nodiscard]] static ConnectivityPolicyResult connCanEnableLocation(bool flightMode) noexcept;
+    [[nodiscard]] static ConnectivityPolicyResult connCanEnableHotspot(
+        bool flightMode,
+        const std::string& ssid,
+        const std::string& password,
+        const std::string& security
+    );
+    [[nodiscard]] static bool connIsValidHotspotPassword(
+        const std::string& password,
+        const std::string& security
+    ) noexcept;
+    [[nodiscard]] static std::string connCycleHotspotSecurity(const std::string& current);
+    [[nodiscard]] static std::string connNormalizeUsbMode(const std::string& rawMode);
+
     // CLDC 1.1 / MIDP 2.0 JVM Core Service delegation
     [[nodiscard]] static bool jvmParseClassSerialized(
         const uint8_t* bytes,
@@ -269,6 +355,9 @@ private:
     NokiaFileManagerService fileService_{};
     NokiaMailService mailService_{};
     NokiaPermissionService permissionService_{};
+    NokiaRadioService radioService_{};
+    NokiaThemeService themeService_{};
+    NokiaConnectivityService connectivityService_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

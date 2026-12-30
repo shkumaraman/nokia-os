@@ -122,7 +122,7 @@ fun StandbyScreen(
     isMusicPlaying: Boolean,
     playingTrackName: String = "",
     isFmPlaying: Boolean,
-    fmFreq: Float,
+    fmStationName: String = "",
     unreadCount: Int,
     focusedShortcutIdx: Int = -1,
     simInfo: com.example.engine.DeviceSimInfo = com.example.engine.DeviceSimInfo(com.example.engine.DeviceSimStatus.READY),
@@ -139,7 +139,8 @@ fun StandbyScreen(
     } catch (_: Exception) {
         SimpleDateFormat("dd.MM.yyyy", Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
     }
-    val clockColor = when (settings.standbyFontColor) {
+    val isLightScrim = com.example.nativeos.NokiaNativeBridge.themeIsStandbyScrimLight(settings.standbyFontColor)
+    val clockColor = when (settings.standbyFontColor.trim().lowercase(Locale.US)) {
         "black" -> Color(0xFF101820)
         "cyan" -> Color(0xFF80F5FF)
         else -> Color.White
@@ -180,13 +181,23 @@ fun StandbyScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.28f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.50f)
+                    if (isLightScrim) {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.56f),
+                                Color.White.copy(alpha = 0.22f),
+                                Color.White.copy(alpha = 0.48f)
+                            )
                         )
-                    )
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.28f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.50f)
+                            )
+                        )
+                    }
                 )
         )
 
@@ -212,18 +223,19 @@ fun StandbyScreen(
                         simInfo.operatorLabel.isNotBlank() -> simInfo.operatorLabel
                         else -> "No service"
                     }
+                    val warningColor = if (isLightScrim) Color(0xFF92400E) else Color(0xFFFFD54F)
                     Text(
                         text = operatorHeader,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (!settings.flightMode && !simInfo.isAirplaneMode && (!simInfo.hasReadySim || settings.simPukBlocked)) Color(0xFFFFD54F) else clockColor,
+                        color = if (!settings.flightMode && !simInfo.isAirplaneMode && (!simInfo.hasReadySim || settings.simPukBlocked)) warningColor else clockColor,
                         letterSpacing = 0.5.sp
                     )
                     if (settings.activeProfile != com.example.model.S40ProfileId.GENERAL) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(Color.Black.copy(alpha = 0.34f))
+                                .background(if (isLightScrim) Color.White.copy(alpha = 0.55f) else Color.Black.copy(alpha = 0.34f))
                                 .padding(horizontal = 6.dp, vertical = 1.5.dp)
                         ) {
                             Text(
@@ -294,7 +306,7 @@ fun StandbyScreen(
                         Triple(Icons.Filled.Email, "Create message", Color(0xFFFFCA28)),
                         Triple(Icons.Filled.CameraAlt, "Camera", Color(0xFF90CAF9)),
                         Triple(Icons.Filled.LibraryMusic, "Music player", Color(0xFFEF9A9A)),
-                        Triple(Icons.Filled.Radio, "FM Radio", Color(0xFFA5D6A7)),
+                        Triple(Icons.Filled.Radio, "Live Radio", Color(0xFFA5D6A7)),
                         Triple(Icons.Filled.Language, "Internet", Color(0xFF80DEEA))
                     )
                     if (focusedShortcutIdx in dockItems.indices) {
@@ -358,7 +370,13 @@ fun StandbyScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                isFmPlaying -> Text("FM Radio: $fmFreq MHz", fontSize = 12.sp, color = Color(0xFFA5D6A7), maxLines = 1)
+                                isFmPlaying -> Text(
+                                    text = "LIVE • ${fmStationName.ifBlank { "Radio" }}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFA5D6A7),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 nextEvent != null -> Text("• ${nextEvent.timeHm}  ${nextEvent.title}", fontSize = 12.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -375,7 +393,7 @@ fun StandbyScreen(
                             text = "▲${settings.upShortcut.take(3).uppercase()}  ◄${settings.leftShortcut.take(3).uppercase()}  ● MENU  ►${settings.rightShortcut.take(3).uppercase()}  ▼${settings.downShortcut.take(3).uppercase()}",
                             fontSize = 10.5.sp,
                             fontFamily = S40Mono,
-                            color = Color.White.copy(alpha = 0.72f)
+                            color = clockColor.copy(alpha = if (isLightScrim) 0.85f else 0.72f)
                         )
                     }
                 }
@@ -593,7 +611,7 @@ fun GoToShortcutsScreen(
         "calculator" to "Calculator",
         "camera" to "Camera",
         "music" to "Music player",
-        "radio" to "FM Radio",
+        "radio" to "Live Radio",
         "notes" to "Notes",
         "bluetooth" to "Bluetooth",
         "profiles" to "Profiles",

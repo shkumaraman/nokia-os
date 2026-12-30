@@ -831,7 +831,7 @@ fun ServiceCommandsScreen(
             fontSize = (15f * settings.fontScale).sp
         )
         Text(
-            text = "Enter code using keypad • Press Send or Options",
+            text = "Enter service code",
             fontSize = 11.sp,
             color = settings.theme.textSecondary
         )
@@ -964,7 +964,7 @@ fun InstantMessagingScreen(
                 anchor = draftText.length
             ),
             label = "Chat ($inputModeBadge)",
-            placeholder = "Type with keypad or press Send...",
+            placeholder = "Write message...",
             theme = settings.theme,
             focused = true,
             singleLine = true,

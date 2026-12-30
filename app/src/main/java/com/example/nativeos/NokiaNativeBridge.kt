@@ -161,6 +161,73 @@ object NokiaNativeBridge {
     private external fun nativeJvmKeyName(keyCode: Int): String
     private external fun nativeJvmHostSuperClass(internalName: String): String
 
+    private external fun nativeRadioIsValidStreamUrl(url: String, requireHttps: Boolean): Boolean
+    private external fun nativeRadioBuildApiSearchUrl(host: String, countryCode: String, query: String, limit: Int): String
+    private external fun nativeRadioSetStations(
+        ids: Array<String>,
+        names: Array<String>,
+        countries: Array<String>,
+        codecs: Array<String>,
+        urls: Array<String>,
+        bitrates: IntArray
+    )
+    private external fun nativeRadioStationCount(): Int
+    private external fun nativeRadioCurrentIndex(): Int
+    private external fun nativeRadioSelectStation(index: Int): Int
+    private external fun nativeRadioStepStation(delta: Int): Int
+    private external fun nativeRadioSetPlayState(stateId: Int)
+    private external fun nativeRadioPlayState(): Int
+    private external fun nativeRadioSetLastError(error: String)
+    private external fun nativeRadioSetLoudspeaker(enabled: Boolean)
+    private external fun nativeRadioIsLoudspeaker(): Boolean
+
+    private external fun nativeCalcEvaluateBinary(a: Double, b: Double, op: String): Double
+    private external fun nativeCalcEvaluateUnary(value: Double, fn: String): Double
+    private external fun nativeCalcEvaluatePercent(prev: Double, hasPrev: Boolean, prevOp: String, current: Double): Double
+    private external fun nativeCalcFormatNumber(value: Double): String
+
+    private external fun nativeThemeResolveId(rawId: String): String
+    private external fun nativeThemeMatchingWallpaper(rawThemeId: String): String
+    private external fun nativeThemeIsStandbyScrimLight(rawFontColor: String): Boolean
+    private external fun nativeThemePaletteColors(rawThemeId: String): LongArray
+    private external fun nativeThemeSetActive(rawThemeId: String)
+    private external fun nativeThemeActiveId(): String
+    private external fun nativeThemeSetActiveWallpaper(rawWallpaperId: String)
+    private external fun nativeThemeActiveWallpaperId(): String
+
+    private external fun nativeProfileDefaults(rawId: String): Array<String>
+
+    private external fun nativeInputNextMode(mode: Int): Int
+    private external fun nativeInputBadgeFor(mode: Int, langCode: String): String
+    private external fun nativeInputT9Candidates(digits: String): Array<String>
+    private external fun nativeInputCharForMultiTap(keyChar: Char, tapCount: Int, mode: Int, langCode: String): String
+
+    private external fun nativeConnSyncState(
+        bluetoothOn: Boolean,
+        bluetoothVisible: Boolean,
+        bluetoothName: String,
+        wifiEnabled: Boolean,
+        wifiConnected: Boolean,
+        hotspotOn: Boolean,
+        hotspotSsid: String,
+        hotspotSecurity: String,
+        mobileDataEnabled: Boolean,
+        flightMode: Boolean,
+        usbMode: String,
+        locationEnabled: Boolean
+    )
+    private external fun nativeConnStatusSummary(): String
+    private external fun nativeConnCanEnableRadio(radioKind: Int, flightMode: Boolean): Int
+    private external fun nativeConnCanEnableHotspot(
+        flightMode: Boolean,
+        ssid: String,
+        password: String,
+        security: String
+    ): Int
+    private external fun nativeConnIsValidHotspotPassword(password: String, security: String): Boolean
+    private external fun nativeConnCycleHotspotSecurity(current: String): String
+    private external fun nativeConnNormalizeUsbMode(rawMode: String): String
+
     private var jvmPhysW: Int = 512
     private var jvmPhysH: Int = 640
     private var jvmDpi: Int = 240
@@ -171,6 +238,14 @@ object NokiaNativeBridge {
     private var jvmSdRootPath: String = ""
     private var jvmFileClipboard: FileClipboardState = FileClipboardState()
     private val jvmPermSessionAllowed = mutableSetOf<Pair<String, Int>>()
+    private var jvmRadioStations: List<RadioStation> = emptyList()
+    private var jvmRadioIndex: Int = 0
+    private var jvmRadioPlayState: Int = 0
+    private var jvmRadioError: String = ""
+    private var jvmRadioLoudspeaker: Boolean = true
+    private var jvmActiveThemeId: String = "nokia_blue"
+    private var jvmActiveWallpaperId: String = "nokia_blue"
+    private var jvmConnSummary: String = "OFF"
 
     fun beginBoot(requestedMode: Int): Int {
         return if (nativeLoaded) nativeBeginBoot(requestedMode) else requestedMode
@@ -866,7 +941,8 @@ object NokiaNativeBridge {
             }
         }.getOrDefault(false)
         if (!copied) return null
-        if (src.isDirectory) src.deleteRecursively() else src.delete()
+        val removed = if (src.isDirectory) src.deleteRecursively() else src.delete()
+        if (!removed) return null
         return joinRel(normDstParent, finalName)
     }
 
@@ -1703,5 +1779,460 @@ object NokiaNativeBridge {
             dpi = d,
             mode = NokiaScaleMode.ASPECT_FIT
         )
+    }
+
+    data class RadioStation(
+        val id: String,
+        val name: String,
+        val country: String,
+        val codec: String,
+        val streamUrl: String,
+        val bitrateKbps: Int
+    )
+
+    const val RADIO_STATE_STOPPED = 0
+    const val RADIO_STATE_BUFFERING = 1
+    const val RADIO_STATE_PLAYING = 2
+    const val RADIO_STATE_ERROR = 3
+
+    fun radioIsValidStreamUrl(url: String, requireHttps: Boolean = true): Boolean {
+        if (nativeLoaded) return nativeRadioIsValidStreamUrl(url, requireHttps)
+        val trimmed = url.trim()
+        if (trimmed.length < 10 || trimmed.length > 1024) return false
+        if (trimmed.any { it.code <= 0x20 || it.code == 0x7F }) return false
+        val isHttps = trimmed.startsWith("https://", ignoreCase = true)
+        val isHttp = trimmed.startsWith("http://", ignoreCase = true)
+        if (!isHttps && !(isHttp && !requireHttps)) return false
+        val schemeEnd = if (isHttps) 8 else 7
+        val pathPos = trimmed.indexOf('/', schemeEnd)
+        val host = if (pathPos == -1) trimmed.substring(schemeEnd) else trimmed.substring(schemeEnd, pathPos)
+        if (host.isEmpty() || host.startsWith(':') || host.startsWith('.')) return false
+        return host.contains('.') || host == "localhost"
+    }
+
+    fun radioBuildApiSearchUrl(
+        host: String = "https://de1.api.radio-browser.info",
+        countryCode: String = "",
+        query: String = "",
+        limit: Int = 25
+    ): String {
+        if (nativeLoaded) return nativeRadioBuildApiSearchUrl(host, countryCode, query, limit)
+        val base = host.trim().takeIf { it.startsWith("https://", ignoreCase = true) }
+            ?.trimEnd('/') ?: "https://de1.api.radio-browser.info"
+        val safeLimit = limit.coerceIn(5, 50)
+        val sb = StringBuilder("$base/json/stations/search?hidebroken=true&is_https=true&order=clickcount&reverse=true&limit=$safeLimit")
+        if (countryCode.isNotBlank()) sb.append("&countrycode=").append(percentEncodeUtf8(countryCode.trim()))
+        if (query.isNotBlank()) sb.append("&name=").append(percentEncodeUtf8(query.trim()))
+        return sb.toString()
+    }
+
+    fun radioSetStations(stations: List<RadioStation>) {
+        val valid = stations.filter { radioIsValidStreamUrl(it.streamUrl, requireHttps = true) }
+        val prevId = jvmRadioStations.getOrNull(jvmRadioIndex)?.id
+        jvmRadioStations = valid
+        jvmRadioIndex = when {
+            valid.isEmpty() -> 0
+            prevId != null && valid.indexOfFirst { it.id == prevId } >= 0 -> valid.indexOfFirst { it.id == prevId }
+            else -> jvmRadioIndex.coerceIn(0, valid.lastIndex)
+        }
+        if (nativeLoaded) {
+            nativeRadioSetStations(
+                ids = valid.map { it.id }.toTypedArray(),
+                names = valid.map { it.name }.toTypedArray(),
+                countries = valid.map { it.country }.toTypedArray(),
+                codecs = valid.map { it.codec }.toTypedArray(),
+                urls = valid.map { it.streamUrl }.toTypedArray(),
+                bitrates = valid.map { it.bitrateKbps }.toIntArray()
+            )
+        }
+    }
+
+    fun radioStationCount(): Int = if (nativeLoaded) nativeRadioStationCount() else jvmRadioStations.size
+
+    fun radioCurrentIndex(): Int = if (nativeLoaded) nativeRadioCurrentIndex() else if (jvmRadioStations.isEmpty()) 0 else jvmRadioIndex
+
+    fun radioSelectStation(index: Int): Int {
+        jvmRadioIndex = if (jvmRadioStations.isEmpty()) 0 else index.coerceIn(0, jvmRadioStations.lastIndex)
+        return if (nativeLoaded) nativeRadioSelectStation(index).also { jvmRadioIndex = it } else jvmRadioIndex
+    }
+
+    fun radioStepStation(delta: Int): Int {
+        val count = jvmRadioStations.size
+        jvmRadioIndex = if (count == 0) 0 else (((jvmRadioIndex + delta) % count) + count) % count
+        return if (nativeLoaded) nativeRadioStepStation(delta).also { jvmRadioIndex = it } else jvmRadioIndex
+    }
+
+    fun radioSetPlayState(stateId: Int) {
+        jvmRadioPlayState = stateId
+        if (stateId != RADIO_STATE_ERROR) jvmRadioError = ""
+        if (nativeLoaded) nativeRadioSetPlayState(stateId)
+    }
+
+    fun radioPlayState(): Int = if (nativeLoaded) nativeRadioPlayState() else jvmRadioPlayState
+
+    fun radioSetLastError(error: String) {
+        jvmRadioError = error.take(72)
+        if (jvmRadioError.isNotEmpty()) jvmRadioPlayState = RADIO_STATE_ERROR
+        if (nativeLoaded) nativeRadioSetLastError(error)
+    }
+
+    fun radioSetLoudspeaker(enabled: Boolean) {
+        jvmRadioLoudspeaker = enabled
+        if (nativeLoaded) nativeRadioSetLoudspeaker(enabled)
+    }
+
+    fun radioIsLoudspeaker(): Boolean = if (nativeLoaded) nativeRadioIsLoudspeaker() else jvmRadioLoudspeaker
+
+    fun calcEvaluateBinary(a: Double, b: Double, op: String): Double {
+        if (nativeLoaded) return nativeCalcEvaluateBinary(a, b, op)
+        return when (op) {
+            "+" -> a + b
+            "-", "−" -> a - b
+            "×", "*" -> a * b
+            "÷", "/" -> if (b == 0.0) Double.NaN else a / b
+            "^" -> Math.pow(a, b)
+            else -> b
+        }
+    }
+
+    fun calcEvaluateUnary(value: Double, fn: String): Double {
+        if (nativeLoaded) return nativeCalcEvaluateUnary(value, fn)
+        return when (fn) {
+            "√" -> if (value < 0.0) Double.NaN else kotlin.math.sqrt(value)
+            "x²" -> value * value
+            "1/x" -> if (value == 0.0) Double.NaN else 1.0 / value
+            "+/−", "+/-" -> if (value == 0.0) 0.0 else -value
+            else -> value
+        }
+    }
+
+    fun calcEvaluatePercent(prev: Double?, prevOp: String?, current: Double): Double {
+        if (nativeLoaded) return nativeCalcEvaluatePercent(prev ?: 0.0, prev != null, prevOp.orEmpty(), current)
+        return if (prev != null && (prevOp == "+" || prevOp == "-" || prevOp == "−")) {
+            prev * (current / 100.0)
+        } else {
+            current / 100.0
+        }
+    }
+
+    fun calcFormatNumber(value: Double): String {
+        if (nativeLoaded) return nativeCalcFormatNumber(value)
+        if (value.isNaN() || value.isInfinite()) return "Error"
+        val clean = if (value == 0.0) 0.0 else value
+        val abs = kotlin.math.abs(clean)
+        if (abs != 0.0 && (abs >= 1e10 || abs < 1e-6)) {
+            return String.format(java.util.Locale.US, "%.4e", clean)
+        }
+        if (clean % 1.0 == 0.0 && abs < 9.0e15) {
+            return clean.toLong().toString()
+        }
+        val formatted = String.format(java.util.Locale.US, "%.8f", clean).trimEnd('0').trimEnd('.')
+        return if (formatted == "-0") "0" else formatted
+    }
+
+    // ==================== Theme & Wallpaper OS Service ====================
+
+    data class NativeThemePalette(
+        val isDark: Boolean,
+        val statusBarBg: Long,
+        val headerBgTop: Long,
+        val headerBgBottom: Long,
+        val screenBg: Long,
+        val textPrimary: Long,
+        val textSecondary: Long,
+        val highlightTop: Long,
+        val highlightBottom: Long,
+        val highlightText: Long,
+        val dividerColor: Long,
+        val softkeyBgTop: Long,
+        val softkeyBgBottom: Long,
+        val softkeyText: Long,
+        val accent: Long,
+        val standbyClockColor: Long
+    )
+
+    fun themeResolveId(rawId: String): String {
+        if (nativeLoaded) return nativeThemeResolveId(rawId)
+        val norm = rawId.trim().lowercase(java.util.Locale.US)
+        return when (norm) {
+            "xpress_red", "midnight_red", "midnight_slate" -> "xpress_red"
+            "emerald_silk" -> "emerald_silk"
+            "graphite_silver" -> "graphite_silver"
+            "warm_amber", "sunset_amber" -> "warm_amber"
+            else -> "nokia_blue"
+        }
+    }
+
+    fun themeMatchingWallpaper(rawThemeId: String): String {
+        if (nativeLoaded) return nativeThemeMatchingWallpaper(rawThemeId)
+        return themeResolveId(rawThemeId)
+    }
+
+    fun themeIsStandbyScrimLight(rawFontColor: String): Boolean {
+        if (nativeLoaded) return nativeThemeIsStandbyScrimLight(rawFontColor)
+        return rawFontColor.trim().lowercase(java.util.Locale.US) == "black"
+    }
+
+    fun themePaletteForId(rawThemeId: String): NativeThemePalette {
+        if (nativeLoaded) {
+            val arr = nativeThemePaletteColors(rawThemeId)
+            if (arr.size >= 16) {
+                return NativeThemePalette(
+                    isDark = arr[0] != 0L,
+                    statusBarBg = arr[1],
+                    headerBgTop = arr[2],
+                    headerBgBottom = arr[3],
+                    screenBg = arr[4],
+                    textPrimary = arr[5],
+                    textSecondary = arr[6],
+                    highlightTop = arr[7],
+                    highlightBottom = arr[8],
+                    highlightText = arr[9],
+                    dividerColor = arr[10],
+                    softkeyBgTop = arr[11],
+                    softkeyBgBottom = arr[12],
+                    softkeyText = arr[13],
+                    accent = arr[14],
+                    standbyClockColor = arr[15]
+                )
+            }
+        }
+        return when (themeResolveId(rawThemeId)) {
+            "xpress_red" -> NativeThemePalette(
+                true, 0xFF140D11L, 0xFFD1263BL, 0xFF7D1121L, 0xFF121218L,
+                0xFFF5F6F8L, 0xFFA7ABB5L, 0xFFEA3E52L, 0xFFA4192AL,
+                0xFFFFFFFFL, 0xFF272733L, 0xFF2B161EL, 0xFF120B0EL,
+                0xFFFFDCE0L, 0xFFE63946L, 0xFFFFFFFFL
+            )
+            "emerald_silk" -> NativeThemePalette(
+                false, 0xFF073B33L, 0xFF189980L, 0xFF0B6052L, 0xFFF2FAF8L,
+                0xFF0A2A24L, 0xFF426B62L, 0xFF21B097L, 0xFF0C7866L,
+                0xFFFFFFFFL, 0xFFCDE5DFL, 0xFF127A67L, 0xFF084239L,
+                0xFFFFFFFFL, 0xFF118872L, 0xFFFFFFFFL
+            )
+            "graphite_silver" -> NativeThemePalette(
+                false, 0xFF181D24L, 0xFF4D5868L, 0xFF252D37L, 0xFFF2F4F7L,
+                0xFF151C24L, 0xFF56606DL, 0xFF4A8FD6L, 0xFF245994L,
+                0xFFFFFFFFL, 0xFFD3DAE3L, 0xFF39424FL, 0xFF1A2028L,
+                0xFFFFFFFFL, 0xFF2F6DB3L, 0xFFFFFFFFL
+            )
+            "warm_amber" -> NativeThemePalette(
+                false, 0xFF522D08L, 0xFFE68409L, 0xFF9C4E05L, 0xFFFFFBF4L,
+                0xFF2B1805L, 0xFF75522FL, 0xFFF59E0BL, 0xFFB85609L,
+                0xFFFFFFFFL, 0xFFEDE0CCL, 0xFFBD6708L, 0xFF693704L,
+                0xFFFFFFFFL, 0xFFD97706L, 0xFFFFFFFFL
+            )
+            else -> NativeThemePalette(
+                false, 0xFF082E66L, 0xFF1F7FE0L, 0xFF0C4899L, 0xFFF6F9FEL,
+                0xFF0D1D34L, 0xFF526885L, 0xFF2F94FFL, 0xFF0D5DC4L,
+                0xFFFFFFFFL, 0xFFDCE6F4L, 0xFF1668C4L, 0xFF093675L,
+                0xFFFFFFFFL, 0xFF1472D4L, 0xFFFFFFFFL
+            )
+        }
+    }
+
+    fun themeSetActive(rawThemeId: String) {
+        jvmActiveThemeId = themeResolveId(rawThemeId)
+        if (nativeLoaded) nativeThemeSetActive(rawThemeId)
+    }
+
+    fun themeActiveId(): String = if (nativeLoaded) nativeThemeActiveId() else jvmActiveThemeId
+
+    fun themeSetActiveWallpaper(rawWallpaperId: String) {
+        jvmActiveWallpaperId = themeResolveId(rawWallpaperId)
+        if (nativeLoaded) nativeThemeSetActiveWallpaper(rawWallpaperId)
+    }
+
+    fun themeActiveWallpaperId(): String = if (nativeLoaded) nativeThemeActiveWallpaperId() else jvmActiveWallpaperId
+
+    // ==================== Sound Profile OS Service ====================
+
+    data class NativeProfileDefaults(
+        val ringtone: String,
+        val ringingType: String,
+        val ringVolume: Int,
+        val vibratingAlert: Boolean,
+        val messageTone: String,
+        val keypadToneLevel: Int,
+        val warningTones: Boolean
+    )
+
+    fun profileDefaultsFor(rawId: String): NativeProfileDefaults {
+        if (nativeLoaded) {
+            val arr = nativeProfileDefaults(rawId)
+            if (arr.size >= 7) {
+                return NativeProfileDefaults(
+                    ringtone = arr[0],
+                    ringingType = arr[1],
+                    ringVolume = arr[2].toIntOrNull() ?: 3,
+                    vibratingAlert = arr[3] == "1",
+                    messageTone = arr[4],
+                    keypadToneLevel = arr[5].toIntOrNull() ?: 1,
+                    warningTones = arr[6] == "1"
+                )
+            }
+        }
+        return when (rawId.trim().lowercase(java.util.Locale.US)) {
+            "silent" -> NativeProfileDefaults("Nokia Tune", "Silent", 0, false, "Silent", 0, false)
+            "meeting" -> NativeProfileDefaults("Nokia Tune", "Beep once", 1, true, "Beep", 0, false)
+            "outdoor" -> NativeProfileDefaults("Nokia Tune", "Ringing", 5, true, "Message 1", 3, true)
+            "pager" -> NativeProfileDefaults("Nokia Tune", "Silent", 0, true, "Beep", 0, true)
+            else -> NativeProfileDefaults("Nokia Tune", "Ringing", 3, true, "Message 1", 1, true)
+        }
+    }
+
+    // ==================== Keypad Multi-Tap & T9 Input OS Service ====================
+
+    fun inputNextMode(mode: Int): Int {
+        if (nativeLoaded) return nativeInputNextMode(mode)
+        return when (mode) {
+            0 -> 1
+            1 -> 2
+            2 -> 3
+            3 -> 4
+            else -> 0
+        }
+    }
+
+    fun inputBadgeFor(mode: Int, langCode: String): String {
+        if (nativeLoaded) return nativeInputBadgeFor(mode, langCode)
+        if (mode == 4) return "123"
+        val badge = when (mode) {
+            1 -> "abc"
+            2 -> "ABC"
+            3 -> "T9"
+            else -> "Abc"
+        }
+        return when (langCode.trim().lowercase(java.util.Locale.US)) {
+            "hi" -> "हि"
+            "es" -> "$badge ES"
+            "fr" -> "$badge FR"
+            "de" -> "$badge DE"
+            else -> badge
+        }
+    }
+
+    fun inputT9CandidatesNative(digits: String): List<String>? {
+        if (!nativeLoaded) return null
+        return nativeInputT9Candidates(digits).toList()
+    }
+
+    fun inputCharForMultiTapNative(keyChar: Char, tapCount: Int, mode: Int, langCode: String): Char? {
+        if (!nativeLoaded) return null
+        return nativeInputCharForMultiTap(keyChar, tapCount, mode, langCode).firstOrNull()
+    }
+
+    // ==================== Connectivity OS Service ====================
+
+    enum class ConnectivityPolicyResult(val id: Int) {
+        ALLOW(0),
+        ERR_FLIGHT_MODE(1),
+        ERR_INVALID_PASSWORD(2),
+        ERR_INVALID_SSID(3);
+
+        companion object {
+            fun fromId(id: Int): ConnectivityPolicyResult = entries.firstOrNull { it.id == id } ?: ALLOW
+        }
+    }
+
+    enum class ConnectivityRadioKind(val id: Int) {
+        BLUETOOTH(0),
+        WIFI(1),
+        MOBILE_DATA(2),
+        LOCATION(3)
+    }
+
+    fun connSyncState(
+        bluetoothOn: Boolean,
+        bluetoothVisible: Boolean,
+        bluetoothName: String,
+        wifiEnabled: Boolean,
+        wifiConnected: Boolean,
+        hotspotOn: Boolean,
+        hotspotSsid: String,
+        hotspotSecurity: String,
+        mobileDataEnabled: Boolean,
+        flightMode: Boolean,
+        usbMode: String,
+        locationEnabled: Boolean
+    ) {
+        jvmConnSummary = if (flightMode) {
+            "FLIGHT"
+        } else {
+            buildList {
+                if (wifiConnected) add("WiFi")
+                else if (wifiEnabled) add("WiFi*")
+                if (hotspotOn) add("AP")
+                if (bluetoothOn) add("BT")
+                if (mobileDataEnabled) add("DATA")
+            }.joinToString("+").ifEmpty { "OFF" }
+        }
+        if (nativeLoaded) {
+            nativeConnSyncState(
+                bluetoothOn,
+                bluetoothVisible,
+                bluetoothName,
+                wifiEnabled,
+                wifiConnected,
+                hotspotOn,
+                hotspotSsid,
+                hotspotSecurity,
+                mobileDataEnabled,
+                flightMode,
+                usbMode,
+                locationEnabled
+            )
+        }
+    }
+
+    fun connStatusSummary(): String = if (nativeLoaded) nativeConnStatusSummary() else jvmConnSummary
+
+    fun connCanEnableRadio(kind: ConnectivityRadioKind, flightMode: Boolean): ConnectivityPolicyResult {
+        if (nativeLoaded) {
+            return ConnectivityPolicyResult.fromId(nativeConnCanEnableRadio(kind.id, flightMode))
+        }
+        return if (flightMode) ConnectivityPolicyResult.ERR_FLIGHT_MODE else ConnectivityPolicyResult.ALLOW
+    }
+
+    fun connCanEnableHotspot(
+        flightMode: Boolean,
+        ssid: String,
+        password: String,
+        security: String
+    ): ConnectivityPolicyResult {
+        if (nativeLoaded) {
+            return ConnectivityPolicyResult.fromId(
+                nativeConnCanEnableHotspot(flightMode, ssid, password, security)
+            )
+        }
+        if (flightMode) return ConnectivityPolicyResult.ERR_FLIGHT_MODE
+        val cleanSsid = ssid.trim()
+        if (cleanSsid.isEmpty() || cleanSsid.length > 32) return ConnectivityPolicyResult.ERR_INVALID_SSID
+        return if (connIsValidHotspotPassword(password, security)) ConnectivityPolicyResult.ALLOW
+        else ConnectivityPolicyResult.ERR_INVALID_PASSWORD
+    }
+
+    fun connIsValidHotspotPassword(password: String, security: String): Boolean {
+        if (nativeLoaded) return nativeConnIsValidHotspotPassword(password, security)
+        if (security.equals("Open", ignoreCase = true)) return true
+        return password.length in 8..63
+    }
+
+    fun connCycleHotspotSecurity(current: String): String {
+        if (nativeLoaded) return nativeConnCycleHotspotSecurity(current)
+        return when (current.trim().lowercase(java.util.Locale.US)) {
+            "wpa2-psk" -> "WPA-PSK"
+            "wpa-psk" -> "Open"
+            else -> "WPA2-PSK"
+        }
+    }
+
+    fun connNormalizeUsbMode(rawMode: String): String {
+        if (nativeLoaded) return nativeConnNormalizeUsbMode(rawMode)
+        return when (rawMode.trim().lowercase(java.util.Locale.US)) {
+            "file transfer", "file storage", "mtp" -> "File storage"
+            "charging only", "charging" -> "Charging only"
+            else -> "Ask on connection"
+        }
     }
 }

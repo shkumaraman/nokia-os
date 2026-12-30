@@ -212,33 +212,6 @@ class SoundEngine(private val context: Context) {
         }
     }
 
-    fun playMusicPreview(trackKey: String) {
-        stopMelody()
-        val notes = when (trackKey) {
-            "synth_beat" -> listOf(
-                330.0 to 150, 330.0 to 150, 392.0 to 150, 440.0 to 150,
-                523.3 to 220, 493.9 to 150, 392.0 to 220, 330.0 to 240
-            )
-            "synth_sunset" -> listOf(
-                293.7 to 260, 369.9 to 260, 440.0 to 260, 587.3 to 360,
-                523.3 to 240, 440.0 to 240, 369.9 to 360
-            )
-            else -> listOf(
-                392.0 to 200, 440.0 to 200, 493.9 to 200, 587.3 to 300,
-                493.9 to 180, 440.0 to 180, 392.0 to 320
-            )
-        }
-        melodyJob = scope.launch {
-            while (isActive) {
-                for ((f, ms) in notes) {
-                    if (!isActive) break
-                    playToneBurst(f, ms, 0.14f)
-                }
-                delay(180L)
-            }
-        }
-    }
-
     fun playGameBeep(freq: Double = 880.0, ms: Int = 55, silent: Boolean = false) {
         if (silent) return
         scope.launch { playToneBurst(freq, ms, 0.14f) }
@@ -371,6 +344,146 @@ class SoundEngine(private val context: Context) {
                         }
                     }
                     onError(e.message?.take(60) ?: "Cannot play audio format")
+                }
+            }
+        }
+    }
+
+    /**
+     * Streams a real live HTTPS internet radio URL using Android MediaPlayer.prepareAsync().
+     * Never plays synthetic/fake audio on failure.
+     */
+    fun playRadioStream(
+        streamUrl: String,
+        volumePercent: Int,
+        silent: Boolean,
+        onBuffering: () -> Unit,
+        onPlaying: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        stopMelody()
+        val url = streamUrl.trim()
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            onError("HTTPS stream URL required")
+            return
+        }
+        val token = playbackToken.incrementAndGet()
+        val vol = if (silent) 0f else (volumePercent.coerceIn(0, 100) / 100f)
+        onBuffering()
+        melodyJob = scope.launch {
+            var mp: MediaPlayer? = null
+            try {
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setVolume(vol, vol)
+                    setDataSource(url)
+                }
+                if (!isActive || playbackToken.get() != token) {
+                    runCatching { mp.release() }
+                    return@launch
+                }
+                synchronized(playerLock) {
+                    if (playbackToken.get() != token) {
+                        runCatching { mp.release() }
+                        return@launch
+                    }
+                    releasePlayerLocked()
+                    mediaPlayer = mp
+                    musicActive = true
+                    musicPaused = false
+                    activeMusicToken = token
+                }
+                mp.setOnPreparedListener { ready ->
+                    val shouldStart = synchronized(playerLock) {
+                        mediaPlayer === ready && activeMusicToken == token && playbackToken.get() == token
+                    }
+                    if (!shouldStart) {
+                        runCatching { ready.release() }
+                        return@setOnPreparedListener
+                    }
+                    runCatching {
+                        ready.start()
+                        onPlaying()
+                    }.onFailure { ex ->
+                        synchronized(playerLock) {
+                            if (mediaPlayer === ready && activeMusicToken == token) {
+                                musicActive = false
+                                musicPaused = false
+                                activeMusicToken = -1L
+                                mediaPlayer = null
+                            }
+                        }
+                        runCatching { ready.release() }
+                        onError(ex.message?.take(48) ?: "Stream start failed")
+                    }
+                }
+                mp.setOnInfoListener { active, what, _ ->
+                    val matches = synchronized(playerLock) {
+                        mediaPlayer === active && activeMusicToken == token
+                    }
+                    if (matches) {
+                        when (what) {
+                            MediaPlayer.MEDIA_INFO_BUFFERING_START -> onBuffering()
+                            MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                            MediaPlayer.MEDIA_INFO_AUDIO_NOT_PLAYING -> Unit
+                        }
+                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                            onPlaying()
+                        }
+                    }
+                    false
+                }
+                mp.setOnCompletionListener { finished ->
+                    val shouldNotify = synchronized(playerLock) {
+                        val matches = mediaPlayer === finished && activeMusicToken == token
+                        if (matches) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                        matches
+                    }
+                    runCatching { finished.release() }
+                    if (shouldNotify) {
+                        onError("Stream ended")
+                    }
+                }
+                mp.setOnErrorListener { failed, what, extra ->
+                    val shouldNotify = synchronized(playerLock) {
+                        val matches = mediaPlayer === failed && activeMusicToken == token
+                        if (matches) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                        matches
+                    }
+                    runCatching { failed.release() }
+                    if (shouldNotify) {
+                        onError("Stream unavailable ($what/$extra)")
+                    }
+                    true
+                }
+                mp.prepareAsync()
+            } catch (e: Exception) {
+                runCatching { mp?.release() }
+                if (playbackToken.get() == token) {
+                    synchronized(playerLock) {
+                        if (activeMusicToken == token) {
+                            musicActive = false
+                            musicPaused = false
+                            activeMusicToken = -1L
+                            mediaPlayer = null
+                        }
+                    }
+                    onError(e.message?.take(56) ?: "Cannot open radio stream")
                 }
             }
         }

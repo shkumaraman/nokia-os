@@ -145,4 +145,39 @@ class CallLogAndDialerTest {
         assertNull("SMS must stay inside Nokia OS even when SIM ready", shadowOf(app).nextStartedActivity)
         assertTrue(vm.messages.value.any { it.folder == "SENT" && it.body == "Hello from Nokia" })
     }
+
+    @Test
+    fun dialedNumberRemainsInDialerAfterCallEnds() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        // Dial 112 (works even without SIM) from Standby -> Dialer
+        vm.onKeyPress(S40Key.NUM_1)
+        vm.onKeyPress(S40Key.NUM_1)
+        vm.onKeyPress(S40Key.NUM_2)
+        shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS)
+        assertTrue(vm.currentScreen.value is S40Screen.Dialer)
+        assertEquals("112", vm.dialBuffer.value)
+
+        // Place call via green CALL key
+        vm.onKeyPress(S40Key.CALL)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        assertNotNull(vm.inCall.value)
+
+        // Cut call via red END_POWER key -> returns to Dialer with dialed number preserved
+        vm.onKeyPress(S40Key.END_POWER)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        assertNull(vm.inCall.value)
+        assertTrue(vm.currentScreen.value is S40Screen.Dialer)
+        assertEquals("112", vm.dialBuffer.value)
+
+        // Pressing END_POWER again from Dialer goes Home (Standby) and clears the buffer
+        vm.onKeyPress(S40Key.END_POWER)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        assertTrue(vm.currentScreen.value is S40Screen.Standby)
+        assertEquals("", vm.dialBuffer.value)
+    }
 }
+

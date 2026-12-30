@@ -95,6 +95,7 @@ fun NokiaOsCameraPreview(
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            clipToOutline = true
         }
     }
 

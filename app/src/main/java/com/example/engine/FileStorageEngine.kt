@@ -122,11 +122,16 @@ object FileStorageEngine {
         return rootDir(context)
     }
 
-    fun resolveRelDir(context: Context, relPath: String, storage: String = "Phone"): File {
+    fun resolveRelDir(
+        context: Context,
+        relPath: String,
+        storage: String = "Phone",
+        createIfMissing: Boolean = true
+    ): File {
         val root = rootDirForStorage(context, storage)
         val norm = NokiaNativeBridge.fsNormalizeRelPath(relPath)
         val dir = if (norm.isEmpty()) root else File(root, norm)
-        if (!dir.exists()) dir.mkdirs()
+        if (createIfMissing && !dir.exists()) dir.mkdirs()
         return dir
     }
 
@@ -268,12 +273,14 @@ object FileStorageEngine {
     ): List<FileBrowserEntry> {
         val effStorage = if (storage == "MemoryCard" && sdCardRootDir(context) != null) "MemoryCard" else "Phone"
         val normDir = NokiaNativeBridge.fsNormalizeRelPath(relPath)
-        val dir = resolveRelDir(context, normDir, effStorage)
+        val dir = resolveRelDir(context, normDir, effStorage, createIfMissing = false)
         val query = searchQuery.trim()
 
-        val diskChildren = runCatching {
-            dir.listFiles()?.filter { !it.name.startsWith(".") }.orEmpty()
-        }.getOrDefault(emptyList())
+        val diskChildren = if (dir.exists() && dir.isDirectory) {
+            runCatching {
+                dir.listFiles()?.filter { !it.name.startsWith(".") }.orEmpty()
+            }.getOrDefault(emptyList())
+        } else emptyList()
 
         val matchedDbIds = HashSet<Long>()
         val dbByCanonPath = HashMap<String, FileItemEntity>()
@@ -390,7 +397,8 @@ object FileStorageEngine {
     ): List<FileItemEntity> {
         val effStorage = if (storage == "MemoryCard" && sdCardRootDir(context) != null) "MemoryCard" else "Phone"
         val normDir = NokiaNativeBridge.fsNormalizeRelPath(relPath)
-        val dir = resolveRelDir(context, normDir, effStorage)
+        val dir = resolveRelDir(context, normDir, effStorage, createIfMissing = false)
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
         val knownPaths = dbFiles.mapNotNull { entity ->
             if (isRealFilePath(entity.resourceKey)) {
                 runCatching { File(entity.resourceKey.removePrefix("file://")).canonicalPath }.getOrNull()
@@ -431,13 +439,15 @@ object FileStorageEngine {
     ): Int {
         val effStorage = if (storage == "MemoryCard" && sdCardRootDir(context) != null) "MemoryCard" else "Phone"
         val normDir = NokiaNativeBridge.fsNormalizeRelPath(relPath)
-        val dir = resolveRelDir(context, normDir, effStorage)
-        val diskCount = runCatching {
-            dir.listFiles()?.count { !it.name.startsWith(".") } ?: 0
-        }.getOrDefault(0)
-        val diskPaths = runCatching {
-            dir.listFiles()?.filter { it.isFile }?.mapNotNull { runCatching { it.canonicalPath }.getOrNull() }?.toSet().orEmpty()
-        }.getOrDefault(emptySet())
+        val dir = resolveRelDir(context, normDir, effStorage, createIfMissing = false)
+        val diskListing = if (dir.exists() && dir.isDirectory) {
+            runCatching { dir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+        } else emptyList()
+        val diskCount = diskListing.count { !it.name.startsWith(".") }
+        val diskPaths = diskListing
+            .filter { it.isFile }
+            .mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+            .toSet()
         val extraDb = dbFiles.count { entity ->
             val stMatch = entity.storage == effStorage || (effStorage == "Phone" && entity.storage.isBlank())
             val sameFolder = NokiaNativeBridge.fsNormalizeRelPath(entity.folder) == normDir

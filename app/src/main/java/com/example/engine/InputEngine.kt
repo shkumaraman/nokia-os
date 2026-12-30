@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.model.S40Key
+import com.example.nativeos.NokiaNativeBridge
 
 enum class TextInputMode(val badge: String) {
     ABC_TITLE("Abc"),
@@ -9,12 +10,9 @@ enum class TextInputMode(val badge: String) {
     T9_LOWER("T9"),
     NUMERIC("123");
 
-    fun next(): TextInputMode = when (this) {
-        ABC_TITLE -> ABC_LOWER
-        ABC_LOWER -> ABC_UPPER
-        ABC_UPPER -> T9_LOWER
-        T9_LOWER -> NUMERIC
-        NUMERIC -> ABC_TITLE
+    fun next(): TextInputMode {
+        val nextOrd = NokiaNativeBridge.inputNextMode(ordinal)
+        return entries.getOrNull(nextOrd) ?: ABC_TITLE
     }
 }
 
@@ -68,6 +66,7 @@ object InputEngine {
 
     fun getT9Candidates(digits: String): List<String> {
         if (digits.isEmpty()) return emptyList()
+        NokiaNativeBridge.inputT9CandidatesNative(digits)?.let { return it }
         val exact = t9Index[digits].orEmpty()
         val prefix = t9Words.filter { w ->
             val d = w.mapNotNull { keyMap[it] }.joinToString("")
@@ -125,18 +124,24 @@ object InputEngine {
 
     private fun Char?.orEmpty(): String = this?.toString() ?: ""
 
+    private fun keyToAsciiChar(key: S40Key): Char? = when (key) {
+        S40Key.NUM_0 -> '0'
+        S40Key.NUM_1 -> '1'
+        S40Key.NUM_2 -> '2'
+        S40Key.NUM_3 -> '3'
+        S40Key.NUM_4 -> '4'
+        S40Key.NUM_5 -> '5'
+        S40Key.NUM_6 -> '6'
+        S40Key.NUM_7 -> '7'
+        S40Key.NUM_8 -> '8'
+        S40Key.NUM_9 -> '9'
+        S40Key.STAR -> '*'
+        S40Key.HASH -> '#'
+        else -> null
+    }
+
     fun badgeFor(mode: TextInputMode, language: com.example.model.S40Language): String {
-        if (mode == TextInputMode.NUMERIC) return "123"
-        val langTag = when (language) {
-            com.example.model.S40Language.HI -> "हि"
-            com.example.model.S40Language.ES -> "ES"
-            com.example.model.S40Language.FR -> "FR"
-            com.example.model.S40Language.DE -> "DE"
-            else -> ""
-        }
-        return if (langTag.isEmpty()) mode.badge
-        else if (language == com.example.model.S40Language.HI) langTag
-        else "${mode.badge} $langTag"
+        return NokiaNativeBridge.inputBadgeFor(mode.ordinal, language.code)
     }
 
     fun charForMultiTap(
@@ -145,6 +150,10 @@ object InputEngine {
         mode: TextInputMode,
         language: com.example.model.S40Language = com.example.model.S40Language.EN
     ): Char? {
+        keyToAsciiChar(key)?.let { ch ->
+            val nativeRes = NokiaNativeBridge.inputCharForMultiTapNative(ch, tapCount, mode.ordinal, language.code)
+            if (nativeRes != null) return nativeRes
+        }
         if (mode == TextInputMode.NUMERIC) {
             return when (key) {
                 S40Key.NUM_0 -> '0'

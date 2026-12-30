@@ -282,4 +282,202 @@ class FileManagerAndSettingsAuditTest {
         bridge.permClearSessionForApp("test_app")
         assertFalse(bridge.permHasSessionGrant("test_app", SandboxPermission.CAMERA.ordinal))
     }
+
+    @Test
+    fun deletedCustomFolder_isNotRecreatedByReadOrSyncCalls() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val created = FileStorageEngine.createFolderOnDisk(ctx, "TempDeleteMe", "Phone", "")
+        assertNotNull(created)
+        val saved = FileStorageEngine.writeTextFile(ctx, "TempDeleteMe", "note.txt", "bye", "Phone")
+        assertTrue(saved.exists())
+
+        val beforeEntries = FileStorageEngine.listDirectoryEntries(
+            context = ctx,
+            relPath = "TempDeleteMe",
+            storage = "Phone",
+            dbFiles = emptyList(),
+            sortMode = com.example.viewmodel.FileSortMode.NAME,
+            includeDirectories = true
+        )
+        assertTrue(beforeEntries.any { it is com.example.engine.FileBrowserEntry.FileItem && it.name == "note.txt" })
+
+        assertTrue(FileStorageEngine.deleteFolderOnDisk(ctx, "TempDeleteMe", "Phone"))
+        assertFalse(created!!.exists())
+
+        val afterEntries = FileStorageEngine.listDirectoryEntries(
+            context = ctx,
+            relPath = "TempDeleteMe",
+            storage = "Phone",
+            dbFiles = emptyList(),
+            sortMode = com.example.viewmodel.FileSortMode.NAME,
+            includeDirectories = true
+        )
+        assertTrue(afterEntries.isEmpty())
+        assertTrue(FileStorageEngine.findUntrackedDiskFiles(ctx, "TempDeleteMe", "Phone", emptyList()).isEmpty())
+        assertEquals(0, FileStorageEngine.countItemsInFolder(ctx, "TempDeleteMe", "Phone", emptyList()))
+        assertFalse("Deleted folder must not be resurrected by read/sync calls", created.exists())
+        assertFalse(FileStorageEngine.listCustomFolders(ctx).contains("TempDeleteMe"))
+    }
+
+    @Test
+    fun deleteNestedCustomFolder_removesOnlyChildAndNeverResurrects() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val parent = FileStorageEngine.createFolderOnDisk(ctx, "ParentWork", "Phone", "")
+        assertNotNull(parent)
+        val child = FileStorageEngine.createFolderOnDisk(ctx, "ChildSub", "Phone", "ParentWork")
+        assertNotNull(child)
+        try {
+            val saved = FileStorageEngine.writeTextFile(ctx, "ParentWork/ChildSub", "temp.txt", "nested", "Phone")
+            assertTrue(saved.exists())
+
+            assertTrue(FileStorageEngine.deleteFolderOnDisk(ctx, "ParentWork/ChildSub", "Phone"))
+            assertFalse(child!!.exists())
+
+            assertTrue(
+                FileStorageEngine.listDirectoryEntries(
+                    context = ctx,
+                    relPath = "ParentWork/ChildSub",
+                    storage = "Phone",
+                    dbFiles = emptyList(),
+                    sortMode = com.example.viewmodel.FileSortMode.NAME,
+                    includeDirectories = true
+                ).isEmpty()
+            )
+            assertTrue(FileStorageEngine.findUntrackedDiskFiles(ctx, "ParentWork/ChildSub", "Phone", emptyList()).isEmpty())
+            assertEquals(0, FileStorageEngine.countItemsInFolder(ctx, "ParentWork/ChildSub", "Phone", emptyList()))
+            assertFalse("Deleted nested folder must not be resurrected", child.exists())
+
+            assertTrue(parent!!.exists())
+            val parentEntries = FileStorageEngine.listDirectoryEntries(
+                context = ctx,
+                relPath = "ParentWork",
+                storage = "Phone",
+                dbFiles = emptyList(),
+                sortMode = com.example.viewmodel.FileSortMode.NAME,
+                includeDirectories = true
+            )
+            assertFalse(parentEntries.any { it is com.example.engine.FileBrowserEntry.Directory && it.name == "ChildSub" })
+        } finally {
+            FileStorageEngine.deleteFolderOnDisk(ctx, "ParentWork", "Phone")
+        }
+    }
+
+    @Test
+    fun themesProfilesAndInput_useNokiaOsBridgeAndIncludeSunsetAmberWallpaper() {
+        val bridge = com.example.nativeos.NokiaNativeBridge
+        assertEquals(S40ThemePreset.MIDNIGHT_SLATE, S40ThemePreset.fromId("midnight_red"))
+        assertEquals(S40ThemePreset.MIDNIGHT_SLATE, S40ThemePreset.fromId("midnight_slate"))
+        assertEquals(S40ThemePreset.WARM_AMBER, S40ThemePreset.fromId("sunset_amber"))
+        assertEquals(S40ThemePreset.NOKIA_BLUE, S40ThemePreset.fromId("nonexistent_theme"))
+
+        assertEquals(com.example.model.S40Wallpaper.WARM_AMBER, S40ThemePreset.WARM_AMBER.matchingWallpaper)
+        assertEquals("warm_amber", bridge.themeMatchingWallpaper("sunset_amber"))
+        assertTrue(S40ThemePreset.MIDNIGHT_SLATE.isDark)
+        assertFalse(S40ThemePreset.NOKIA_BLUE.isDark)
+        assertTrue(bridge.themeIsStandbyScrimLight("black"))
+        assertFalse(bridge.themeIsStandbyScrimLight("white"))
+
+        assertEquals(
+            com.example.model.S40ThemePreset.entries.size,
+            com.example.model.S40Wallpaper.entries.size
+        )
+
+        val outdoor = com.example.engine.ProfileConfig.defaultFor(com.example.model.S40ProfileId.OUTDOOR)
+        assertEquals(5, outdoor.ringVolume)
+        assertEquals(3, outdoor.keypadToneLevel)
+        assertTrue(outdoor.vibratingAlert)
+
+        val silent = com.example.engine.ProfileConfig.defaultFor(com.example.model.S40ProfileId.SILENT)
+        assertEquals(0, silent.ringVolume)
+        assertFalse(silent.vibratingAlert)
+
+        assertTrue(com.example.engine.InputEngine.getT9Candidates("66542").contains("nokia"))
+        assertEquals(
+            com.example.engine.TextInputMode.ABC_LOWER,
+            com.example.engine.TextInputMode.ABC_TITLE.next()
+        )
+        assertEquals(
+            "Abc",
+            com.example.engine.InputEngine.badgeFor(
+                com.example.engine.TextInputMode.ABC_TITLE,
+                com.example.model.S40Language.EN
+            )
+        )
+        assertEquals(
+            'b',
+            com.example.engine.InputEngine.charForMultiTap(
+                com.example.model.S40Key.NUM_2,
+                1,
+                com.example.engine.TextInputMode.ABC_LOWER,
+                com.example.model.S40Language.EN
+            )
+        )
+    }
+
+    @Test
+    fun connectivityService_enforcesFlightModeHotspotPasswordAndStatusSummary() {
+        val bridge = com.example.nativeos.NokiaNativeBridge
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ERR_FLIGHT_MODE,
+            bridge.connCanEnableRadio(
+                com.example.nativeos.NokiaNativeBridge.ConnectivityRadioKind.BLUETOOTH,
+                flightMode = true
+            )
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ALLOW,
+            bridge.connCanEnableRadio(
+                com.example.nativeos.NokiaNativeBridge.ConnectivityRadioKind.WIFI,
+                flightMode = false
+            )
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_PASSWORD,
+            bridge.connCanEnableHotspot(false, "Nokia-112FE", "short", "WPA2-PSK")
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ALLOW,
+            bridge.connCanEnableHotspot(false, "Nokia-112FE", "12345678", "WPA2-PSK")
+        )
+        assertEquals(
+            com.example.nativeos.NokiaNativeBridge.ConnectivityPolicyResult.ALLOW,
+            bridge.connCanEnableHotspot(false, "Nokia-112FE", "", "Open")
+        )
+        assertEquals("WPA-PSK", bridge.connCycleHotspotSecurity("WPA2-PSK"))
+        assertEquals("Open", bridge.connCycleHotspotSecurity("WPA-PSK"))
+        assertEquals("WPA2-PSK", bridge.connCycleHotspotSecurity("Open"))
+        assertEquals("File storage", bridge.connNormalizeUsbMode("File transfer"))
+
+        bridge.connSyncState(
+            bluetoothOn = true,
+            bluetoothVisible = false,
+            bluetoothName = "Nokia 112FE",
+            wifiEnabled = true,
+            wifiConnected = true,
+            hotspotOn = false,
+            hotspotSsid = "Nokia-112FE",
+            hotspotSecurity = "WPA2-PSK",
+            mobileDataEnabled = false,
+            flightMode = false,
+            usbMode = "File storage",
+            locationEnabled = false
+        )
+        assertEquals("WiFi+BT", bridge.connStatusSummary())
+
+        bridge.connSyncState(
+            bluetoothOn = true,
+            bluetoothVisible = false,
+            bluetoothName = "Nokia 112FE",
+            wifiEnabled = true,
+            wifiConnected = true,
+            hotspotOn = false,
+            hotspotSsid = "Nokia-112FE",
+            hotspotSecurity = "WPA2-PSK",
+            mobileDataEnabled = false,
+            flightMode = true,
+            usbMode = "File storage",
+            locationEnabled = false
+        )
+        assertEquals("FLIGHT", bridge.connStatusSummary())
+    }
 }

@@ -352,10 +352,50 @@ object S40SystemActions {
         else -> ""
     }
 
+    fun isDeviceBluetoothOn(context: Context): Boolean? {
+        return runCatching {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            bm?.adapter?.isEnabled
+        }.getOrNull()
+    }
+
+    fun isDeviceWifiEnabled(context: Context): Boolean? {
+        return runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            wm?.isWifiEnabled
+        }.getOrNull() ?: runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) true else null
+        }.getOrNull()
+    }
+
     fun openBluetoothSettings(context: Context): Boolean {
         return launchFirstAvailable(
             context,
             Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+    }
+
+    fun openWifiSettings(context: Context): Boolean {
+        val intents = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(Intent(Settings.Panel.ACTION_WIFI))
+                add(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            }
+            add(Intent(Settings.ACTION_WIFI_SETTINGS))
+            add(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+            add(Intent(Settings.ACTION_SETTINGS))
+        }
+        return launchFirstAvailable(context, *intents.toTypedArray())
+    }
+
+    fun openAirplaneModeSettings(context: Context): Boolean {
+        return launchFirstAvailable(
+            context,
+            Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS),
             Intent(Settings.ACTION_WIRELESS_SETTINGS),
             Intent(Settings.ACTION_SETTINGS)
         )
@@ -374,21 +414,16 @@ object S40SystemActions {
     }
 
     fun openMobileDataSettings(context: Context): Boolean {
-        return launchFirstAvailable(
-            context,
-            Intent(Settings.ACTION_DATA_USAGE_SETTINGS),
-            Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
-            Intent(Settings.ACTION_WIRELESS_SETTINGS),
-            Intent(Settings.ACTION_SETTINGS)
-        )
-    }
-
-    fun openWirelessSettings(context: Context): Boolean {
-        return launchFirstAvailable(
-            context,
-            Intent(Settings.ACTION_WIRELESS_SETTINGS),
-            Intent(Settings.ACTION_SETTINGS)
-        )
+        val intents = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            }
+            add(Intent(Settings.ACTION_DATA_USAGE_SETTINGS))
+            add(Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS))
+            add(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+            add(Intent(Settings.ACTION_SETTINGS))
+        }
+        return launchFirstAvailable(context, *intents.toTypedArray())
     }
 
     fun openStorageSettings(context: Context): Boolean {

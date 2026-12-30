@@ -900,6 +900,229 @@ void NokiaOsCore::renderAdaptiveCanvas(
     }
 }
 
+void NokiaOsCore::radioSetStations(const std::vector<NokiaRadioStation>& stations) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.setStations(stations);
+}
+
+void NokiaOsCore::radioClearStations() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.clearStations();
+}
+
+int32_t NokiaOsCore::radioStationCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.stationCount();
+}
+
+int32_t NokiaOsCore::radioCurrentIndex() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.currentIndex();
+}
+
+int32_t NokiaOsCore::radioSelectStation(int32_t index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.selectStation(index);
+}
+
+int32_t NokiaOsCore::radioStepStation(int32_t delta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.stepStation(delta);
+}
+
+NokiaRadioStation NokiaOsCore::radioCurrentStation() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.currentStation();
+}
+
+void NokiaOsCore::radioSetPlayState(RadioPlayState state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.setPlayState(state);
+}
+
+RadioPlayState NokiaOsCore::radioPlayState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.playState();
+}
+
+void NokiaOsCore::radioSetLastError(const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.setLastError(error);
+}
+
+std::string NokiaOsCore::radioLastError() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.lastError();
+}
+
+void NokiaOsCore::radioSetLoudspeaker(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.setLoudspeaker(enabled);
+}
+
+bool NokiaOsCore::radioIsLoudspeaker() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.isLoudspeaker();
+}
+
+bool NokiaOsCore::radioIsValidStreamUrl(const std::string& url, bool requireHttps) {
+    return NokiaRadioService::isValidStreamUrl(url, requireHttps);
+}
+
+std::string NokiaOsCore::radioBuildApiSearchUrl(
+    const std::string& host,
+    const std::string& countryCode,
+    const std::string& query,
+    int32_t limit
+) {
+    return NokiaRadioService::buildApiSearchUrl(host, countryCode, query, limit);
+}
+
+double NokiaOsCore::calcEvaluateBinary(double a, double b, const std::string& op) noexcept {
+    return NokiaCalculatorService::evaluateBinary(a, b, op);
+}
+
+double NokiaOsCore::calcEvaluateUnary(double value, const std::string& fn) noexcept {
+    return NokiaCalculatorService::evaluateUnary(value, fn);
+}
+
+double NokiaOsCore::calcEvaluatePercent(
+    double prev,
+    bool hasPrev,
+    const std::string& prevOp,
+    double current
+) noexcept {
+    return NokiaCalculatorService::evaluatePercent(prev, hasPrev, prevOp, current);
+}
+
+std::string NokiaOsCore::calcFormatNumber(double value) {
+    return NokiaCalculatorService::formatNumber(value);
+}
+
+std::string NokiaOsCore::themeResolveId(const std::string& rawId) {
+    return NokiaThemeService::resolveThemeId(rawId);
+}
+
+std::string NokiaOsCore::themeResolveWallpaperId(const std::string& rawId) {
+    return NokiaThemeService::resolveWallpaperId(rawId);
+}
+
+NokiaThemePalette NokiaOsCore::themePaletteForId(const std::string& rawId) {
+    return NokiaThemeService::paletteForId(rawId);
+}
+
+std::string NokiaOsCore::themeMatchingWallpaper(const std::string& rawThemeId) {
+    return NokiaThemeService::matchingWallpaperForTheme(rawThemeId);
+}
+
+std::string NokiaOsCore::themeNormalizeStandbyFontColor(const std::string& rawColor) {
+    return NokiaThemeService::normalizeStandbyFontColor(rawColor);
+}
+
+bool NokiaOsCore::themeIsStandbyScrimLight(const std::string& rawFontColor) noexcept {
+    return NokiaThemeService::isStandbyScrimLight(rawFontColor);
+}
+
+void NokiaOsCore::themeSetActive(const std::string& rawId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    themeService_.setActiveTheme(rawId);
+}
+
+std::string NokiaOsCore::themeActiveId() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return themeService_.activeThemeId();
+}
+
+void NokiaOsCore::themeSetActiveWallpaper(const std::string& rawId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    themeService_.setActiveWallpaper(rawId);
+}
+
+std::string NokiaOsCore::themeActiveWallpaperId() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return themeService_.activeWallpaperId();
+}
+
+NokiaProfileDefaults NokiaOsCore::profileDefaultsFor(const std::string& rawId) {
+    return NokiaProfileService::defaultsFor(rawId);
+}
+
+int32_t NokiaOsCore::inputNextMode(int32_t mode) noexcept {
+    return NokiaInputService::nextMode(mode);
+}
+
+std::string NokiaOsCore::inputBadgeFor(int32_t mode, const std::string& langCode) {
+    return NokiaInputService::badgeFor(mode, langCode);
+}
+
+std::vector<std::string> NokiaOsCore::inputT9Candidates(const std::string& digits) {
+    return NokiaInputService::t9Candidates(digits);
+}
+
+std::string NokiaOsCore::inputCharForMultiTap(
+    char keyChar,
+    int32_t tapCount,
+    int32_t mode,
+    const std::string& langCode
+) {
+    return NokiaInputService::charForMultiTap(keyChar, tapCount, mode, langCode);
+}
+
+void NokiaOsCore::connSyncState(const NokiaConnectivityState& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.syncState(state);
+}
+
+NokiaConnectivityState NokiaOsCore::connState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.state();
+}
+
+std::string NokiaOsCore::connStatusSummary() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.statusSummary();
+}
+
+ConnectivityPolicyResult NokiaOsCore::connCanEnableBluetooth(bool flightMode) noexcept {
+    return NokiaConnectivityService::canEnableBluetooth(flightMode);
+}
+
+ConnectivityPolicyResult NokiaOsCore::connCanEnableWifi(bool flightMode) noexcept {
+    return NokiaConnectivityService::canEnableWifi(flightMode);
+}
+
+ConnectivityPolicyResult NokiaOsCore::connCanEnableMobileData(bool flightMode) noexcept {
+    return NokiaConnectivityService::canEnableMobileData(flightMode);
+}
+
+ConnectivityPolicyResult NokiaOsCore::connCanEnableLocation(bool flightMode) noexcept {
+    return NokiaConnectivityService::canEnableLocation(flightMode);
+}
+
+ConnectivityPolicyResult NokiaOsCore::connCanEnableHotspot(
+    bool flightMode,
+    const std::string& ssid,
+    const std::string& password,
+    const std::string& security
+) {
+    return NokiaConnectivityService::canEnableHotspot(flightMode, ssid, password, security);
+}
+
+bool NokiaOsCore::connIsValidHotspotPassword(
+    const std::string& password,
+    const std::string& security
+) noexcept {
+    return NokiaConnectivityService::isValidHotspotPassword(password, security);
+}
+
+std::string NokiaOsCore::connCycleHotspotSecurity(const std::string& current) {
+    return NokiaConnectivityService::cycleHotspotSecurity(current);
+}
+
+std::string NokiaOsCore::connNormalizeUsbMode(const std::string& rawMode) {
+    return NokiaConnectivityService::normalizeUsbMode(rawMode);
+}
+
 std::string NokiaOsCore::telemetrySummary() const {
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t upSec = 0;
@@ -910,15 +1133,19 @@ std::string NokiaOsCore::telemetrySummary() const {
     const uint8_t bat = hal_.power.get_battery_percent ? hal_.power.get_battery_percent(hal_.user_ctx) : 100;
     std::ostringstream os;
     const auto cam = cameraService_.state();
+    const auto radioState = radioService_.playState();
     os << "NokiaOS Core (Pure C++20) | HAL: "
        << (hal_.backend_name ? hal_.backend_name : "Unbound")
        << " | Phys: " << activeMetrics_.physicalW << "x" << activeMetrics_.physicalH
        << " @ " << activeMetrics_.densityDpi << "dpi"
        << " | Logical: " << activeMetrics_.logicalW << "x" << activeMetrics_.logicalH
        << " (" << activeMetrics_.scalePercent << "%)"
+       << " | Theme: " << themeService_.activeThemeId()
+       << " | Conn: " << connectivityService_.statusSummary()
        << " | Bat: " << static_cast<int>(bat) << "%"
        << " | Torch: " << (torchOn_ ? "ON" : "OFF")
        << " | Cam: " << (cam.isOpen ? (cam.recording ? "REC" : (cam.frontLens ? "FRONT" : "BACK")) : "OFF")
+       << " | Radio: " << (radioState == RadioPlayState::PLAYING ? "LIVE" : (radioState == RadioPlayState::BUFFERING ? "BUF" : "OFF"))
        << " | Keys: " << keyCount_
        << " | Up: " << upSec << "s";
     return os.str();

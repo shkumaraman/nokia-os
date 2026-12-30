@@ -1702,7 +1702,7 @@ fun MediaHomeScreen(
         Triple("Video recorder", "", Icons.Filled.Videocam) to S40Screen.VideoRecorder,
         Triple("Music player", "", Icons.Filled.MusicNote) to S40Screen.MusicPlayer,
         Triple("Equalizer", "", Icons.Filled.AudioFile) to S40Screen.EqualizerSettings,
-        Triple("FM Radio", "", Icons.Filled.Radio) to S40Screen.FmRadio,
+        Triple("Live Radio", "", Icons.Filled.Radio) to S40Screen.FmRadio,
         Triple("Voice recorder", "", Icons.Filled.Mic) to S40Screen.VoiceRecorder
     )
     val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
@@ -1923,9 +1923,19 @@ fun MusicPlayerScreen(
 @Composable
 fun FmRadioScreen(
     media: MediaUiState,
-    settings: S40Settings
+    settings: S40Settings,
+    onEnsureLoaded: () -> Unit = {}
 ) {
-    val bandFraction = ((media.fmFrequency - 87.5f) / (108.0f - 87.5f)).coerceIn(0f, 1f)
+    LaunchedEffect(Unit) {
+        onEnsureLoaded()
+    }
+    val stations = media.radioStations
+    val safeIdx = if (stations.isEmpty()) 0 else media.radioStationIndex.coerceIn(0, stations.lastIndex)
+    val station = stations.getOrNull(safeIdx)
+    val fraction = if (stations.isEmpty()) 0f else ((safeIdx + 1).toFloat() / stations.size.toFloat()).coerceIn(0.04f, 1f)
+    val regionLabel = if (media.radioRegion.equals("IN", ignoreCase = true)) "India" else "World"
+    val isSavedPreset = station != null && media.radioPresets.any { it.streamUrl.equals(station.streamUrl, ignoreCase = true) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1939,17 +1949,76 @@ fun FmRadioScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("FM Radio", fontSize = 11.5.sp, color = Color(0xFF80CBC4))
+            Text("Live Radio • $regionLabel", fontSize = 11.sp, color = Color(0xFF80CBC4))
             Text(
-                text = if (media.fmLoudspeaker) "Speaker" else "Headset",
-                fontSize = 11.sp,
+                text = "HTTPS",
+                fontSize = 10.sp,
                 fontFamily = S40Mono,
                 color = Color(0xFFB2DFDB)
             )
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${media.fmFrequency} MHz", fontFamily = S40Mono, fontWeight = FontWeight.Bold, fontSize = 27.sp, color = Color.White)
-            Spacer(Modifier.height(8.dp))
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            when {
+                media.radioLoadingStations && station == null -> {
+                    Text(
+                        text = "Loading stations…",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Radio Browser API",
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFB2DFDB)
+                    )
+                }
+                station != null -> {
+                    Text(
+                        text = if (isSavedPreset) "★ ${station.name}" else station.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val metaParts = buildList {
+                        if (station.country.isNotBlank()) add(station.country)
+                        if (station.codec.isNotBlank()) add(station.codec)
+                        if (station.bitrateKbps > 0) add("${station.bitrateKbps} kbps")
+                    }
+                    Text(
+                        text = metaParts.joinToString(" • ").ifBlank { "Live audio stream" },
+                        fontFamily = S40Mono,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFB2DFDB),
+                        maxLines = 1
+                    )
+                }
+                else -> {
+                    Text(
+                        text = media.radioError ?: "No stations loaded",
+                        fontSize = 13.sp,
+                        color = Color(0xFFFFAB91),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Options → Refresh stations",
+                        fontSize = 10.5.sp,
+                        color = Color.LightGray
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1960,25 +2029,66 @@ fun FmRadioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(bandFraction.coerceAtLeast(0.04f))
+                        .fillMaxWidth(if (stations.isEmpty()) 0.04f else fraction)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(if (media.fmPlaying) Color(0xFF69F0AE) else Color(0xFF4DB6AC))
+                        .background(
+                            when {
+                                media.fmPlaying && !media.fmBuffering -> Color(0xFF69F0AE)
+                                media.fmBuffering -> Color(0xFFFFD54F)
+                                else -> Color(0xFF4DB6AC)
+                            }
+                        )
                 )
             }
             Spacer(Modifier.height(4.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("87.5", fontSize = 10.5.sp, fontFamily = S40Mono, color = Color.Gray)
-                Text("98.0", fontSize = 10.5.sp, fontFamily = S40Mono, color = Color.Gray)
-                Text("108.0", fontSize = 10.5.sp, fontFamily = S40Mono, color = Color.Gray)
+                Text(
+                    text = if (stations.isEmpty()) "0 / 0" else "${safeIdx + 1} / ${stations.size}",
+                    fontSize = 10.sp,
+                    fontFamily = S40Mono,
+                    color = Color.Gray
+                )
+                Text(
+                    text = if (media.fmLoudspeaker) "Speaker" else "Headset",
+                    fontSize = 10.sp,
+                    fontFamily = S40Mono,
+                    color = Color.Gray
+                )
             }
         }
+
+        val statusText = when {
+            media.fmBuffering -> "◌ Buffering live stream…"
+            media.fmPlaying -> "● LIVE  (◄► Next • 1–5 Saved)"
+            !media.radioError.isNullOrBlank() -> "✕ ${media.radioError}"
+            else -> "■ Stopped  (OK Play • ◄► Station)"
+        }
+        val statusColor = when {
+            media.fmBuffering -> Color(0xFFFFD54F)
+            media.fmPlaying -> Color(0xFF69F0AE)
+            !media.radioError.isNullOrBlank() -> Color(0xFFFF8A80)
+            else -> Color.LightGray
+        }
         Text(
-            text = if (media.fmPlaying) "● Playing (◄► Tune • 1–5 Ch)" else "Stopped (OK Play • ◄► Tune)",
+            text = statusText,
             fontSize = 11.sp,
-            color = if (media.fmPlaying) Color(0xFF69F0AE) else Color.LightGray,
-            textAlign = TextAlign.Center
+            color = statusColor,
+            textAlign = TextAlign.Center,
+            maxLines = 2
         )
-        Text("Presets: ${media.fmPresets.joinToString(" • ")}", fontSize = 10.5.sp, color = Color.LightGray, textAlign = TextAlign.Center)
+
+        val presetText = if (media.radioPresets.isEmpty()) {
+            "Saved: None (Options → Save preset)"
+        } else {
+            "Saved (${media.radioPresets.size}): " + media.radioPresets.take(3).mapIndexed { i, p -> "${i + 1}.${p.name.take(10)}" }.joinToString(" • ")
+        }
+        Text(
+            text = presetText,
+            fontSize = 10.sp,
+            color = Color.LightGray,
+            textAlign = TextAlign.Center,
+            maxLines = 1
+        )
     }
 }
 
@@ -2088,6 +2198,7 @@ fun CameraViewfinderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .clickable { onLaunchCapture() }
             .background(Color.Black)
     ) {

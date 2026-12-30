@@ -224,14 +224,25 @@ class BootAndKeypadAuditTest {
         assertFalse(vm.torchEnabled.value)
         assertFalse(NokiaNativeBridge.isTorchOn())
 
-        // Reboot and verify FM Radio presets + haptic toggle
+        // Reboot and verify real Live Radio service validation + haptic toggle
         vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
         shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        assertTrue(NokiaNativeBridge.radioIsValidStreamUrl("https://stream.example.com/live.mp3", requireHttps = true))
+        assertFalse(NokiaNativeBridge.radioIsValidStreamUrl("http://stream.example.com/live.mp3", requireHttps = true))
+        assertFalse(NokiaNativeBridge.radioIsValidStreamUrl("javascript:alert(1)", requireHttps = false))
+        assertTrue(NokiaNativeBridge.radioBuildApiSearchUrl(countryCode = "IN", query = "hindi").contains("is_https=true"))
+        val testStations = listOf(
+            NokiaNativeBridge.RadioStation("s1", "Station One", "IN", "MP3", "https://stream.example.com/one.mp3", 128),
+            NokiaNativeBridge.RadioStation("s2", "Station Two", "IN", "AAC", "https://stream.example.com/two.aac", 64)
+        )
+        NokiaNativeBridge.radioSetStations(testStations)
+        assertEquals(2, NokiaNativeBridge.radioStationCount())
+        assertEquals(0, NokiaNativeBridge.radioCurrentIndex())
+        assertEquals(1, NokiaNativeBridge.radioStepStation(+1))
+        assertEquals(0, NokiaNativeBridge.radioStepStation(+1))
+        NokiaNativeBridge.radioSetStations(emptyList())
         vm.navigateTo(S40Screen.FmRadio)
-        vm.onKeyPress(S40Key.NUM_1)
-        assertEquals(88.5f, vm.mediaState.value.fmFrequency, 0.01f)
-        vm.onKeyPress(S40Key.DPAD_RIGHT)
-        assertEquals(88.6f, vm.mediaState.value.fmFrequency, 0.01f)
+        shadowOf(Looper.getMainLooper()).idleFor(100L, TimeUnit.MILLISECONDS)
 
         vm.setSetting("haptic_feedback", "false")
         val deadline = System.currentTimeMillis() + 3000L
@@ -257,9 +268,12 @@ class BootAndKeypadAuditTest {
     }
 
     @Test
-    fun directOpen_startsDirectlyOnStandbyWithoutBootScreen() {
+    fun appLaunch_playsNokiaBootHandshakeThenEntersStandby() {
         val vm = S40ViewModel(app)
-        assertEquals(S40BootState.STANDBY, vm.bootState.value)
+        assertEquals(S40BootState.BOOTING, vm.bootState.value)
+        assertFalse(vm.bootIsFast.value)
         assertEquals(S40Screen.Standby, vm.currentScreen.value)
+        shadowOf(Looper.getMainLooper()).idleFor(3600L, TimeUnit.MILLISECONDS)
+        assertEquals(S40BootState.STANDBY, vm.bootState.value)
     }
 }

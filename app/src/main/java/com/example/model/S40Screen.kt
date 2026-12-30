@@ -99,7 +99,7 @@ sealed class S40Screen(
     data object AccessibilitySettings : S40Screen("Accessibility", "Select", "Toggle", "Back")
     data object LocationSettings : S40Screen("Location", "Select", "Change", "Back")
     data object BootSettings : S40Screen("Boot & Power", "Select", "Change", "Back")
-    data object ThemePicker : S40Screen("Themes", "Select", "Apply", "Back")
+    data object ThemePicker : S40Screen("Themes", "Options", "Apply", "Back")
     data object WallpaperPicker : S40Screen("Wallpaper", "Options", "Apply", "Back")
     data object DeviceInfo : S40Screen("Device info", "OK", "", "Back")
     data object SoftwareUpdate : S40Screen("SW update", "Check", "Check", "Back")
@@ -125,7 +125,7 @@ sealed class S40Screen(
     data class VideoPlayer(val fileId: Long) : S40Screen("Video player", "Options", "Pause", "Back")
     data object MusicPlayer : S40Screen("Music player", "Options", "Play", "Back")
     data object EqualizerSettings : S40Screen("Equalizer", "Select", "Apply", "Back")
-    data object FmRadio : S40Screen("FM Radio", "Options", "Play", "Back")
+    data object FmRadio : S40Screen("Live Radio", "Options", "Play", "Back")
     data object VoiceRecorder : S40Screen("Recorder", "Options", "Record", "Back")
 
     // G. Organiser

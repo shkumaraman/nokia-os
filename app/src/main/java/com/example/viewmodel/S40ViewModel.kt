@@ -112,9 +112,14 @@ data class MediaUiState(
     val equalizerPreset: String = "Normal",
     val stereoWidening: Boolean = true,
     val fmPlaying: Boolean = false,
-    val fmFrequency: Float = 98.3f,
-    val fmPresets: List<Float> = listOf(88.5f, 94.2f, 98.3f, 101.7f, 104.9f),
-    val fmLoudspeaker: Boolean = false,
+    val fmBuffering: Boolean = false,
+    val fmLoudspeaker: Boolean = true,
+    val radioStations: List<NokiaNativeBridge.RadioStation> = emptyList(),
+    val radioStationIndex: Int = 0,
+    val radioPresets: List<NokiaNativeBridge.RadioStation> = emptyList(),
+    val radioLoadingStations: Boolean = false,
+    val radioRegion: String = "IN",
+    val radioError: String? = null,
     val recordingVoice: Boolean = false,
     val recordingSeconds: Int = 0,
     val cameraFlash: Boolean = false,
@@ -454,6 +459,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val browserAddressEditor: StateFlow<BrowserAddressEditorState> = _browserAddressEditor.asStateFlow()
     private val _browserUrl = MutableStateFlow("https://www.google.com")
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
+    private val _browserLoadUrlEvent = MutableStateFlow(0 to "")
+    val browserLoadUrlEvent: StateFlow<Pair<Int, String>> = _browserLoadUrlEvent.asStateFlow()
     private val _browserCursorX = MutableStateFlow(0.50f)
     val browserCursorX: StateFlow<Float> = _browserCursorX.asStateFlow()
     private val _browserCursorY = MutableStateFlow(0.45f)
@@ -534,6 +541,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 val a11yCfg = AccessibilityConfig.fromSettings(updated)
                 NokiaAccessibility.updateConfig(a11yCfg)
                 NokiaNativeBridge.syncAccessibilityConfig(a11yCfg)
+                NokiaNativeBridge.themeSetActive(updated.theme.id)
+                NokiaNativeBridge.themeSetActiveWallpaper(updated.wallpaper.id)
+                syncConnectivityToOs(updated)
                 NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
                 soundEngine.setMusicVolume(_mediaState.value.musicVolumePercent, silent = updated.isSilent)
             }
@@ -541,7 +551,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         viewModelScope.launch { repository.cleanupLegacyBuiltInApps() }
         registerUsbReceiver()
         startClockAndTimers()
-        startBootSequence(directOpen = true)
+        startBootSequence(directOpen = false)
     }
 
     private fun registerUsbReceiver() {
@@ -1330,6 +1340,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val info = com.example.engine.S40SystemActions.readDeviceSimInfo(getApplication())
         _simInfo.value = info
         _radioState.value = com.example.engine.S40SystemActions.readDeviceRadioState(getApplication(), info)
+        syncConnectivityToOs()
         refreshUsbState()
     }
 
@@ -1481,6 +1492,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else if (screen is S40Screen.WebBrowserView) {
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
             _browserUrl.value = normalized
+            _browserLoadUrlEvent.value = (_browserLoadUrlEvent.value.first + 1) to normalized
             NokiaBrowserFacade.clearFocus()
             if (screen.isMailApp) {
                 NokiaBrowserFacade.openMailApp(normalized)
@@ -1993,13 +2005,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun setBrowserUrl(url: String) {
         val normalized = NokiaBrowserFacade.normalizeInput(url, settings.value)
         _browserUrl.value = normalized
+        _browserLoadUrlEvent.value = (_browserLoadUrlEvent.value.first + 1) to normalized
         NokiaBrowserFacade.clearFocus()
         NokiaBrowserFacade.updateSelectionAndCaretState(false, "", false, "")
         NokiaBrowserFacade.onNavigationUpdate(url = normalized, isLoading = true)
         logHistory(normalized)
     }
     fun syncCurrentBrowserUrl(url: String) {
-        if (url.startsWith("https://") || url.startsWith("http://")) {
+        if ((url.startsWith("https://") || url.startsWith("http://")) && url != _browserUrl.value) {
             _browserUrl.value = url
         }
     }
@@ -2057,11 +2070,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun showToast(text: String, durationMs: Long = 2000L) {
-        _toast.value = text
-        toastJob?.cancel()
-        toastJob = viewModelScope.launch {
-            delay(durationMs)
-            _toast.value = null
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            _toast.value = text
+            toastJob?.cancel()
+            toastJob = launch {
+                delay(durationMs)
+                _toast.value = null
+            }
         }
     }
 
@@ -2924,7 +2939,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val cur = _selectedIndex.value.coerceIn(0, count - 1)
                     _selectedIndex.value = (cur - 1 + count) % count
                 } else if (screen is S40Screen.FmRadio) {
-                    tuneFm(-0.1f)
+                    stepRadioStation(-1)
                 }
                 // Intentionally ignore Left on vertical lists so selection stays crisp and predictable.
             }
@@ -2935,14 +2950,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val cur = _selectedIndex.value.coerceIn(0, count - 1)
                     _selectedIndex.value = (cur + 1) % count
                 } else if (screen is S40Screen.FmRadio) {
-                    tuneFm(+0.1f)
+                    stepRadioStation(+1)
                 }
                 // Intentionally ignore Right on vertical lists so selection stays crisp and predictable.
             }
             S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4, S40Key.NUM_5 -> {
                 if (screen is S40Screen.FmRadio) {
                     val idx = (key.label.toIntOrNull() ?: 1) - 1
-                    selectFmPreset(idx)
+                    selectRadioPreset(idx)
                 }
             }
             S40Key.SOFT_RIGHT -> navigateBack()
@@ -3483,7 +3498,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             durationSeconds = 0
         )
         nextCallParticipantId = 2
-        _dialBuffer.value = ""
+        if (_mediaState.value.isPlaying || _mediaState.value.fmPlaying || _mediaState.value.fmBuffering) {
+            stopMusic()
+        }
         callSessionJob?.cancel()
         _inCall.value = InCallState(
             number = cleanNum,
@@ -4786,10 +4803,68 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
 
+    private fun syncConnectivityToOs(st: S40Settings = settings.value) {
+        val ctx = getApplication<Application>()
+        val realBt = com.example.engine.S40SystemActions.isDeviceBluetoothOn(ctx)
+        val realWifi = com.example.engine.S40SystemActions.isDeviceWifiEnabled(ctx)
+        val radio = _radioState.value
+        NokiaNativeBridge.connSyncState(
+            bluetoothOn = realBt ?: st.bluetoothOn,
+            bluetoothVisible = st.bluetoothVisible,
+            bluetoothName = st.bluetoothName,
+            wifiEnabled = realWifi ?: radio.hasWifi,
+            wifiConnected = radio.hasWifi,
+            hotspotOn = st.wifiHotspotOn,
+            hotspotSsid = st.wifiHotspotSsid,
+            hotspotSecurity = st.wifiHotspotSecurity,
+            mobileDataEnabled = st.mobileDataEnabled,
+            flightMode = st.flightMode || radio.isAirplaneMode,
+            usbMode = st.usbMode,
+            locationEnabled = st.locationEnabled
+        )
+    }
+
     fun toggleBluetooth() {
-        val next = !settings.value.bluetoothOn
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        val realBt = com.example.engine.S40SystemActions.isDeviceBluetoothOn(ctx)
+        val curOn = realBt ?: st.bluetoothOn
+        if (!curOn && NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.BLUETOOTH, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        val opened = com.example.engine.S40SystemActions.openBluetoothSettings(ctx)
+        val next = !curOn
         setSetting("bluetooth_on", next.toString())
-        showToast(if (next) "Bluetooth switched on" else "Bluetooth switched off")
+        syncConnectivityToOs(st.copy(bluetoothOn = next))
+        showToast(if (opened) "Bluetooth settings opened" else if (next) "Bluetooth switched on" else "Bluetooth switched off")
+    }
+
+    fun openWifiControlPanel() {
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.WIFI, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        val opened = com.example.engine.S40SystemActions.openWifiSettings(ctx)
+        showToast(if (opened) "Wi-Fi panel opened" else "Wi-Fi unavailable")
+    }
+
+    fun openFlightModeSettings() {
+        val ctx = getApplication<Application>()
+        val next = !settings.value.flightMode
+        setSetting("flight_mode", next.toString())
+        com.example.engine.S40SystemActions.openAirplaneModeSettings(ctx)
+        showToast(if (next) "Flight mode on" else "Flight mode off")
+    }
+
+    fun openLocationControlPanel() {
+        val ctx = getApplication<Application>()
+        val opened = com.example.engine.S40SystemActions.openLocationSettings(ctx)
+        if (!opened) showToast("Location settings unavailable")
     }
 
     fun toggleBluetoothVisibility() {
@@ -4799,20 +4874,46 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun toggleWifiHotspot() {
-        val next = !settings.value.wifiHotspotOn
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (!st.wifiHotspotOn) {
+            when (NokiaNativeBridge.connCanEnableHotspot(flightOn, st.wifiHotspotSsid, st.wifiHotspotPassword, st.wifiHotspotSecurity)) {
+                NokiaNativeBridge.ConnectivityPolicyResult.ERR_FLIGHT_MODE -> {
+                    showToast("Turn off Flight mode first")
+                    return
+                }
+                NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_SSID -> {
+                    showToast("Enter valid hotspot name")
+                    return
+                }
+                NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_PASSWORD -> {
+                    showToast("Password min. 8 chars")
+                    return
+                }
+                else -> {}
+            }
+        }
+        val opened = com.example.engine.S40SystemActions.openTetherOrHotspotSettings(ctx)
+        val next = !st.wifiHotspotOn
         setSetting("wifi_hotspot_on", next.toString())
-        showToast(if (next) "Wi-Fi hotspot active" else "Wi-Fi hotspot off")
+        syncConnectivityToOs(st.copy(wifiHotspotOn = next))
+        showToast(if (opened) "Hotspot settings opened" else if (next) "Wi-Fi hotspot active" else "Wi-Fi hotspot off")
     }
 
     fun toggleMobileData() {
         val st = settings.value
-        if (st.flightMode) {
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.MOBILE_DATA, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
             showToast("Turn off Flight mode first")
             return
         }
+        val opened = com.example.engine.S40SystemActions.openMobileDataSettings(ctx)
         val next = !st.mobileDataEnabled
         setSetting("mobile_data_enabled", next.toString())
-        showToast(if (next) "Mobile data enabled" else "Mobile data disabled")
+        syncConnectivityToOs(st.copy(mobileDataEnabled = next))
+        showToast(if (opened) "Data panel opened" else if (next) "Mobile data enabled" else "Mobile data disabled")
     }
 
     fun showDeviceStorageInfo() {
@@ -4837,8 +4938,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun cycleHotspotSecurity() {
-        val modes = listOf("WPA2-PSK", "WPA-PSK", "Open")
-        val next = modes[(modes.indexOf(settings.value.wifiHotspotSecurity) + 1) % modes.size]
+        val next = NokiaNativeBridge.connCycleHotspotSecurity(settings.value.wifiHotspotSecurity)
         setSetting("wifi_hotspot_security", next)
     }
 
@@ -5089,7 +5189,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showDialog(
             S40Dialog(
                 title = fieldLabel.ifBlank { "Enter text" },
-                message = "Type using Nokia keypad:",
+                message = "",
                 isInput = true,
                 isPassword = isPasswordField,
                 inputLabel = if (isPasswordField) "Password" else "Text",
@@ -5189,40 +5289,176 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Tab closed", 900L)
     }
 
-    fun recordBrowserDownload(fileName: String, url: String, mimeType: String, sizeBytes: Long) = viewModelScope.launch {
-        val safeName = fileName.ifBlank { "download.bin" }
+    fun recordBrowserDownload(
+        fileName: String,
+        url: String,
+        mimeType: String,
+        sizeBytes: Long,
+        referer: String = "",
+        userAgent: String = ""
+    ) = viewModelScope.launch {
+        val rawUrl = url.trim()
         val safeMime = mimeType.ifBlank { "application/octet-stream" }
-        val lower = url.trim().lowercase(Locale.US)
-        if (!lower.startsWith("https://")) {
+        val safeName = fileName.ifBlank { "download.bin" }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val lower = rawUrl.lowercase(Locale.US)
+        val ctx = getApplication<Application>()
+
+        if (lower.startsWith("blob_error:")) {
+            val code = lower.removePrefix("blob_error:").substringBefore('|')
+            val statusLabel = when (code) {
+                "too_large" -> "Blob > 12 MB limit"
+                "timeout" -> "Blob download timed out"
+                "js_disabled" -> "Enable JS for blob download"
+                else -> "Blob download failed"
+            }
             repository.insertBrowserDownload(
                 BrowserDownloadEntity(
                     fileName = safeName,
-                    url = url,
+                    url = rawUrl.substringAfter('|', missingDelimiterValue = "blob:"),
                     mimeType = safeMime,
                     sizeBytes = sizeBytes.coerceAtLeast(0L),
-                    status = "Blocked (non-HTTPS)"
+                    status = statusLabel
                 )
             )
-            showToast("Download blocked: HTTPS required")
+            showToast(statusLabel)
             return@launch
         }
-        val ctx = getApplication<Application>()
+
+        if (lower.startsWith("blob:")) {
+            repository.insertBrowserDownload(
+                BrowserDownloadEntity(
+                    fileName = safeName,
+                    url = rawUrl,
+                    mimeType = safeMime,
+                    sizeBytes = sizeBytes.coerceAtLeast(0L),
+                    status = "Blob download failed"
+                )
+            )
+            showToast("Blob download failed")
+            return@launch
+        }
+
+        if (lower.startsWith("data:")) {
+            showToast("Saving $safeName...", 1200L)
+            val savedData = withContext(Dispatchers.IO) {
+                runCatching {
+                    val comma = rawUrl.indexOf(',')
+                    if (comma <= 5) return@runCatching null
+                    val meta = rawUrl.substring(5, comma)
+                    val payload = rawUrl.substring(comma + 1)
+                    val resolvedMime = meta.substringBefore(';').ifBlank { safeMime }
+                    val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                        android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                    } else {
+                        java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                    }
+                    if (bytes.size > 16 * 1024 * 1024) return@runCatching null
+                    val guessedName = if (safeName == "download" || safeName == "download.bin") {
+                        android.webkit.URLUtil.guessFileName("download", null, resolvedMime)
+                    } else safeName
+                    val folder = FileStorageEngine.inferFolder(guessedName, resolvedMime)
+                    val dir = FileStorageEngine.folderDir(ctx, folder)
+                    val dest = FileStorageEngine.uniqueFile(dir, guessedName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+                    dest.writeBytes(bytes)
+                    Triple(dest, folder, resolvedMime)
+                }.getOrNull()
+            }
+            if (savedData == null) {
+                showToast("Download failed: $safeName")
+                return@launch
+            }
+            val (savedFile, folder, finalMime) = savedData
+            val kb = ((savedFile.length().coerceAtLeast(0L) + 1023L) / 1024L).toInt().coerceAtLeast(1)
+            val entity = FileItemEntity(
+                name = savedFile.name,
+                folder = folder,
+                storage = "Phone",
+                mimeType = finalMime,
+                sizeKb = kb,
+                resourceKey = savedFile.absolutePath,
+                contentText = ""
+            )
+            repository.addFile(entity)
+            repository.insertBrowserDownload(
+                BrowserDownloadEntity(
+                    fileName = savedFile.name,
+                    url = "data:$finalMime",
+                    mimeType = finalMime,
+                    sizeBytes = savedFile.length().coerceAtLeast(0L),
+                    status = "Completed"
+                )
+            )
+            _storageRevision.value++
+            when {
+                savedFile.name.endsWith(".jar", ignoreCase = true) -> installJarFile(entity)
+                savedFile.name.endsWith(".jad", ignoreCase = true) -> installJadFile(entity)
+                else -> showToast("Downloaded ${savedFile.name}")
+            }
+            return@launch
+        }
+
+        val isHttps = lower.startsWith("https://")
+        if (!isHttps) {
+            repository.insertBrowserDownload(
+                BrowserDownloadEntity(
+                    fileName = safeName,
+                    url = rawUrl,
+                    mimeType = safeMime,
+                    sizeBytes = sizeBytes.coerceAtLeast(0L),
+                    status = "Blocked (HTTPS only)"
+                )
+            )
+            showToast("Download blocked: app requires HTTPS")
+            return@launch
+        }
+
         showToast("Downloading $safeName...", 1200L)
+        var failReason = "Failed"
         val result = withContext(Dispatchers.IO) {
             runCatching {
+                val effectiveUa = userAgent.ifBlank { com.example.engine.BrowserEnvironment.realDeviceUserAgent(ctx) }
+                val cookies = runCatching {
+                    android.webkit.CookieManager.getInstance().getCookie(rawUrl).orEmpty()
+                }.getOrDefault("")
                 val client = okhttp3.OkHttpClient.Builder()
                     .followRedirects(true)
-                    .followSslRedirects(false)
+                    .followSslRedirects(true)
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
-                val req = okhttp3.Request.Builder().url(url).build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body ?: return@use null
-                    val resolvedMime = body.contentType()?.toString()?.substringBefore(';') ?: safeMime
-                    val folder = FileStorageEngine.inferFolder(safeName, resolvedMime)
+                val reqBuilder = okhttp3.Request.Builder()
+                    .url(rawUrl)
+                    .header("User-Agent", effectiveUa)
+                    .header("Accept", "*/*")
+                if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
+                if (referer.startsWith("https://", ignoreCase = true) || referer.startsWith("http://", ignoreCase = true)) {
+                    reqBuilder.header("Referer", referer)
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.request.url.isHttps) {
+                        failReason = "Blocked (HTTP redirect)"
+                        return@use null
+                    }
+                    if (!resp.isSuccessful) {
+                        failReason = "HTTP ${resp.code}"
+                        return@use null
+                    }
+                    val body = resp.body ?: run {
+                        failReason = "Empty response"
+                        return@use null
+                    }
+                    val resolvedMime = body.contentType()?.toString()?.substringBefore(';')?.trim()
+                        ?.takeIf { it.isNotBlank() } ?: safeMime
+                    val cd = resp.header("Content-Disposition")
+                    val finalName = if (!cd.isNullOrBlank() || safeName == "download.bin" || safeName == "download") {
+                        android.webkit.URLUtil.guessFileName(resp.request.url.toString(), cd, resolvedMime)
+                            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            .ifBlank { safeName }
+                    } else safeName
+                    val folder = FileStorageEngine.inferFolder(finalName, resolvedMime)
                     val dir = FileStorageEngine.folderDir(ctx, folder)
-                    val dest = FileStorageEngine.uniqueFile(dir, safeName.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
-                    val maxBytes = 25L * 1024L * 1024L
+                    val dest = FileStorageEngine.uniqueFile(dir, finalName)
+                    val maxBytes = 50L * 1024L * 1024L
                     var written = 0L
                     body.byteStream().use { input ->
                         java.io.FileOutputStream(dest).use { output ->
@@ -5234,6 +5470,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                                 if (written > maxBytes) {
                                     output.flush()
                                     dest.delete()
+                                    failReason = "File > 50 MB"
                                     return@use null
                                 }
                                 output.write(buf, 0, read)
@@ -5242,19 +5479,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                     Triple(dest, folder, resolvedMime)
                 }
-            }.getOrNull()
+            }.getOrElse { ex ->
+                failReason = ex.javaClass.simpleName.ifBlank { "Network error" }
+                null
+            }
         }
         if (result == null) {
             repository.insertBrowserDownload(
                 BrowserDownloadEntity(
                     fileName = safeName,
-                    url = url,
+                    url = rawUrl,
                     mimeType = safeMime,
                     sizeBytes = sizeBytes.coerceAtLeast(0L),
-                    status = "Failed"
+                    status = failReason
                 )
             )
-            showToast("Download failed: $safeName")
+            showToast("Download failed ($failReason)")
             return@launch
         }
         val (savedFile, folder, finalMime) = result
@@ -5273,16 +5513,50 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.insertBrowserDownload(
             BrowserDownloadEntity(
                 fileName = savedFile.name,
-                url = url,
+                url = rawUrl,
                 mimeType = finalMime,
                 sizeBytes = actualBytes,
                 status = "Completed"
             )
         )
+        _storageRevision.value++
         when {
             savedFile.name.endsWith(".jar", ignoreCase = true) -> installJarFile(entity)
             savedFile.name.endsWith(".jad", ignoreCase = true) -> installJadFile(entity)
             else -> showToast("Downloaded ${savedFile.name}")
+        }
+    }
+
+    fun downloadBrowserUrl(rawUrl: String, label: String = "") {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) {
+            showToast("No downloadable link")
+            return
+        }
+        val guessed = android.webkit.URLUtil.guessFileName(
+            clean,
+            null,
+            null
+        ).ifBlank { label.take(32).ifBlank { "download.bin" } }
+        recordBrowserDownload(
+            fileName = guessed,
+            url = clean,
+            mimeType = "application/octet-stream",
+            sizeBytes = 0L,
+            referer = _browserUrl.value
+        )
+    }
+
+    fun retryBrowserDownload(item: BrowserDownloadEntity) {
+        viewModelScope.launch {
+            repository.deleteBrowserDownload(item)
+            recordBrowserDownload(
+                fileName = item.fileName,
+                url = item.url,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+                referer = _browserUrl.value
+            )
         }
     }
 
@@ -5479,7 +5753,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return@launch
         }
         val ctx = getApplication<Application>()
-        val oldRootDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, normOld, storage) }
+        val oldRootDir = withContext(Dispatchers.IO) {
+            FileStorageEngine.resolveRelDir(ctx, normOld, storage, createIfMissing = false)
+        }
         val renamed = withContext(Dispatchers.IO) {
             FileStorageEngine.renameFolderOnDisk(ctx, normOld, newName, storage)
         }
@@ -5519,15 +5795,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (clip.hasItem && clip.storage == storage && (clip.relPath == normOld || clip.relPath.startsWith("$normOld/"))) {
             clearFileClipboard()
         }
-        _storageRevision.value++
         onRenamedRelPath?.invoke(newRelPath)
+        _storageRevision.value++
         showToast("Renamed to '${renamed.name}'")
     }
 
-    fun deleteFolder(folderRelPath: String, storage: String = "Phone") = viewModelScope.launch {
+    fun deleteFolder(
+        folderRelPath: String,
+        storage: String = "Phone",
+        onDeleted: ((Boolean) -> Unit)? = null
+    ) = viewModelScope.launch {
         val norm = FileStorageEngine.sanitizeFolderPath(folderRelPath)
         if (norm.isBlank() || FileStorageEngine.isBuiltInFolder(norm)) {
             showToast("System folder cannot be deleted")
+            onDeleted?.invoke(false)
             return@launch
         }
         val ctx = getApplication<Application>()
@@ -5536,23 +5817,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             storageMatches(f.storage, storage) &&
                 (fFolder == norm || fFolder.startsWith("$norm/"))
         }
-        affected.forEach { f ->
-            if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == f.resourceKey) {
-                setSetting("custom_wallpaper_path", "")
-            }
-            if (_mediaState.value.activeMusicFileId == f.id) {
-                stopMusic()
-            }
-            repository.deleteFile(f)
+        if (affected.any { _mediaState.value.activeMusicFileId == it.id }) {
+            stopMusic()
         }
         val ok = withContext(Dispatchers.IO) {
             FileStorageEngine.deleteFolderOnDisk(ctx, norm, storage)
         }
-        val clip = _fileClipboard.value
-        if (clip.hasItem && clip.storage == storage && (clip.relPath == norm || clip.relPath.startsWith("$norm/"))) {
-            clearFileClipboard()
+        if (ok) {
+            affected.forEach { f ->
+                if (settings.value.customWallpaperPath.isNotBlank() && settings.value.customWallpaperPath == f.resourceKey) {
+                    setSetting("custom_wallpaper_path", "")
+                }
+                repository.deleteFile(f)
+            }
+            val clip = _fileClipboard.value
+            if (clip.hasItem && clip.storage == storage && (clip.relPath == norm || clip.relPath.startsWith("$norm/"))) {
+                clearFileClipboard()
+            }
         }
-        _storageRevision.value++
+        onDeleted?.invoke(ok)
+        if (ok) {
+            _storageRevision.value++
+        }
         showToast(if (ok) "Folder deleted" else "Could not delete folder")
     }
 
@@ -5747,7 +6033,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return@launch
         }
         val ctx = getApplication<Application>()
-        val oldDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, normSrc, srcStorage) }
+        val oldDir = withContext(Dispatchers.IO) {
+            FileStorageEngine.resolveRelDir(ctx, normSrc, srcStorage, createIfMissing = false)
+        }
         val newRel = withContext(Dispatchers.IO) {
             FileStorageEngine.syncNativeStorageRoots(ctx)
             NokiaNativeBridge.fsMoveEntry(srcStorage, normSrc, dstStorage, dstParentRelPath)
@@ -5757,7 +6045,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             onResult?.invoke(false)
             return@launch
         }
-        val newDir = withContext(Dispatchers.IO) { FileStorageEngine.resolveRelDir(ctx, newRel, dstStorage) }
+        val newDir = withContext(Dispatchers.IO) {
+            FileStorageEngine.resolveRelDir(ctx, newRel, dstStorage, createIfMissing = false)
+        }
         val oldPrefix = oldDir.absolutePath
         val newPrefix = newDir.absolutePath
         val affected = files.value.filter { f ->
@@ -5908,9 +6198,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Pasted to $destLabel")
     }
 
+    fun applyTheme(theme: S40ThemePreset, withMatchingWallpaper: Boolean = true) {
+        setSetting("theme", theme.id)
+        NokiaNativeBridge.themeSetActive(theme.id)
+        if (withMatchingWallpaper) {
+            val matchedId = NokiaNativeBridge.themeMatchingWallpaper(theme.id)
+            setSetting("wallpaper", matchedId)
+            setSetting("custom_wallpaper_path", "")
+            NokiaNativeBridge.themeSetActiveWallpaper(matchedId)
+            showToast("${theme.displayName} + wallpaper")
+        } else {
+            showToast("${theme.displayName} applied")
+        }
+    }
+
     fun applyPresetWallpaper(wallpaper: S40Wallpaper) {
         setSetting("wallpaper", wallpaper.id)
         setSetting("custom_wallpaper_path", "")
+        NokiaNativeBridge.themeSetActiveWallpaper(wallpaper.id)
         showToast("${wallpaper.displayName} applied")
     }
 
@@ -6106,10 +6411,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun stopMusic() {
         soundEngine.stopMelody()
+        NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
         _mediaState.value = _mediaState.value.copy(
             isPlaying = false,
             musicPaused = false,
             fmPlaying = false,
+            fmBuffering = false,
             musicPositionMs = 0,
             musicError = null
         )
@@ -6190,37 +6497,180 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _mediaState.value = _mediaState.value.copy(stereoWidening = next)
         showToast("Stereo widening ${if (next) "ON" else "OFF"}")
     }
+    fun currentRadioStation(): NokiaNativeBridge.RadioStation? {
+        val m = _mediaState.value
+        return m.radioStations.getOrNull(m.radioStationIndex)
+    }
+
+    fun ensureRadioStationsLoaded() {
+        val m = _mediaState.value
+        if (m.radioPresets.isEmpty()) {
+            val saved = com.example.engine.RadioDirectoryClient.loadPresets(getApplication())
+            if (saved.isNotEmpty()) {
+                _mediaState.value = _mediaState.value.copy(radioPresets = saved)
+            }
+        }
+        if (m.radioStations.isEmpty() && !m.radioLoadingStations) {
+            loadLiveRadioStations(countryCode = m.radioRegion, query = "")
+        }
+    }
+
+    fun refreshRadioStations() {
+        loadLiveRadioStations(countryCode = _mediaState.value.radioRegion, query = "")
+    }
+
+    fun loadLiveRadioStations(countryCode: String = "IN", query: String = "") {
+        if (_mediaState.value.radioLoadingStations) return
+        _mediaState.value = _mediaState.value.copy(
+            radioLoadingStations = true,
+            radioRegion = countryCode,
+            radioError = null
+        )
+        viewModelScope.launch {
+            val result = com.example.engine.RadioDirectoryClient.fetchLiveStations(
+                countryCode = countryCode,
+                query = query,
+                limit = 25
+            )
+            if (result.stations.isNotEmpty()) {
+                NokiaNativeBridge.radioSetStations(result.stations)
+                val syncedIdx = NokiaNativeBridge.radioCurrentIndex().coerceIn(0, result.stations.lastIndex)
+                _mediaState.value = _mediaState.value.copy(
+                    radioStations = result.stations,
+                    radioStationIndex = syncedIdx,
+                    radioLoadingStations = false,
+                    radioError = null
+                )
+            } else {
+                val msg = result.error ?: "No live stations found"
+                NokiaNativeBridge.radioSetLastError(msg)
+                _mediaState.value = _mediaState.value.copy(
+                    radioLoadingStations = false,
+                    radioError = msg
+                )
+                showToast(msg, 1800L)
+            }
+        }
+    }
+
+    fun startCurrentRadioStation() {
+        val station = currentRadioStation()
+        if (station == null) {
+            showToast("Loading live stations...", 1200L)
+            loadLiveRadioStations(countryCode = _mediaState.value.radioRegion, query = "")
+            return
+        }
+        if (!NokiaNativeBridge.radioIsValidStreamUrl(station.streamUrl, requireHttps = true)) {
+            val msg = "Blocked non-HTTPS radio stream"
+            NokiaNativeBridge.radioSetLastError(msg)
+            _mediaState.value = _mediaState.value.copy(fmPlaying = false, fmBuffering = false, radioError = msg)
+            showToast(msg)
+            return
+        }
+        val silent = settings.value.isSilent
+        val volPct = _mediaState.value.musicVolumePercent.coerceIn(0, 100)
+        NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_BUFFERING)
+        _mediaState.value = _mediaState.value.copy(
+            fmPlaying = true,
+            fmBuffering = true,
+            isPlaying = false,
+            musicPaused = false,
+            musicPositionMs = 0,
+            radioError = null
+        )
+        soundEngine.playRadioStream(
+            streamUrl = station.streamUrl,
+            volumePercent = volPct,
+            silent = silent,
+            onBuffering = {
+                NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_BUFFERING)
+                _mediaState.value = _mediaState.value.copy(fmPlaying = true, fmBuffering = true, radioError = null)
+            },
+            onPlaying = {
+                NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_PLAYING)
+                _mediaState.value = _mediaState.value.copy(fmPlaying = true, fmBuffering = false, radioError = null)
+            },
+            onError = { reason ->
+                NokiaNativeBridge.radioSetLastError(reason)
+                _mediaState.value = _mediaState.value.copy(
+                    fmPlaying = false,
+                    fmBuffering = false,
+                    radioError = reason
+                )
+                showToast(reason, 2000L)
+            }
+        )
+    }
+
     fun toggleFmRadio() {
         val m = _mediaState.value
-        if (m.fmPlaying) {
+        if (m.fmPlaying || m.fmBuffering) {
             soundEngine.stopMelody()
-            _mediaState.value = m.copy(fmPlaying = false)
+            NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
+            _mediaState.value = m.copy(fmPlaying = false, fmBuffering = false, radioError = null)
         } else {
-            soundEngine.playMusicPreview("synth_nordic")
-            _mediaState.value = m.copy(fmPlaying = true, isPlaying = false, musicPaused = false, musicPositionMs = 0)
+            startCurrentRadioStation()
         }
     }
-    fun tuneFm(delta: Float) {
-        val next = ((_mediaState.value.fmFrequency + delta).coerceIn(87.5f, 108.0f) * 10f).toInt() / 10f
-        _mediaState.value = _mediaState.value.copy(fmFrequency = next)
-    }
-    fun saveFmPreset() {
-        val freq = _mediaState.value.fmFrequency
-        if (freq !in _mediaState.value.fmPresets) {
-            _mediaState.value = _mediaState.value.copy(fmPresets = (_mediaState.value.fmPresets + freq).sorted())
-            showToast("Saved $freq MHz")
+
+    fun stepRadioStation(delta: Int) {
+        val m = _mediaState.value
+        if (m.radioStations.isEmpty()) {
+            ensureRadioStationsLoaded()
+            return
+        }
+        val next = NokiaNativeBridge.radioStepStation(delta).coerceIn(0, m.radioStations.lastIndex)
+        _mediaState.value = m.copy(radioStationIndex = next, radioError = null)
+        if (m.fmPlaying || m.fmBuffering) {
+            startCurrentRadioStation()
         } else {
-            showToast("$freq MHz already saved")
+            showToast(m.radioStations[next].name, 900L)
         }
     }
-    fun selectFmPreset(index: Int) {
-        val list = _mediaState.value.fmPresets
-        val freq = list.getOrNull(index) ?: return
-        _mediaState.value = _mediaState.value.copy(fmFrequency = freq)
-        showToast("Station ${index + 1}: $freq MHz", 900L)
+
+    fun toggleRadioPreset() {
+        val m = _mediaState.value
+        val cur = currentRadioStation() ?: run {
+            showToast("No station selected")
+            return
+        }
+        val exists = m.radioPresets.any { it.streamUrl.equals(cur.streamUrl, ignoreCase = true) }
+        val updated = if (exists) {
+            m.radioPresets.filterNot { it.streamUrl.equals(cur.streamUrl, ignoreCase = true) }
+        } else {
+            (m.radioPresets + cur).take(12)
+        }
+        com.example.engine.RadioDirectoryClient.savePresets(getApplication(), updated)
+        _mediaState.value = m.copy(radioPresets = updated)
+        showToast(if (exists) "Preset removed" else "Saved ${cur.name}")
     }
+
+    fun selectRadioPreset(index: Int) {
+        val m = _mediaState.value
+        val preset = m.radioPresets.getOrNull(index) ?: run {
+            showToast("No station saved on key ${index + 1}", 900L)
+            return
+        }
+        val existingIdx = m.radioStations.indexOfFirst { it.streamUrl.equals(preset.streamUrl, ignoreCase = true) }
+        val updatedList = if (existingIdx >= 0) m.radioStations else listOf(preset) + m.radioStations
+        val targetIdx = if (existingIdx >= 0) existingIdx else 0
+        NokiaNativeBridge.radioSetStations(updatedList)
+        NokiaNativeBridge.radioSelectStation(targetIdx)
+        _mediaState.value = m.copy(
+            radioStations = updatedList,
+            radioStationIndex = targetIdx,
+            radioError = null
+        )
+        if (m.fmPlaying || m.fmBuffering) {
+            startCurrentRadioStation()
+        } else {
+            showToast("Preset ${index + 1}: ${preset.name}", 900L)
+        }
+    }
+
     fun toggleFmLoudspeaker() {
         val next = !_mediaState.value.fmLoudspeaker
+        NokiaNativeBridge.radioSetLoudspeaker(next)
         _mediaState.value = _mediaState.value.copy(fmLoudspeaker = next)
         showToast(if (next) "Loudspeaker on" else "Headset audio")
     }
@@ -6962,14 +7412,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun setCalcOp(op: String) {
         val org = _organizerState.value
         if (org.calcDisplay == "Error") {
-            _organizerState.value = org.copy(calcDisplay = "0", calcPrev = null, calcOp = op, calcFresh = true)
+            _organizerState.value = org.copy(
+                calcDisplay = "0",
+                calcPrev = 0.0,
+                calcOp = op,
+                calcFresh = true,
+                calcLastExpr = ""
+            )
             return
         }
         val curVal = org.calcDisplay.toDoubleOrNull() ?: 0.0
         if (org.calcPrev != null && org.calcOp != null && !org.calcFresh) {
             val intermediate = computeCalcBinary(org.calcPrev, curVal, org.calcOp)
             if (intermediate.isNaN() || intermediate.isInfinite()) {
-                _organizerState.value = org.copy(calcDisplay = "Error", calcPrev = null, calcOp = null, calcFresh = true)
+                _organizerState.value = org.copy(
+                    calcDisplay = "Error",
+                    calcPrev = null,
+                    calcOp = null,
+                    calcFresh = true,
+                    calcLastExpr = ""
+                )
                 return
             }
             val fmt = formatCalcNumber(intermediate)
@@ -7012,16 +7474,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun applyCalcPercent() {
         val org = _organizerState.value
         val cur = org.calcDisplay.toDoubleOrNull() ?: return
-        val pctVal = if (org.calcPrev != null && (org.calcOp == "+" || org.calcOp == "-")) {
-            org.calcPrev * (cur / 100.0)
-        } else {
-            cur / 100.0
-        }
+        val pctVal = NokiaNativeBridge.calcEvaluatePercent(org.calcPrev, org.calcOp, cur)
         val fmt = formatCalcNumber(pctVal)
-        val expr = if (org.calcPrev == null) "${formatCalcNumber(cur)}% = $fmt" else org.calcLastExpr
+        val expr = when {
+            fmt == "Error" -> ""
+            org.calcPrev == null -> "${formatCalcNumber(cur)}% = $fmt"
+            else -> org.calcLastExpr
+        }
         _organizerState.value = org.copy(
             calcDisplay = fmt,
-            calcFresh = org.calcPrev == null,
+            calcFresh = org.calcPrev == null || fmt == "Error",
             calcLastExpr = expr,
             calcHistory = if (org.calcPrev == null && fmt != "Error") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
         )
@@ -7030,16 +7492,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun applyCalcUnary(fn: String) {
         val org = _organizerState.value
         val cur = org.calcDisplay.toDoubleOrNull() ?: return
-        val res = when (fn) {
-            "√" -> if (cur < 0.0) Double.NaN else kotlin.math.sqrt(cur)
-            "x²" -> cur * cur
-            "1/x" -> if (cur == 0.0) Double.NaN else 1.0 / cur
-            "+/−" -> -cur
-            else -> cur
-        }
+        val res = NokiaNativeBridge.calcEvaluateUnary(cur, fn)
         val fmt = formatCalcNumber(res)
         val expr = when {
-            fmt == "Error" || fn == "+/−" -> org.calcLastExpr
+            fmt == "Error" -> ""
+            fn == "+/−" -> org.calcLastExpr
             fn == "√" -> "√(${formatCalcNumber(cur)}) = $fmt"
             fn == "x²" -> "(${formatCalcNumber(cur)})² = $fmt"
             fn == "1/x" -> "1/(${formatCalcNumber(cur)}) = $fmt"
@@ -7047,7 +7504,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         _organizerState.value = org.copy(
             calcDisplay = fmt,
-            calcFresh = if (fn == "+/−") org.calcFresh else true,
+            calcFresh = if (fn == "+/−" && fmt != "Error") org.calcFresh else true,
             calcLastExpr = expr,
             calcHistory = if (fmt != "Error" && fn != "+/−") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
         )
@@ -7055,15 +7512,30 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun applyCalcMemory(action: String) {
         val org = _organizerState.value
-        val cur = org.calcDisplay.toDoubleOrNull() ?: 0.0
         when (action) {
             "M+" -> {
+                val cur = org.calcDisplay.toDoubleOrNull() ?: run {
+                    showToast("Cannot store Error", 1000L)
+                    return
+                }
                 val next = (org.calcMemory ?: 0.0) + cur
+                if (next.isNaN() || next.isInfinite()) {
+                    showToast("Memory overflow", 1000L)
+                    return
+                }
                 _organizerState.value = org.copy(calcMemory = next, calcFresh = true)
                 showToast("M = ${formatCalcNumber(next)}", 1100L)
             }
             "M-" -> {
+                val cur = org.calcDisplay.toDoubleOrNull() ?: run {
+                    showToast("Cannot store Error", 1000L)
+                    return
+                }
                 val next = (org.calcMemory ?: 0.0) - cur
+                if (next.isNaN() || next.isInfinite()) {
+                    showToast("Memory overflow", 1000L)
+                    return
+                }
                 _organizerState.value = org.copy(calcMemory = next, calcFresh = true)
                 showToast("M = ${formatCalcNumber(next)}", 1100L)
             }
@@ -7101,14 +7573,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    private fun computeCalcBinary(a: Double, b: Double, op: String): Double = when (op) {
-        "+" -> a + b
-        "-", "−" -> a - b
-        "×" -> a * b
-        "÷" -> if (b == 0.0) Double.NaN else a / b
-        "^" -> Math.pow(a, b)
-        else -> b
-    }
+    private fun computeCalcBinary(a: Double, b: Double, op: String): Double =
+        NokiaNativeBridge.calcEvaluateBinary(a, b, op)
 
     // Stopwatch & Timer
     fun toggleStopwatch() {
@@ -7708,18 +8174,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             "-" -> "−"
             else -> op
         }
-        fun formatCalcNumber(value: Double): String {
-            if (value.isNaN() || value.isInfinite()) return "Error"
-            val clean = if (value == 0.0) 0.0 else value
-            val abs = kotlin.math.abs(clean)
-            if (abs != 0.0 && (abs >= 1e10 || abs < 1e-6)) {
-                return String.format(Locale.US, "%.4e", clean)
-            }
-            if (clean % 1.0 == 0.0 && abs < Long.MAX_VALUE.toDouble()) {
-                return clean.toLong().toString()
-            }
-            return String.format(Locale.US, "%.8f", clean).trimEnd('0').trimEnd('.')
-        }
+        fun formatCalcNumber(value: Double): String = NokiaNativeBridge.calcFormatNumber(value)
 
         fun split24hToDialogTime(raw24h: String, is24h: Boolean): Pair<String, String> {
             val parts = raw24h.trim().split(':', '.')

@@ -397,4 +397,26 @@ class BrowserAndTorchFixesTest {
         )
         assertTrue(com.example.browser.NokiaBrowserFacade.openMailApp("https://mail.google.com/"))
     }
+
+    @Test
+    fun syncCurrentBrowserUrl_doesNotEmitLoadUrlEvent() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+
+        val initialSeq = vm.browserLoadUrlEvent.value.first
+        vm.syncCurrentBrowserUrl("https://www.google.com/search?q=nokia+112")
+        assertEquals("https://www.google.com/search?q=nokia+112", vm.browserUrl.value)
+        assertEquals("Passive redirect/URL sync must never trigger a WebView reload event", initialSeq, vm.browserLoadUrlEvent.value.first)
+
+        vm.syncCurrentBrowserUrl("https://www.google.com/search?q=nokia+112&sei=abc123")
+        assertEquals("https://www.google.com/search?q=nokia+112&sei=abc123", vm.browserUrl.value)
+        assertEquals(initialSeq, vm.browserLoadUrlEvent.value.first)
+
+        vm.setBrowserUrl("https://en.wikipedia.org")
+        assertEquals("https://en.wikipedia.org", vm.browserUrl.value)
+        assertEquals(initialSeq + 1, vm.browserLoadUrlEvent.value.first)
+        assertEquals("https://en.wikipedia.org", vm.browserLoadUrlEvent.value.second)
+    }
 }

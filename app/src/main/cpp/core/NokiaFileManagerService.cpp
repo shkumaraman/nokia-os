@@ -527,6 +527,7 @@ bool NokiaFileManagerService::moveEntry(
     if (ec) return false;
 
     fs::remove_all(fs::path(absSrc), ec);
+    if (ec) return false;
     outDestRelPath = joinRel(normDstParent, finalName);
     return true;
 }

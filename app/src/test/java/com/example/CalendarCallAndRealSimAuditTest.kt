@@ -152,7 +152,7 @@ class CalendarCallAndRealSimAuditTest {
                 events = emptyList(),
                 isMusicPlaying = false,
                 isFmPlaying = false,
-                fmFreq = 98.3f,
+                fmStationName = "",
                 unreadCount = 0,
                 simInfo = DeviceSimInfo(DeviceSimStatus.NO_SIM, "Insert SIM"),
                 onOpenShortcut = {},

@@ -647,13 +647,19 @@ fun S40BootOverlay(
                 .background(Color.White),
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                painter = painterResource(id = frames[frameIdx.coerceIn(0, frames.lastIndex)]),
-                contentDescription = "Nokia Connecting People handshake animation",
-                contentScale = ContentScale.FillWidth,
-                alignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize()
-            )
+            androidx.compose.animation.Crossfade(
+                targetState = frameIdx.coerceIn(0, frames.lastIndex),
+                animationSpec = tween(durationMillis = 150),
+                label = "nokia_handshake_frame"
+            ) { idx ->
+                Image(
+                    painter = painterResource(id = frames[idx]),
+                    contentDescription = "Nokia Connecting People handshake animation",
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         return
     }

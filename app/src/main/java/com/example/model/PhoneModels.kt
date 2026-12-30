@@ -2,6 +2,7 @@ package com.example.model
 
 import androidx.compose.ui.graphics.Color
 import com.example.R
+import com.example.nativeos.NokiaNativeBridge
 
 enum class S40Key(
     val label: String,
@@ -213,8 +214,20 @@ enum class S40ThemePreset(
         standbyClockColor = Color.White
     );
 
+    val isDark: Boolean
+        get() = NokiaNativeBridge.themePaletteForId(id).isDark
+
+    val matchingWallpaperId: String
+        get() = NokiaNativeBridge.themeMatchingWallpaper(id)
+
+    val matchingWallpaper: S40Wallpaper
+        get() = S40Wallpaper.fromId(matchingWallpaperId)
+
     companion object {
-        fun fromId(id: String): S40ThemePreset = entries.find { it.id == id } ?: NOKIA_BLUE
+        fun fromId(id: String): S40ThemePreset {
+            val resolved = NokiaNativeBridge.themeResolveId(id)
+            return entries.find { it.id == resolved } ?: NOKIA_BLUE
+        }
     }
 }
 
@@ -222,10 +235,14 @@ enum class S40Wallpaper(val id: String, val displayName: String, val drawableRes
     NOKIA_BLUE("nokia_blue", "Blue Silk Wave", R.drawable.wallpaper_nokia_blue_1798476218116),
     XPRESS_RED("xpress_red", "Red Soundwave", R.drawable.wallpaper_xpress_red_1798476216916),
     EMERALD_SILK("emerald_silk", "Emerald Silk", R.drawable.wallpaper_emerald_silk_1798476232432),
-    GRAPHITE_SILVER("graphite_silver", "Brushed Titanium", R.drawable.wallpaper_graphite_silver_1798476234235);
+    GRAPHITE_SILVER("graphite_silver", "Brushed Titanium", R.drawable.wallpaper_graphite_silver_1798476234235),
+    WARM_AMBER("warm_amber", "Sunset Amber", R.drawable.wallpaper_sunset_amber_1798605570943);
 
     companion object {
-        fun fromId(id: String): S40Wallpaper = entries.find { it.id == id } ?: NOKIA_BLUE
+        fun fromId(id: String): S40Wallpaper {
+            val resolved = NokiaNativeBridge.themeResolveId(id)
+            return entries.find { it.id == resolved } ?: NOKIA_BLUE
+        }
     }
 }
 

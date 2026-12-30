@@ -1,13 +1,19 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,14 +35,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AlarmEntity
@@ -523,7 +536,7 @@ fun NoteEditScreen(
         com.example.ui.S40TextEditorField(
             state = activeState,
             label = "Note",
-            placeholder = "Type note using keypad...",
+            placeholder = "Write note...",
             theme = settings.theme,
             focused = true,
             singleLine = false,
@@ -549,185 +562,286 @@ fun CalculatorScreen(
         else -> " "
     }
     val displayFontSize = when {
-        org.calcDisplay.length > 10 -> 20.sp
-        org.calcDisplay.length > 8 -> 23.sp
-        else -> 27.sp
+        org.calcDisplay.length > 11 -> 17.sp
+        org.calcDisplay.length > 9 -> 20.sp
+        org.calcDisplay.length > 7 -> 23.sp
+        else -> 26.sp
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(settings.theme.screenBg)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-            .testTag("calculator_screen"),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+            .testTag("calculator_screen")
     ) {
-        // LCD readout
+        val compact = maxHeight < 210.dp
+        val padSize = minOf(maxWidth - 18.dp, maxHeight - (if (compact) 72.dp else 82.dp))
+            .coerceIn(90.dp, 128.dp)
+        val lcdVerticalPad = if (compact) 5.dp else 7.dp
+
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFFE3EEF8))
-                .border(1.2.dp, settings.theme.accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Compact LCD readout
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFFE3EEF8))
+                    .border(1.dp, Color(0xFF2563EB).copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                    .padding(horizontal = 10.dp, vertical = lcdVerticalPad),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                if (org.calcMemory != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (org.calcMemory != null) {
+                        Text(
+                            text = "M",
+                            fontSize = 9.sp,
+                            fontFamily = S40Mono,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFF1D4ED8))
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.size(1.dp))
+                    }
                     Text(
-                        text = "M",
-                        fontSize = 10.sp,
+                        text = exprLine,
+                        fontSize = 10.5.sp,
                         fontFamily = S40Mono,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(settings.theme.accent)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                        color = Color(0xFF3E6084),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End
                     )
-                } else {
-                    Spacer(Modifier.size(1.dp))
                 }
                 Text(
-                    text = exprLine,
-                    fontSize = 11.5.sp,
+                    text = org.calcDisplay,
+                    fontSize = displayFontSize,
                     fontFamily = S40Mono,
-                    color = Color(0xFF456789),
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0A1D33),
+                    textAlign = TextAlign.End,
                     maxLines = 1,
-                    textAlign = TextAlign.End
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
+
+            // Compact Nokia-blue brushed metallic squircle Navi Ring matching PhoneShell DPadCluster
+            CalcNaviPad(
+                activeOp = org.calcOp,
+                size = padSize,
+                hapticEnabled = settings.hapticFeedback,
+                onOperator = onOperator,
+                onEquals = onEquals
+            )
+
             Text(
-                text = org.calcDisplay,
-                fontSize = displayFontSize,
-                fontFamily = S40Mono,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF0A1D33),
-                textAlign = TextAlign.End,
+                text = "0–9 Digits • * Decimal • # Equals",
+                fontSize = 9.5.sp,
+                color = settings.theme.textSecondary,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
-                modifier = Modifier.fillMaxWidth()
+                overflow = TextOverflow.Ellipsis
             )
         }
-
-        // Classic Nokia square D-pad operator cross: no arrows, direct +, −, ×, ÷, =
-        val btnSize = 48.dp
-        val gap = 6.dp
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(gap)
-        ) {
-            // Top square: +
-            CalcSquareButton(
-                symbol = "+",
-                active = org.calcOp == "+",
-                accent = settings.theme.accent,
-                bg = settings.theme.softkeyBgTop,
-                borderColor = settings.theme.dividerColor,
-                textColor = settings.theme.textPrimary,
-                size = btnSize,
-                tag = "calc_btn_plus",
-                onClick = { onOperator("+") }
-            )
-            // Middle row: ÷  [=]  ×
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CalcSquareButton(
-                    symbol = "÷",
-                    active = org.calcOp == "÷",
-                    accent = settings.theme.accent,
-                    bg = settings.theme.softkeyBgTop,
-                    borderColor = settings.theme.dividerColor,
-                    textColor = settings.theme.textPrimary,
-                    size = btnSize,
-                    tag = "calc_btn_div",
-                    onClick = { onOperator("÷") }
-                )
-                CalcSquareButton(
-                    symbol = "=",
-                    active = true,
-                    accent = settings.theme.accent,
-                    bg = settings.theme.accent,
-                    borderColor = settings.theme.accent,
-                    textColor = Color.White,
-                    size = btnSize,
-                    tag = "calc_btn_equals",
-                    onClick = onEquals
-                )
-                CalcSquareButton(
-                    symbol = "×",
-                    active = org.calcOp == "×",
-                    accent = settings.theme.accent,
-                    bg = settings.theme.softkeyBgTop,
-                    borderColor = settings.theme.dividerColor,
-                    textColor = settings.theme.textPrimary,
-                    size = btnSize,
-                    tag = "calc_btn_mul",
-                    onClick = { onOperator("×") }
-                )
-            }
-            // Bottom square: −
-            CalcSquareButton(
-                symbol = "−",
-                active = org.calcOp == "-",
-                accent = settings.theme.accent,
-                bg = settings.theme.softkeyBgTop,
-                borderColor = settings.theme.dividerColor,
-                textColor = settings.theme.textPrimary,
-                size = btnSize,
-                tag = "calc_btn_minus",
-                onClick = { onOperator("-") }
-            )
-        }
-
-        Text(
-            text = "0–9 Digits • * Decimal • # Equals",
-            fontSize = 10.5.sp,
-            color = settings.theme.textSecondary,
-            textAlign = TextAlign.Center
-        )
     }
 }
 
 @Composable
-private fun CalcSquareButton(
-    symbol: String,
-    active: Boolean,
-    accent: Color,
-    bg: Color,
-    borderColor: Color,
-    textColor: Color,
-    size: androidx.compose.ui.unit.Dp,
-    tag: String,
-    onClick: () -> Unit
+private fun CalcNaviPad(
+    activeOp: String?,
+    size: Dp,
+    hapticEnabled: Boolean,
+    onOperator: (String) -> Unit,
+    onEquals: () -> Unit
 ) {
-    val shape = RoundedCornerShape(6.dp)
+    val haptic = LocalHapticFeedback.current
+    val outerRadius = (size * 0.25f).coerceIn(20.dp, 30.dp)
+    val ringRadius = (size * 0.22f).coerceIn(17.dp, 26.dp)
+    val centerRadius = (size * 0.14f).coerceIn(12.dp, 18.dp)
+    val symbolSize = (size.value * 0.155f).coerceIn(14f, 19f).sp
+
+    // Recessed navy well matching phone D-pad housing
     Box(
         modifier = Modifier
             .size(size)
-            .clip(shape)
-            .background(if (active) accent else bg)
-            .border(
-                width = if (active) 1.5.dp else 1.2.dp,
-                color = if (active) accent else borderColor.copy(alpha = 0.9f),
-                shape = shape
+            .clip(RoundedCornerShape(outerRadius))
+            .background(Color(0xFF071324))
+            .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.25f), RoundedCornerShape(outerRadius))
+            .padding(3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Brushed Nokia-blue metallic squircle ring
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(ringRadius))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF93C5FD),
+                            Color(0xFF3B82F6),
+                            Color(0xFF1E3A8A),
+                            Color(0xFF60A5FA)
+                        )
+                    )
+                )
+                .border(0.8.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(ringRadius))
+                .padding(1.dp)
+        ) {
+            // Top: +
+            CalcRingZone(
+                symbol = "+",
+                active = activeOp == "+",
+                fontSize = symbolSize,
+                hapticEnabled = hapticEnabled,
+                tag = "calc_btn_plus",
+                onClick = { onOperator("+") },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(0.68f)
+                    .fillMaxHeight(0.28f)
+            )
+            // Bottom: −
+            CalcRingZone(
+                symbol = "−",
+                active = activeOp == "-",
+                fontSize = symbolSize,
+                hapticEnabled = hapticEnabled,
+                tag = "calc_btn_minus",
+                onClick = { onOperator("-") },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.68f)
+                    .fillMaxHeight(0.28f)
+            )
+            // Left: ÷
+            CalcRingZone(
+                symbol = "÷",
+                active = activeOp == "÷",
+                fontSize = symbolSize,
+                hapticEnabled = hapticEnabled,
+                tag = "calc_btn_div",
+                onClick = { onOperator("÷") },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth(0.28f)
+                    .fillMaxHeight(0.68f)
+            )
+            // Right: ×
+            CalcRingZone(
+                symbol = "×",
+                active = activeOp == "×",
+                fontSize = symbolSize,
+                hapticEnabled = hapticEnabled,
+                tag = "calc_btn_mul",
+                onClick = { onOperator("×") },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxWidth(0.28f)
+                    .fillMaxHeight(0.68f)
+            )
+
+            // Center glossy deep-blue rounded-square = key inset inside the ring
+            val centerInteraction = remember { MutableInteractionSource() }
+            val centerPressed by centerInteraction.collectIsPressedAsState()
+            val centerScale by animateFloatAsState(
+                targetValue = if (centerPressed) 0.92f else 1f,
+                animationSpec = spring(stiffness = 780f),
+                label = "calc_eq_scale"
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxSize(0.46f)
+                    .scale(centerScale)
+                    .clip(RoundedCornerShape(centerRadius))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (centerPressed) {
+                                listOf(Color(0xFF2563EB), Color(0xFF0F2557))
+                            } else {
+                                listOf(Color(0xFF1D4ED8), Color(0xFF0B1C3D))
+                            }
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = Color(0xFFBFDBFE).copy(alpha = if (centerPressed) 0.85f else 0.45f),
+                        shape = RoundedCornerShape(centerRadius)
+                    )
+                    .testTag("calc_btn_equals")
+                    .clickable(
+                        interactionSource = centerInteraction,
+                        indication = null
+                    ) {
+                        if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onEquals()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "=",
+                    fontSize = (size.value * 0.175f).coerceIn(15f, 22f).sp,
+                    fontFamily = S40Mono,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalcRingZone(
+    symbol: String,
+    active: Boolean,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    hapticEnabled: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val highlight = active || pressed
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (highlight) Color(0xFFE0F2FE).copy(alpha = if (pressed) 0.45f else 0.30f)
+                else Color.Transparent
             )
             .testTag(tag)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null
+            ) {
+                if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = symbol,
-            fontSize = 20.sp,
+            fontSize = fontSize,
             fontFamily = S40Mono,
             fontWeight = FontWeight.Bold,
-            color = if (active) Color.White else textColor
+            color = if (highlight) Color(0xFF06162E) else Color.White
         )
     }
 }

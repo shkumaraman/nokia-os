@@ -1,8 +1,14 @@
 #include "../core/NokiaAccessibility.hpp"
+#include "../core/NokiaCalculatorService.hpp"
 #include "../core/NokiaClipboard.hpp"
+#include "../core/NokiaConnectivityService.hpp"
 #include "../core/NokiaDisplayEngine.hpp"
+#include "../core/NokiaInputService.hpp"
 #include "../core/NokiaOsCore.hpp"
+#include "../core/NokiaProfileService.hpp"
+#include "../core/NokiaRadioService.hpp"
 #include "../core/NokiaTextEditor.hpp"
+#include "../core/NokiaThemeService.hpp"
 #include "../hal/nokia_platform_services.h"
 
 #include <cassert>
@@ -10,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -549,6 +556,127 @@ int main() {
         nokia::JvmClassFile badParsed;
         assert(!nokia::NokiaJvmCore::parseClassFile(badCls.data(), badCls.size(), badParsed, parseErr));
     }
+
+    // Nokia S40 OS Live Radio Service (Pure C++20)
+    assert(nokia::NokiaOsCore::radioIsValidStreamUrl("https://stream.example.com/live.mp3", true));
+    assert(!nokia::NokiaOsCore::radioIsValidStreamUrl("http://stream.example.com/live.mp3", true));
+    assert(nokia::NokiaOsCore::radioIsValidStreamUrl("http://stream.example.com/live.mp3", false));
+    assert(!nokia::NokiaOsCore::radioIsValidStreamUrl("javascript:alert(1)", true));
+    const std::string radioApiUrl = nokia::NokiaOsCore::radioBuildApiSearchUrl(
+        "https://de1.api.radio-browser.info/",
+        "IN",
+        "hindi news",
+        20
+    );
+    assert(radioApiUrl.find("https://de1.api.radio-browser.info/json/stations/search?") == 0);
+    assert(radioApiUrl.find("is_https=true") != std::string::npos);
+    assert(radioApiUrl.find("countrycode=IN") != std::string::npos);
+    assert(radioApiUrl.find("name=hindi%20news") != std::string::npos);
+    assert(radioApiUrl.find("limit=20") != std::string::npos);
+
+    core.radioSetStations({
+        { "st-1", "Vividh Bharati", "India", "MP3", "https://stream.example.com/one.mp3", 128 },
+        { "st-bad", "Insecure", "India", "MP3", "http://stream.example.com/insecure.mp3", 64 },
+        { "st-2", "AIR FM Gold", "India", "AAC", "https://stream.example.com/two.aac", 96 }
+    });
+    assert(core.radioStationCount() == 2); // insecure HTTP stream filtered out
+    assert(core.radioCurrentIndex() == 0);
+    assert(core.radioCurrentStation().id == "st-1");
+    assert(core.radioStepStation(1) == 1);
+    assert(core.radioCurrentStation().id == "st-2");
+    assert(core.radioStepStation(1) == 0);
+    assert(core.radioStepStation(-1) == 1);
+    core.radioClearStations();
+    assert(core.radioStationCount() == 0);
+
+    // Nokia S40 OS Calculator Service (Pure C++20)
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(7.0, 5.0, "+") - 12.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(9.0, 4.0, "-") - 5.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(6.0, 7.0, "\xC3\x97") - 42.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(20.0, 4.0, "\xC3\xB7") - 5.0) < 1e-9);
+    assert(std::isnan(nokia::NokiaOsCore::calcEvaluateBinary(5.0, 0.0, "\xC3\xB7")));
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(2.0, 8.0, "^") - 256.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateUnary(81.0, "\xE2\x88\x9A") - 9.0) < 1e-9);
+    assert(std::isnan(nokia::NokiaOsCore::calcEvaluateUnary(-1.0, "\xE2\x88\x9A")));
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateUnary(9.0, "x\xC2\xB2") - 81.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateUnary(4.0, "1/x") - 0.25) < 1e-9);
+    assert(std::isnan(nokia::NokiaOsCore::calcEvaluateUnary(0.0, "1/x")));
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluateUnary(5.0, "+/\xE2\x88\x92") - (-5.0)) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluatePercent(200.0, true, "+", 10.0) - 20.0) < 1e-9);
+    assert(std::fabs(nokia::NokiaOsCore::calcEvaluatePercent(200.0, true, "\xC3\x97", 10.0) - 0.1) < 1e-9);
+    assert(nokia::NokiaOsCore::calcFormatNumber(0.1 + 0.2) == "0.3");
+    assert(nokia::NokiaOsCore::calcFormatNumber(-0.0) == "0");
+    assert(nokia::NokiaOsCore::calcFormatNumber(std::numeric_limits<double>::quiet_NaN()) == "Error");
+
+    // Nokia S40 OS Theme & Wallpaper Service (Pure C++20)
+    assert(nokia::NokiaThemeService::resolveId("midnight_red") == "xpress_red");
+    assert(nokia::NokiaThemeService::resolveId("midnight_slate") == "xpress_red");
+    assert(nokia::NokiaThemeService::resolveId("sunset_amber") == "warm_amber");
+    assert(nokia::NokiaThemeService::resolveId("unknown_theme") == "nokia_blue");
+    assert(nokia::NokiaThemeService::matchingWallpaperId("warm_amber") == "warm_amber");
+    assert(nokia::NokiaThemeService::paletteForId("xpress_red").isDark);
+    assert(!nokia::NokiaThemeService::paletteForId("nokia_blue").isDark);
+    assert(nokia::NokiaThemeService::isStandbyScrimLight("black"));
+    assert(!nokia::NokiaThemeService::isStandbyScrimLight("white"));
+    core.themeSetActive("sunset_amber");
+    assert(core.themeActiveId() == "warm_amber");
+    core.themeSetActiveWallpaper("warm_amber");
+    assert(core.themeActiveWallpaperId() == "warm_amber");
+
+    // Nokia S40 OS Sound Profile Service (Pure C++20)
+    const auto silentProf = nokia::NokiaProfileService::defaultFor("silent");
+    assert(silentProf.ringVolume == 0 && !silentProf.vibratingAlert && silentProf.ringingType == "Silent");
+    const auto meetingProf = nokia::NokiaProfileService::defaultFor("meeting");
+    assert(meetingProf.ringVolume == 1 && meetingProf.vibratingAlert && meetingProf.ringingType == "Beep once");
+    const auto outdoorProf = nokia::NokiaProfileService::defaultFor("outdoor");
+    assert(outdoorProf.ringVolume == 5 && outdoorProf.keypadToneLevel == 3 && outdoorProf.vibratingAlert);
+    const auto pagerProf = nokia::NokiaProfileService::defaultFor("pager");
+    assert(pagerProf.ringVolume == 0 && pagerProf.vibratingAlert && pagerProf.warningTones);
+    const auto generalProf = nokia::NokiaProfileService::defaultFor("general");
+    assert(generalProf.ringVolume == 3 && generalProf.ringingType == "Ringing");
+
+    // Nokia S40 OS Multi-Tap & T9 Input Service (Pure C++20)
+    assert(nokia::NokiaInputService::nextMode(0) == 1);
+    assert(nokia::NokiaInputService::nextMode(4) == 0);
+    assert(nokia::NokiaInputService::badgeFor(0, "en") == "Abc");
+    assert(nokia::NokiaInputService::badgeFor(4, "hi") == "123");
+    assert(!nokia::NokiaInputService::badgeFor(0, "hi").empty());
+    const auto t9Nokia = nokia::NokiaInputService::t9Candidates("66542");
+    bool foundNokia = false;
+    for (const auto& w : t9Nokia) {
+        if (w == "nokia") foundNokia = true;
+    }
+    assert(foundNokia);
+    assert(nokia::NokiaInputService::charForMultiTap('2', 0, 0, "en") == "A");
+    assert(nokia::NokiaInputService::charForMultiTap('2', 1, 1, "en") == "b");
+    assert(nokia::NokiaInputService::charForMultiTap('2', 0, 4, "en") == "2");
+
+    // Nokia S40 OS Connectivity Service (Pure C++20)
+    assert(nokia::NokiaConnectivityService::canEnableBluetooth(false) == nokia::ConnectivityPolicyResult::ALLOW);
+    assert(nokia::NokiaConnectivityService::canEnableBluetooth(true) == nokia::ConnectivityPolicyResult::ERR_FLIGHT_MODE);
+    assert(nokia::NokiaConnectivityService::canEnableWifi(true) == nokia::ConnectivityPolicyResult::ERR_FLIGHT_MODE);
+    assert(nokia::NokiaConnectivityService::canEnableHotspot(false, "Nokia-112", "1234", "WPA2-PSK")
+           == nokia::ConnectivityPolicyResult::ERR_INVALID_PASSWORD);
+    assert(nokia::NokiaConnectivityService::canEnableHotspot(false, "Nokia-112", "12345678", "WPA2-PSK")
+           == nokia::ConnectivityPolicyResult::ALLOW);
+    assert(nokia::NokiaConnectivityService::canEnableHotspot(false, "Nokia-112", "", "Open")
+           == nokia::ConnectivityPolicyResult::ALLOW);
+    assert(nokia::NokiaConnectivityService::cycleHotspotSecurity("WPA2-PSK") == "WPA-PSK");
+    assert(nokia::NokiaConnectivityService::cycleHotspotSecurity("WPA-PSK") == "Open");
+    assert(nokia::NokiaConnectivityService::cycleHotspotSecurity("Open") == "WPA2-PSK");
+    assert(nokia::NokiaConnectivityService::normalizeUsbMode("File transfer") == "File storage");
+    nokia::NokiaConnectivityState cs{};
+    cs.bluetoothOn = true;
+    cs.wifiEnabled = true;
+    cs.wifiConnected = true;
+    cs.mobileDataEnabled = false;
+    cs.flightMode = false;
+    core.connSyncState(cs);
+    assert(core.connStatusSummary() == "WiFi+BT");
+    cs.flightMode = true;
+    core.connSyncState(cs);
+    assert(core.connStatusSummary() == "FLIGHT");
+    assert(!core.connState().bluetoothOn && !core.connState().wifiEnabled);
 
     std::cout << core.telemetrySummary() << '\n';
     return 0;

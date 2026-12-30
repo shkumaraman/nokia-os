@@ -171,6 +171,20 @@ class MainMenuAndOrganizerAuditTest {
         vm.applyCalcMemory("MC")
         assertEquals(null, vm.organizerState.value.calcMemory)
 
+        // Division by zero in chained op clears stale calcLastExpr; operator after Error sets calcPrev = 0.0
+        vm.onKeyPress(S40Key.DPAD_LEFT) // ÷
+        vm.onKeyPress(S40Key.NUM_0)
+        vm.onKeyPress(S40Key.DPAD_UP)   // + (intermediate 9 ÷ 0)
+        assertEquals("Error", vm.organizerState.value.calcDisplay)
+        assertEquals("", vm.organizerState.value.calcLastExpr)
+        vm.applyCalcMemory("M+")
+        assertEquals(null, vm.organizerState.value.calcMemory)
+        vm.setCalcOp("+")
+        assertEquals(0.0, vm.organizerState.value.calcPrev ?: -1.0, 0.001)
+        assertEquals("+", vm.organizerState.value.calcOp)
+        assertEquals("0.3", com.example.nativeos.NokiaNativeBridge.calcFormatNumber(0.1 + 0.2))
+        assertEquals(9.0, com.example.nativeos.NokiaNativeBridge.calcEvaluateUnary(81.0, "√"), 0.001)
+
         // Backspace while typing
         vm.clearAllCalc()
         vm.onKeyPress(S40Key.NUM_4)

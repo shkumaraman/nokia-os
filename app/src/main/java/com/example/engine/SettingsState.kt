@@ -6,6 +6,7 @@ import com.example.model.S40ModelProfile
 import com.example.model.S40ProfileId
 import com.example.model.S40ThemePreset
 import com.example.model.S40Wallpaper
+import com.example.nativeos.NokiaNativeBridge
 
 data class ProfileConfig(
     val ringtone: String = "Nokia Tune",
@@ -20,51 +21,16 @@ data class ProfileConfig(
         val RINGING_TYPES = listOf("Ringing", "Ascending", "Ring once", "Beep once", "Silent")
         val MESSAGE_TONES = listOf("Message 1", "Message 2", "Beep", "Silent")
 
-        fun defaultFor(profile: S40ProfileId): ProfileConfig = when (profile) {
-            S40ProfileId.GENERAL -> ProfileConfig(
-                ringtone = "Nokia Tune",
-                ringingType = "Ringing",
-                ringVolume = 3,
-                vibratingAlert = true,
-                messageTone = "Message 1",
-                keypadToneLevel = 1,
-                warningTones = true
-            )
-            S40ProfileId.SILENT -> ProfileConfig(
-                ringtone = "Nokia Tune",
-                ringingType = "Silent",
-                ringVolume = 0,
-                vibratingAlert = false,
-                messageTone = "Silent",
-                keypadToneLevel = 0,
-                warningTones = false
-            )
-            S40ProfileId.MEETING -> ProfileConfig(
-                ringtone = "Nokia Tune",
-                ringingType = "Beep once",
-                ringVolume = 1,
-                vibratingAlert = true,
-                messageTone = "Beep",
-                keypadToneLevel = 0,
-                warningTones = false
-            )
-            S40ProfileId.OUTDOOR -> ProfileConfig(
-                ringtone = "Nokia Tune",
-                ringingType = "Ringing",
-                ringVolume = 5,
-                vibratingAlert = true,
-                messageTone = "Message 1",
-                keypadToneLevel = 3,
-                warningTones = true
-            )
-            S40ProfileId.PAGER -> ProfileConfig(
-                ringtone = "Nokia Tune",
-                ringingType = "Silent",
-                ringVolume = 0,
-                vibratingAlert = true,
-                messageTone = "Beep",
-                keypadToneLevel = 0,
-                warningTones = true
+        fun defaultFor(profile: S40ProfileId): ProfileConfig {
+            val native = NokiaNativeBridge.profileDefaultsFor(profile.id)
+            return ProfileConfig(
+                ringtone = native.ringtone,
+                ringingType = native.ringingType,
+                ringVolume = native.ringVolume,
+                vibratingAlert = native.vibratingAlert,
+                messageTone = native.messageTone,
+                keypadToneLevel = native.keypadToneLevel,
+                warningTones = native.warningTones
             )
         }
     }

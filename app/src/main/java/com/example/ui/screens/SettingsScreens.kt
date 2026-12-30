@@ -74,7 +74,7 @@ fun SettingsHomeScreen(
         ("Display" to settings.theme.displayName) to { onNavigate(S40Screen.DisplaySettings) },
         ("Date and time" to if (settings.time24h) "24-hour" else "12-hour") to { onNavigate(S40Screen.DateTimeSettings) },
         ("My shortcuts" to "") to { onNavigate(S40Screen.ShortcutsSettings) },
-        ("Connectivity" to if (settings.wifiHotspotOn) "Hotspot On" else if (settings.bluetoothOn) "BT On" else "") to { onNavigate(S40Screen.ConnectivitySettings) },
+        ("Connectivity" to com.example.nativeos.NokiaNativeBridge.connStatusSummary()) to { onNavigate(S40Screen.ConnectivitySettings) },
         ("Location" to if (settings.locationEnabled && !settings.flightMode) settings.locationMode else "Off") to { onNavigate(S40Screen.LocationSettings) },
         ("Call settings" to "") to { onNavigate(S40Screen.CallSettings) },
         ("Phone settings" to settings.language.label) to { onNavigate(S40Screen.PhoneSettings) },
@@ -183,7 +183,7 @@ fun BluetoothManagerScreen(
                 .padding(horizontal = 12.dp, vertical = 7.dp)
         ) {
             Text(
-                text = if (settings.bluetoothOn) "Nokia Bluetooth active • ${settings.bluetoothName}" else "Nokia Bluetooth off",
+                text = if (settings.bluetoothOn) "Bluetooth active • ${settings.bluetoothName} (System)" else "Tap Bluetooth to open system panel",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = settings.theme.textSecondary
@@ -231,7 +231,7 @@ fun WifiHotspotManagerScreen(
                 .padding(horizontal = 12.dp, vertical = 7.dp)
         ) {
             Text(
-                text = if (settings.wifiHotspotOn) "Hotspot active: ${settings.wifiHotspotSsid}" else "Nokia Wi-Fi hotspot off",
+                text = if (settings.wifiHotspotOn) "Hotspot: ${settings.wifiHotspotSsid} (System)" else "Tap Hotspot to open system panel",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = settings.theme.textSecondary
@@ -262,21 +262,52 @@ fun ThemePickerScreen(
     val safeIdx = selectedIndex.coerceIn(0, themes.lastIndex)
     val listState = rememberLazyListState()
     LaunchedEffect(safeIdx) { listState.ensureVisibleItem(safeIdx) }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(settings.theme.screenBg).padding(vertical = 4.dp)) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .padding(vertical = 4.dp)
+    ) {
         itemsIndexed(themes) { idx, t ->
+            val wp = t.matchingWallpaper
+            val isSelected = idx == safeIdx
+            val isActive = t == settings.theme
             S40ListRow(
                 title = t.displayName,
-                trailing = if (t == settings.theme) "Active" else "",
-                selected = idx == safeIdx,
+                subtitle = "With ${wp.displayName}",
+                trailing = if (isActive) "Active" else "",
+                selected = isSelected,
                 theme = settings.theme,
                 leading = {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(t.headerBgTop)
-                            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(id = wp.drawableRes),
+                            contentDescription = "Wallpaper preview for ${t.displayName}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    1.dp,
+                                    if (isSelected) Color.White else settings.theme.dividerColor,
+                                    RoundedCornerShape(6.dp)
+                                )
+                        )
+                        Column(
+                            modifier = Modifier
+                                .size(width = 10.dp, height = 28.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                        ) {
+                            Box(Modifier.weight(1f).fillMaxWidth().background(t.headerBgTop))
+                            Box(Modifier.weight(1f).fillMaxWidth().background(t.highlightTop))
+                            Box(Modifier.weight(1f).fillMaxWidth().background(t.screenBg))
+                        }
+                    }
                 },
                 onClick = { onSelect(idx); onApply(t) }
             )

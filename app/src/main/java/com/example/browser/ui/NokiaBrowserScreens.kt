@@ -23,6 +23,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -123,7 +124,7 @@ fun NokiaBrowserHomeScreen(
 ) {
     val activeCount = tabs.size.coerceAtLeast(1)
     val items = listOf(
-        Triple("Go to address / Search", "Type URL via keypad (0)", Icons.Filled.Search),
+        Triple("Go to address / Search", "Enter web address", Icons.Filled.Search),
         Triple("Home page", settings.browserHome.removePrefix("https://"), Icons.Filled.Language),
         Triple("Bookmarks", "Saved links (3)", Icons.Filled.Bookmark),
         Triple("History", "Visited sites", Icons.Filled.History),
@@ -379,6 +380,7 @@ fun NokiaWebViewportScreen(
     forwardEvent: Int,
     reloadEvent: Int,
     stopEvent: Int,
+    loadUrlEvent: Pair<Int, String> = 0 to "",
     injectTextEvent: Pair<Int, String> = 0 to "",
     pointerState: BrowserPointerState = BrowserPointerState(),
     selectionState: BrowserSelectionState = BrowserSelectionState(),
@@ -405,7 +407,7 @@ fun NokiaWebViewportScreen(
         canGoForward: Boolean?
     ) -> Unit,
     onFocusNodesScanned: (List<BrowserFocusCandidate>) -> Unit,
-    onDownloadRequested: (fileName: String, url: String, mime: String, sizeBytes: Long) -> Unit,
+    onDownloadRequested: (fileName: String, url: String, mime: String, sizeBytes: Long, referer: String, userAgent: String) -> Unit,
     onShowFileChooser: ((filePathCallback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams?) -> Boolean)? = null,
     onEditableActivated: (fieldLabel: String, initialValue: String) -> Unit = { _, _ -> },
     onOpenConnectivity: () -> Unit
@@ -413,7 +415,9 @@ fun NokiaWebViewportScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     var addr by remember(url) { mutableStateOf(NokiaBrowserFacade.normalizeInput(url, settings)) }
-    var lastLoadedUrl by remember { mutableStateOf("") }
+    var lastHandledLoadSeq by remember { mutableIntStateOf(loadUrlEvent.first) }
+    var lastUpgradeUrl by remember { mutableStateOf("") }
+    var lastUpgradeMs by remember { mutableStateOf(0L) }
     var lastZoomPercent by remember { mutableIntStateOf(settings.browserZoomPercent) }
     var webViewRef by remember { mutableStateOf<NoImeWebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
@@ -421,10 +425,24 @@ fun NokiaWebViewportScreen(
     var pageError by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var suppressNextTouchUpInspect by remember { mutableStateOf(false) }
+    var customVideoView by remember { mutableStateOf<android.view.View?>(null) }
+    var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var isWebViewDisposed by remember { mutableStateOf(false) }
     val latestFileChooser by rememberUpdatedState(onShowFileChooser)
+
+    BackHandler(enabled = customVideoView != null) {
+        val cb = customVideoCallback
+        customVideoView = null
+        customVideoCallback = null
+        runCatching { cb?.onCustomViewHidden() }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            isWebViewDisposed = true
+            runCatching { customVideoCallback?.onCustomViewHidden() }
+            customVideoView = null
+            customVideoCallback = null
             try {
                 CookieManager.getInstance().flush()
             } catch (_: Exception) {
@@ -435,15 +453,50 @@ fun NokiaWebViewportScreen(
         }
     }
 
-    fun applyPageZoom(view: WebView?, zoomPercent: Int) {
-        val clamped = zoomPercent.coerceIn(50, 250)
-        view?.setInitialScale(clamped)
+    fun computeViewportScale(view: WebView?, zoomPercent: Int, fallbackWidthPx: Float = 0f): Pair<Int, Float> {
+        val hostScale = view?.resources?.displayMetrics?.density?.coerceAtLeast(1f) ?: density.density.coerceAtLeast(1f)
+        val rawWidthPx = when {
+            view != null && view.width > 0 -> view.width.toFloat()
+            fallbackWidthPx > 0f -> fallbackWidthPx
+            else -> 280f * hostScale
+        }
+        val webViewWidthDp = (rawWidthPx / hostScale).coerceIn(180f, 1200f)
+        val targetMobileCssWidth = maxOf(412f, webViewWidthDp)
+        val baseFitScale = (webViewWidthDp / targetMobileCssWidth).coerceIn(0.45f, 1.0f)
+        val userFactor = zoomPercent.coerceIn(70, 200) / 100f
+        val effectiveScale = (baseFitScale * userFactor).coerceIn(0.35f, 2.20f)
+        val cssWidth = (webViewWidthDp / effectiveScale).roundToInt().coerceIn(220, 1200)
+        return cssWidth to effectiveScale
+    }
+
+    fun applyPageZoom(view: WebView?, zoomPercent: Int, fallbackWidthPx: Float = 0f) {
+        if (view == null) return
+        val (cssWidth, effectiveScale) = computeViewportScale(view, zoomPercent, fallbackWidthPx)
         if (settings.browserJs) {
-            val scaleFactor = String.format(Locale.US, "%.2f", clamped / 100.0)
-            view?.evaluateJavascript(
-                "(function(){if(document.documentElement){document.documentElement.style.zoom='$scaleFactor';}})();",
+            val scaleStr = String.format(Locale.US, "%.3f", effectiveScale)
+            val content = "width=$cssWidth, initial-scale=$scaleStr, minimum-scale=0.30, maximum-scale=5.0, user-scalable=yes"
+            view.evaluateJavascript(
+                """
+                (function(){
+                  var target = '$content';
+                  var m = document.querySelector('meta[name="viewport"]');
+                  if (!m) {
+                    m = document.createElement('meta');
+                    m.name = 'viewport';
+                    (document.head || document.documentElement).appendChild(m);
+                  }
+                  if (m.getAttribute('content') !== target) {
+                    m.setAttribute('content', target);
+                  }
+                  if (document.documentElement && document.documentElement.style.zoom) {
+                    document.documentElement.style.zoom = '';
+                  }
+                })();
+                """.trimIndent(),
                 null
             )
+        } else {
+            view.setInitialScale((effectiveScale * 100f).roundToInt().coerceIn(35, 220))
         }
     }
 
@@ -575,6 +628,7 @@ fun NokiaWebViewportScreen(
                 val ny = pointerState.normY
                 val labelHint = pointerState.hoveredLabel
                 view.postDelayed({
+                    if (isWebViewDisposed || webViewRef !== view) return@postDelayed
                     view.suppressSystemIme()
                     inspectPointerAt(view, nx, ny, labelHint, triggerEditableDialog = true)
                     scanDomFocus(view)
@@ -683,8 +737,9 @@ fun NokiaWebViewportScreen(
             NokiaBrowserFacade.onViewportScrolled()
             scanDomFocus(view)
             queryInteractionState(view)
-            if (pointerState.isVisible) {
-                view?.postDelayed({
+            if (pointerState.isVisible && view != null) {
+                view.postDelayed({
+                    if (isWebViewDisposed || webViewRef !== view) return@postDelayed
                     inspectPointerAt(view, pointerState.normX, pointerState.normY)
                 }, 80L)
             }
@@ -727,6 +782,20 @@ fun NokiaWebViewportScreen(
         if (stopEvent > 0) {
             webViewRef?.stopLoading()
             isLoading = false
+        }
+    }
+
+    LaunchedEffect(loadUrlEvent.first, webViewRef) {
+        val (seq, rawTarget) = loadUrlEvent
+        val view = webViewRef ?: return@LaunchedEffect
+        if (seq > lastHandledLoadSeq && rawTarget.isNotBlank()) {
+            lastHandledLoadSeq = seq
+            val safeUrl = NokiaBrowserFacade.normalizeInput(rawTarget, settings)
+            addr = safeUrl
+            sslWarning = null
+            pageError = null
+            isLoading = true
+            view.loadUrl(safeUrl)
         }
     }
 
@@ -831,6 +900,7 @@ fun NokiaWebViewportScreen(
                                     val nx = (event.x / v.width.toFloat()).coerceIn(0f, 1f)
                                     val ny = (event.y / v.height.toFloat()).coerceIn(0f, 1f)
                                     v.postDelayed({
+                                        if (isWebViewDisposed || webViewRef !== this) return@postDelayed
                                         suppressSystemIme()
                                         inspectPointerAt(this, nx, ny, triggerEditableDialog = true)
                                         queryInteractionState(this)
@@ -849,6 +919,7 @@ fun NokiaWebViewportScreen(
                             this.settings.databaseEnabled = true
                             this.settings.useWideViewPort = true
                             this.settings.loadWithOverviewMode = true
+                            this.settings.mediaPlaybackRequiresUserGesture = false
                             this.settings.textZoom = settings.browserTextScalePercent
                             this.settings.setSupportZoom(true)
                             this.settings.builtInZoomControls = true
@@ -869,23 +940,122 @@ fun NokiaWebViewportScreen(
                                 this.settings.safeBrowsingEnabled = true
                             }
                             this.settings.userAgentString = realUa
-                            setInitialScale(settings.browserZoomPercent)
+                            setInitialScale(0)
 
-                            setDownloadListener { dlUrl, _, contentDisposition, mimeType, contentLength ->
-                                val cleanUrl = NokiaBrowserFacade.normalizeInput(dlUrl.orEmpty(), settings)
-                                val nameFromDisp = contentDisposition
-                                    ?.substringAfter("filename=", "")
-                                    ?.trim()
-                                    ?.let { raw ->
-                                        if (raw.startsWith("\"")) {
-                                            raw.substringAfter("\"").substringBefore("\"")
-                                        } else {
-                                            raw.substringBefore(";").trim('\'', '"', ' ')
+                            setDownloadListener { dlUrl, userAgent, contentDisposition, mimeType, contentLength ->
+                                val rawDl = dlUrl.orEmpty().trim()
+                                val effectiveUa = userAgent.orEmpty().ifBlank { realUa }
+                                val effectiveRef = this.url.orEmpty()
+                                val guessedName = android.webkit.URLUtil.guessFileName(
+                                    if (rawDl.startsWith("data:", ignoreCase = true) || rawDl.startsWith("blob:", ignoreCase = true)) "download" else rawDl,
+                                    contentDisposition,
+                                    mimeType
+                                ).ifBlank { "download.bin" }
+
+                                if (rawDl.startsWith("blob:", ignoreCase = true) && !settings.browserJs) {
+                                    onDownloadRequested(guessedName, "blob_error:js_disabled|$rawDl", mimeType ?: "application/octet-stream", contentLength.coerceAtLeast(0L), effectiveRef, effectiveUa)
+                                    return@setDownloadListener
+                                }
+
+                                if (rawDl.startsWith("blob:", ignoreCase = true) && settings.browserJs) {
+                                    val safeBlob = BrowserClipboardPolicy.jsStringLiteral(rawDl)
+                                    val safeMimeJs = BrowserClipboardPolicy.jsStringLiteral(mimeType.orEmpty())
+                                    evaluateJavascript(
+                                        """
+                                        (function(){
+                                          window.__nokiaBlobDl = { status: 'loading', data: '', mime: $safeMimeJs };
+                                          fetch($safeBlob).then(function(r){ return r.blob(); }).then(function(b){
+                                            if (!b || b.size > 12 * 1024 * 1024) {
+                                              window.__nokiaBlobDl = { status: 'too_large', data: '', mime: '' };
+                                              return;
+                                            }
+                                            var fr = new FileReader();
+                                            fr.onloadend = function(){
+                                              window.__nokiaBlobDl = {
+                                                status: 'done',
+                                                data: String(fr.result || ''),
+                                                mime: b.type || $safeMimeJs || 'application/octet-stream'
+                                              };
+                                            };
+                                            fr.onerror = function(){
+                                              window.__nokiaBlobDl = { status: 'error', data: '', mime: '' };
+                                            };
+                                            fr.readAsDataURL(b);
+                                          }).catch(function(){
+                                            window.__nokiaBlobDl = { status: 'error', data: '', mime: '' };
+                                          });
+                                        })();
+                                        """.trimIndent(),
+                                        null
+                                    )
+                                    var polls = 0
+                                    fun pollBlob() {
+                                        if (isWebViewDisposed || webViewRef !== this) return
+                                        polls++
+                                        evaluateJavascript(
+                                            "(function(){var d=window.__nokiaBlobDl;return d?JSON.stringify(d):'';})();"
+                                        ) { rawJson ->
+                                            if (isWebViewDisposed || webViewRef !== this) return@evaluateJavascript
+                                            val obj = decodeJsJsonString(rawJson)?.let {
+                                                runCatching { JSONObject(it) }.getOrNull()
+                                            }
+                                            val status = obj?.optString("status", "").orEmpty()
+                                            when (status) {
+                                                "done" -> {
+                                                    evaluateJavascript("delete window.__nokiaBlobDl;", null)
+                                                    val dataUrl = obj?.optString("data", "").orEmpty()
+                                                    val resolvedMime = obj?.optString("mime", "").orEmpty()
+                                                        .ifBlank { mimeType ?: "application/octet-stream" }
+                                                    if (dataUrl.startsWith("data:", ignoreCase = true)) {
+                                                        onDownloadRequested(guessedName, dataUrl, resolvedMime, 0L, effectiveRef, effectiveUa)
+                                                    } else {
+                                                        onDownloadRequested(guessedName, "blob_error:failed|$rawDl", resolvedMime, contentLength.coerceAtLeast(0L), effectiveRef, effectiveUa)
+                                                    }
+                                                }
+                                                "too_large" -> {
+                                                    evaluateJavascript("delete window.__nokiaBlobDl;", null)
+                                                    onDownloadRequested(guessedName, "blob_error:too_large|$rawDl", mimeType ?: "application/octet-stream", contentLength.coerceAtLeast(0L), effectiveRef, effectiveUa)
+                                                }
+                                                "error" -> {
+                                                    evaluateJavascript("delete window.__nokiaBlobDl;", null)
+                                                    onDownloadRequested(guessedName, "blob_error:failed|$rawDl", mimeType ?: "application/octet-stream", contentLength.coerceAtLeast(0L), effectiveRef, effectiveUa)
+                                                }
+                                                else -> {
+                                                    if (polls < 40) {
+                                                        postDelayed({
+                                                            if (isWebViewDisposed || webViewRef !== this) return@postDelayed
+                                                            pollBlob()
+                                                        }, 150L)
+                                                    } else {
+                                                        evaluateJavascript("delete window.__nokiaBlobDl;", null)
+                                                        onDownloadRequested(guessedName, "blob_error:timeout|$rawDl", mimeType ?: "application/octet-stream", contentLength.coerceAtLeast(0L), effectiveRef, effectiveUa)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    ?.takeIf { it.isNotBlank() }
-                                val name = nameFromDisp ?: cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "download.bin" }
-                                onDownloadRequested(name, cleanUrl, mimeType ?: "application/octet-stream", contentLength.coerceAtLeast(0L))
+                                    postDelayed({
+                                        if (isWebViewDisposed || webViewRef !== this) return@postDelayed
+                                        pollBlob()
+                                    }, 180L)
+                                    return@setDownloadListener
+                                }
+
+                                val safeDl = when {
+                                    rawDl.startsWith("https://", ignoreCase = true) ||
+                                        rawDl.startsWith("http://", ignoreCase = true) ||
+                                        rawDl.startsWith("data:", ignoreCase = true) ||
+                                        rawDl.startsWith("blob:", ignoreCase = true) -> rawDl
+                                    else -> NokiaBrowserFacade.normalizeInput(rawDl, settings)
+                                }
+                                onDownloadRequested(
+                                    guessedName,
+                                    safeDl,
+                                    mimeType ?: "application/octet-stream",
+                                    contentLength.coerceAtLeast(0L),
+                                    effectiveRef,
+                                    effectiveUa
+                                )
                             }
 
                             webViewClient = object : WebViewClient() {
@@ -896,12 +1066,23 @@ fun NokiaWebViewportScreen(
                                     if (scheme == "https" || scheme == "http") {
                                         if (!isMainFrame) return false
                                         val target = BrowserEnvironment.normalizeHttpsUrl(reqUri.toString(), settings.configTlsRequired)
-                                        addr = target
-                                        lastLoadedUrl = target
-                                        onUrlChanged(target)
                                         if (settings.configTlsRequired && scheme == "http" && target.startsWith("https://")) {
+                                            val now = android.os.SystemClock.elapsedRealtime()
+                                            if (lastUpgradeUrl == target && now - lastUpgradeMs < 3000L) {
+                                                return false
+                                            }
+                                            lastUpgradeUrl = target
+                                            lastUpgradeMs = now
+                                            if (addr != target) {
+                                                addr = target
+                                                onUrlChanged(target)
+                                            }
                                             view?.loadUrl(target)
                                             return true
+                                        }
+                                        if (addr != target) {
+                                            addr = target
+                                            onUrlChanged(target)
                                         }
                                         sslWarning = null
                                         pageError = null
@@ -915,9 +1096,10 @@ fun NokiaWebViewportScreen(
                                     sslWarning = null
                                     pageError = null
                                     val curUrl = startedUrl?.takeIf { it.isNotBlank() } ?: addr
-                                    addr = curUrl
-                                    lastLoadedUrl = curUrl
-                                    onUrlChanged(curUrl)
+                                    if (addr != curUrl) {
+                                        addr = curUrl
+                                        onUrlChanged(curUrl)
+                                    }
                                     onNavigationMeta(
                                         curUrl,
                                         view?.title,
@@ -933,9 +1115,10 @@ fun NokiaWebViewportScreen(
                                 override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                                     isLoading = false
                                     val curUrl = finishedUrl?.takeIf { it.isNotBlank() } ?: addr
-                                    addr = curUrl
-                                    lastLoadedUrl = curUrl
-                                    onUrlChanged(curUrl)
+                                    if (addr != curUrl) {
+                                        addr = curUrl
+                                        onUrlChanged(curUrl)
+                                    }
                                     onNavigationMeta(
                                         curUrl,
                                         view?.title,
@@ -946,10 +1129,12 @@ fun NokiaWebViewportScreen(
                                         view?.canGoBack() == true,
                                         view?.canGoForward() == true
                                     )
-                                    applyPageZoom(view, settings.browserZoomPercent)
+                                    applyPageZoom(view, lastZoomPercent, viewW)
                                     scanDomFocus(view)
                                     inspectPointerAt(view, pointerState.normX, pointerState.normY)
                                     postDelayed({
+                                        if (isWebViewDisposed || webViewRef !== view) return@postDelayed
+                                        applyPageZoom(view, lastZoomPercent, viewW)
                                         inspectPointerAt(view, pointerState.normX, pointerState.normY)
                                     }, 360L)
                                     try {
@@ -996,8 +1181,45 @@ fun NokiaWebViewportScreen(
                                     onNavigationMeta(addr, view?.title, newProgress, newProgress < 100, sslWarning, pageError, view?.canGoBack() == true, view?.canGoForward() == true)
                                 }
 
+                                override fun getDefaultVideoPoster(): Bitmap? {
+                                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                                        eraseColor(android.graphics.Color.BLACK)
+                                    }
+                                }
+
+                                override fun onShowCustomView(
+                                    view: android.view.View?,
+                                    callback: CustomViewCallback?
+                                ) {
+                                    if (view == null) {
+                                        callback?.onCustomViewHidden()
+                                        return
+                                    }
+                                    if (customVideoView != null) {
+                                        callback?.onCustomViewHidden()
+                                        return
+                                    }
+                                    customVideoView = view
+                                    customVideoCallback = callback
+                                }
+
+                                override fun onHideCustomView() {
+                                    val cb = customVideoCallback
+                                    customVideoView = null
+                                    customVideoCallback = null
+                                    cb?.onCustomViewHidden()
+                                }
+
                                 override fun onPermissionRequest(request: PermissionRequest?) {
-                                    request?.deny()
+                                    if (request == null) return
+                                    val protectedMedia = request.resources.filter {
+                                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                    }.toTypedArray()
+                                    if (protectedMedia.isNotEmpty()) {
+                                        request.grant(protectedMedia)
+                                    } else {
+                                        request.deny()
+                                    }
                                 }
 
                                 override fun onGeolocationPermissionsShowPrompt(
@@ -1024,36 +1246,66 @@ fun NokiaWebViewportScreen(
                             }
 
                             val safeInitial = NokiaBrowserFacade.normalizeInput(url, settings)
-                            lastLoadedUrl = safeInitial
+                            lastHandledLoadSeq = loadUrlEvent.first
                             loadUrl(safeInitial)
                             webViewRef = this
                         }
                     },
                     update = { view ->
-                        CookieManager.getInstance().setAcceptCookie(settings.browserCookiesEnabled)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.browserCookiesEnabled)
-                        view.settings.javaScriptEnabled = settings.browserJs
-                        view.settings.loadsImagesAutomatically = settings.browserImages && settings.configPreferredBrowser != "Lite Data"
-                        view.settings.textZoom = settings.browserTextScalePercent
-                        view.settings.mixedContentMode = if (settings.configTlsRequired) {
+                        val wantImages = settings.browserImages && settings.configPreferredBrowser != "Lite Data"
+                        val wantMixed = if (settings.configTlsRequired) {
                             WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         } else {
                             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         }
+                        if (view.settings.javaScriptEnabled != settings.browserJs) {
+                            view.settings.javaScriptEnabled = settings.browserJs
+                        }
+                        if (view.settings.loadsImagesAutomatically != wantImages) {
+                            view.settings.loadsImagesAutomatically = wantImages
+                        }
+                        if (view.settings.textZoom != settings.browserTextScalePercent) {
+                            view.settings.textZoom = settings.browserTextScalePercent
+                        }
+                        if (view.settings.mixedContentMode != wantMixed) {
+                            view.settings.mixedContentMode = wantMixed
+                        }
+                        CookieManager.getInstance().setAcceptCookie(settings.browserCookiesEnabled)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(view, settings.browserCookiesEnabled)
                         if (settings.browserZoomPercent != lastZoomPercent) {
                             lastZoomPercent = settings.browserZoomPercent
-                            applyPageZoom(view, settings.browserZoomPercent)
-                        }
-                        val safeUrl = NokiaBrowserFacade.normalizeInput(url, settings)
-                        if (safeUrl != lastLoadedUrl) {
-                            lastLoadedUrl = safeUrl
-                            sslWarning = null
-                            pageError = null
-                            isLoading = true
-                            view.loadUrl(safeUrl)
+                            applyPageZoom(view, settings.browserZoomPercent, viewW)
                         }
                     }
                 )
+
+                // Fullscreen HTML5 video container (YouTube / streaming players)
+                val fsView = customVideoView
+                if (fsView != null) {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        factory = { ctx ->
+                            android.widget.FrameLayout(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                            }
+                        },
+                        update = { container ->
+                            if (fsView.parent !== container) {
+                                (fsView.parent as? android.view.ViewGroup)?.removeView(fsView)
+                                container.removeAllViews()
+                                container.addView(
+                                    fsView,
+                                    android.widget.FrameLayout.LayoutParams(
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
 
                 // Focus ring for classic scroll mode, OR subtle hover outline around element under UC arrow
                 val hc = settings.a11yHighContrastFocus
@@ -1453,10 +1705,14 @@ fun NokiaBrowserDownloadsScreen(
         } else {
             LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                 itemsIndexed(downloads) { idx, d ->
-                    val kb = (d.sizeBytes / 1024L).coerceAtLeast(1L)
+                    val sizeLabel = when {
+                        d.sizeBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", d.sizeBytes / (1024.0 * 1024.0))
+                        d.sizeBytes > 0L -> "${((d.sizeBytes + 1023L) / 1024L).coerceAtLeast(1L)} KB"
+                        else -> "—"
+                    }
                     S40ListRow(
                         title = d.fileName,
-                        subtitle = "${d.status} • ${kb} KB • ${d.url.removePrefix("https://").take(22)}",
+                        subtitle = "${d.status} • $sizeLabel • ${d.url.removePrefix("https://").removePrefix("http://").take(22)}",
                         selected = idx == safeIdx,
                         theme = settings.theme,
                         fontScale = settings.fontScale
