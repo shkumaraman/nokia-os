@@ -333,7 +333,8 @@ fun buildCppFbPayload(
                 "Time format" to (if (settings.time24h) "24-hour" else "12-hour"),
                 "Date format" to settings.dateFormat,
                 "Auto update" to onOff(settings.autoTimeUpdate),
-                "Time zone" to settings.timeZone
+                "Time zone" to settings.timeZone,
+                "Alarm snooze" to "${settings.alarmSnoozeMinutes} min"
             )
         )
         is S40Screen.ShortcutsSettings -> list(
@@ -838,10 +839,23 @@ fun buildCppFbPayload(
             list(
                 title = "Alarm clock",
                 rows = shown.map {
-                    "${com.example.viewmodel.S40ViewModel.formatTimeForDisplay(it.timeHm, settings.time24h)} ${it.label}" to onOff(it.isEnabled)
+                    val status = if (!it.isEnabled) "Off" else it.repeatSummary()
+                    "${com.example.viewmodel.S40ViewModel.formatTimeForDisplay(it.timeHm, settings.time24h)} ${it.label}" to status
                 },
-                left = if (hasAlarms) "Options" else "",
+                left = "Options",
                 center = if (hasAlarms) "Toggle" else "New",
+                right = "Back"
+            )
+        }
+        is S40Screen.AlarmRepeatDays -> {
+            val target = alarms.find { it.id == screen.alarmId }
+            list(
+                title = "Repeat days",
+                rows = com.example.data.AlarmEntity.DAY_NAMES.mapIndexed { idx, name ->
+                    name to if (target?.hasDay(idx) == true) "ON" else "Off"
+                },
+                left = "Options",
+                center = "Toggle",
                 right = "Back"
             )
         }

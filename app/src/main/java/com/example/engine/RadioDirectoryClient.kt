@@ -20,7 +20,8 @@ object RadioDirectoryClient {
     private val apiMirrors = listOf(
         "https://de1.api.radio-browser.info",
         "https://at1.api.radio-browser.info",
-        "https://fr1.api.radio-browser.info"
+        "https://fr1.api.radio-browser.info",
+        "https://nl1.api.radio-browser.info"
     )
 
     private const val PREFS_NAME = "nokia_radio_presets_prefs"
@@ -28,8 +29,8 @@ object RadioDirectoryClient {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -85,7 +86,8 @@ object RadioDirectoryClient {
     internal fun parseStationsJson(rawJson: String): List<NokiaNativeBridge.RadioStation> {
         val arr = JSONArray(rawJson)
         val seenUrls = HashSet<String>()
-        val out = ArrayList<NokiaNativeBridge.RadioStation>(arr.length())
+        val verified = ArrayList<NokiaNativeBridge.RadioStation>(arr.length())
+        val fallback = ArrayList<NokiaNativeBridge.RadioStation>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val resolvedUrl = obj.optString("url_resolved", "").trim()
@@ -107,18 +109,21 @@ object RadioDirectoryClient {
                 .take(18)
             val id = obj.optString("stationuuid", "").trim().ifBlank { resolvedUrl }
             val bitrate = obj.optInt("bitrate", 0).coerceAtLeast(0)
-            out.add(
-                NokiaNativeBridge.RadioStation(
-                    id = id,
-                    name = name.take(48),
-                    country = country,
-                    codec = codec.ifBlank { "STREAM" }.take(12),
-                    streamUrl = resolvedUrl,
-                    bitrateKbps = bitrate
-                )
+            val station = NokiaNativeBridge.RadioStation(
+                id = id,
+                name = name.take(48),
+                country = country,
+                codec = codec.ifBlank { "STREAM" }.take(12),
+                streamUrl = resolvedUrl,
+                bitrateKbps = bitrate
             )
+            if (obj.optInt("lastcheckok", 1) == 1) {
+                verified.add(station)
+            } else {
+                fallback.add(station)
+            }
         }
-        return out
+        return if (verified.isNotEmpty()) verified + fallback else fallback
     }
 
     fun loadPresets(context: Context): List<NokiaNativeBridge.RadioStation> {
@@ -165,5 +170,32 @@ object RadioDirectoryClient {
             .edit()
             .putString(KEY_PRESETS_JSON, arr.toString())
             .apply()
+    }
+
+    data class RadioCountry(
+        val code: String,
+        val name: String
+    )
+
+    private val cachedCountries: List<RadioCountry> by lazy {
+        val iso = java.util.Locale.getISOCountries()
+            .mapNotNull { code ->
+                val name = java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH).trim()
+                if (name.isBlank()) null else RadioCountry(code = code, name = name)
+            }
+            .sortedBy { it.name }
+        listOf(RadioCountry(code = "", name = "World (All)")) + iso
+    }
+
+    fun allCountries(): List<RadioCountry> = cachedCountries
+
+    fun filterCountries(query: String): List<RadioCountry> {
+        val q = query.trim()
+        if (q.isEmpty()) return cachedCountries
+        return cachedCountries.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.code.equals(q, ignoreCase = true) ||
+                (it.code.isEmpty() && "world".contains(q, ignoreCase = true))
+        }
     }
 }

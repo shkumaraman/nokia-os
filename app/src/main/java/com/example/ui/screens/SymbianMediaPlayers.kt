@@ -10,9 +10,14 @@ import android.os.SystemClock
 import android.util.LruCache
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,21 +27,37 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,7 +139,7 @@ internal fun rememberRealVideoThumbnail(resourceKey: String, reqSize: Int = 240)
     return bmp
 }
 
-private fun applyFitCenterTransform(view: TextureView, videoW: Int, videoH: Int) {
+private fun applyVideoTransform(view: TextureView, videoW: Int, videoH: Int, fillMode: Boolean) {
     val viewW = view.width.toFloat()
     val viewH = view.height.toFloat()
     if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
@@ -126,14 +147,26 @@ private fun applyFitCenterTransform(view: TextureView, videoW: Int, videoH: Int)
     val scaleY: Float
     val videoAspect = videoW.toFloat() / videoH.toFloat()
     val viewAspect = viewW / viewH
-    if (videoAspect > viewAspect) {
-        // Video is wider than screen: fit width, letterbox top/bottom
-        scaleX = 1f
-        scaleY = viewAspect / videoAspect
+    if (!fillMode) {
+        if (videoAspect > viewAspect) {
+            // Video is wider than viewport: fit width, letterbox top/bottom
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        } else {
+            // Video is taller than viewport: fit height, pillarbox left/right
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        }
     } else {
-        // Video is taller than screen: fit height, pillarbox left/right
-        scaleX = videoAspect / viewAspect
-        scaleY = 1f
+        if (videoAspect > viewAspect) {
+            // Crop sides to fill viewport vertically while keeping exact ratio
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        } else {
+            // Crop top/bottom to fill viewport horizontally while keeping exact ratio
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        }
     }
     val matrix = Matrix()
     matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
@@ -152,7 +185,15 @@ fun NokiaVideoPlayerScreen(
     seekDeltaMs: Int,
     restartTrigger: Int,
     onPlaybackStateChanged: (playing: Boolean, positionMs: Int, durationMs: Int) -> Unit,
-    onTogglePlayPause: () -> Unit = {}
+    onTogglePlayPause: () -> Unit = {},
+    isFullscreen: Boolean = false,
+    fillMode: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
+    onToggleFillMode: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onSeekDelta: (Int) -> Unit = {},
+    onOpenOptions: () -> Unit = {},
+    onBack: () -> Unit = {}
 ) {
     if (file == null) {
         Box(
@@ -330,11 +371,65 @@ fun NokiaVideoPlayerScreen(
         }
     }
 
+    var showHud by remember(realPath) { mutableStateOf(true) }
+    var hudInteractTick by remember(realPath) { mutableIntStateOf(0) }
+    val bumpHud: () -> Unit = {
+        showHud = true
+        hudInteractTick += 1
+    }
+
+    LaunchedEffect(playPauseTrigger, seekRequestSeq, restartTrigger, isFullscreen, fillMode, isMuted) {
+        if (errorMsg == null) {
+            showHud = true
+            hudInteractTick += 1
+        }
+    }
+
+    LaunchedEffect(showHud, hudInteractTick, isPlaying, errorMsg) {
+        if (showHud && isPlaying && errorMsg == null) {
+            delay(3500L)
+            showHud = false
+        }
+    }
+
+    // Recompute transform cleanly whenever Fill/Fit mode, Fullscreen state, or dimensions change
+    LaunchedEffect(fillMode, isFullscreen, videoW, videoH, textureViewRef) {
+        val tv = textureViewRef
+        if (tv != null && videoW > 0 && videoH > 0) {
+            applyVideoTransform(tv, videoW, videoH, fillMode)
+        }
+    }
+
+    val seekToDirectMs: (Int) -> Unit = { targetMs ->
+        val mp = mediaPlayer
+        if (mp != null && isPrepared) {
+            runCatching {
+                val dur = mp.duration.coerceAtLeast(durationMs).coerceAtLeast(0)
+                val clamped = targetMs.coerceIn(0, dur)
+                mp.seekTo(clamped)
+                lastSeekTargetMs = clamped
+                lastSeekAtMs = SystemClock.elapsedRealtime()
+                positionMs = clamped
+                durationMs = dur
+                if (clamped < dur) isCompleted = false
+                onPlaybackStateChanged(isPlaying, positionMs, durationMs)
+            }
+        }
+        bumpHud()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(enabled = errorMsg == null) { onTogglePlayPause() }
+            .pointerInput(errorMsg) {
+                if (errorMsg == null) {
+                    detectTapGestures(
+                        onTap = { showHud = !showHud; if (showHud) hudInteractTick += 1 },
+                        onDoubleTap = { onToggleFullscreen(); bumpHud() }
+                    )
+                }
+            }
             .testTag("video_player_screen")
     ) {
         if (errorMsg == null) {
@@ -344,6 +439,12 @@ fun NokiaVideoPlayerScreen(
                     factory = { ctx ->
                     TextureView(ctx).apply {
                         textureViewRef = this
+                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                            val tv = v as? TextureView ?: return@addOnLayoutChangeListener
+                            if (videoW > 0 && videoH > 0) {
+                                applyVideoTransform(tv, videoW, videoH, fillMode)
+                            }
+                        }
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             private var listenerMp: MediaPlayer? = null
                             private var listenerSurface: Surface? = null
@@ -369,7 +470,7 @@ fun NokiaVideoPlayerScreen(
                                         if (listenerMp !== mp) return@setOnVideoSizeChangedListener
                                         videoW = vw
                                         videoH = vh
-                                        applyFitCenterTransform(this@apply, vw, vh)
+                                        applyVideoTransform(this@apply, vw, vh, fillMode)
                                     }
                                     mp.setOnPreparedListener { readyMp ->
                                         if (listenerMp !== readyMp) return@setOnPreparedListener
@@ -381,7 +482,7 @@ fun NokiaVideoPlayerScreen(
                                         if (readyMp.videoWidth > 0 && readyMp.videoHeight > 0) {
                                             videoW = readyMp.videoWidth
                                             videoH = readyMp.videoHeight
-                                            applyFitCenterTransform(this@apply, videoW, videoH)
+                                            applyVideoTransform(this@apply, videoW, videoH, fillMode)
                                         }
                                         readyMp.setVolume(effVolume, effVolume)
                                         runCatching {
@@ -395,6 +496,7 @@ fun NokiaVideoPlayerScreen(
                                         isPlaying = false
                                         isCompleted = true
                                         positionMs = durationMs
+                                        showHud = true
                                         onPlaybackStateChanged(false, durationMs, durationMs)
                                     }
                                     mp.setOnErrorListener { failedMp, what, extra ->
@@ -418,7 +520,7 @@ fun NokiaVideoPlayerScreen(
                             }
 
                             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                                applyFitCenterTransform(this@apply, videoW, videoH)
+                                applyVideoTransform(this@apply, videoW, videoH, fillMode)
                             }
 
                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
@@ -447,71 +549,139 @@ fun NokiaVideoPlayerScreen(
                 },
                 update = { view ->
                     if (videoW > 0 && videoH > 0) {
-                        applyFitCenterTransform(view, videoW, videoH)
+                        applyVideoTransform(view, videoW, videoH, fillMode)
                     }
                 }
             )
             }
         }
 
-        // Top translucent info bar
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Top HUD overlay (auto-hides during playback; keeps aspect-ratio & fullscreen controls accessible)
+        AnimatedVisibility(
+            visible = showHud || errorMsg != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Text(
-                text = file.name,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(6.dp))
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
+                    .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (videoIndexLabel.isNotEmpty()) {
-                    Text(
-                        text = videoIndexLabel,
-                        fontFamily = S40Mono,
-                        fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
+                if (isFullscreen) {
+                    IconButton(
+                        onClick = { onBack(); bumpHud() },
+                        modifier = Modifier.testTag("video_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Exit full screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (isMuted) "Muted" else "Volume $volumePercent percent",
-                    tint = if (isMuted) Color(0xFFFFAB91) else Color.White,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = if (isMuted || settings.isSilent) "MUTE" else "$volumePercent%",
-                    fontFamily = S40Mono,
-                    fontSize = 10.sp,
-                    color = if (isMuted) Color(0xFFFFAB91) else Color.White.copy(alpha = 0.9f)
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = file.name,
+                        fontSize = if (isFullscreen) 13.sp else 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (videoIndexLabel.isNotEmpty() || (videoW > 0 && videoH > 0)) {
+                        val resTag = if (videoW > 0 && videoH > 0) "${videoW}x${videoH}" else ""
+                        val meta = listOf(videoIndexLabel, resTag).filter { it.isNotEmpty() }.joinToString("  •  ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                fontFamily = S40Mono,
+                                fontSize = if (isFullscreen) 10.sp else 8.5.sp,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White.copy(alpha = if (fillMode) 0.28f else 0.14f))
+                            .clickable { onToggleFillMode(); bumpHud() }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .testTag("video_ratio_toggle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AspectRatio,
+                                contentDescription = if (fillMode) "Fill screen" else "Fit video aspect ratio",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (fillMode) "FILL" else "FIT",
+                                fontFamily = S40Mono,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onToggleFullscreen(); bumpHud() },
+                        modifier = Modifier.testTag("fullscreen_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            contentDescription = if (isFullscreen) "Exit full screen" else "Full screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isFullscreen) 22.dp else 18.dp)
+                        )
+                    }
+                    if (isFullscreen) {
+                        IconButton(
+                            onClick = { onOpenOptions(); bumpHud() },
+                            modifier = Modifier.testTag("video_options_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "Video options",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Center status: Error, Loading, Paused, or Replay
+        // Center playback / error / loading indicator
         when {
             errorMsg != null -> {
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(horizontal = 18.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xDD1A1014))
-                        .border(1.dp, Color(0x66FF5252), RoundedCornerShape(10.dp))
-                        .padding(14.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xEE181115))
+                        .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -535,89 +705,163 @@ fun NokiaVideoPlayerScreen(
                     strokeWidth = 2.5.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(32.dp)
+                        .size(34.dp)
                 )
             }
-            !isPlaying -> {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB3000000))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.7f), CircleShape),
-                    contentAlignment = Alignment.Center
+            showHud || !isPlaying -> {
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 22.dp else 12.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isCompleted) Icons.Filled.Replay else Icons.Filled.PlayArrow,
-                        contentDescription = if (isCompleted) "Replay" else "Paused",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
+                    IconButton(
+                        onClick = { onSeekDelta(-10_000); bumpHud() },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .testTag("video_seek_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Replay10,
+                            contentDescription = "Back 10 seconds",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isFullscreen) 24.dp else 18.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (isFullscreen) 58.dp else 48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xBB000000))
+                            .clickable { onTogglePlayPause(); bumpHud() }
+                            .semantics { role = Role.Button }
+                            .testTag("video_play_pause_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isCompleted -> Icons.Filled.Replay
+                                isPlaying -> Icons.Filled.Pause
+                                else -> Icons.Filled.PlayArrow
+                            },
+                            contentDescription = when {
+                                isCompleted -> "Replay video"
+                                isPlaying -> "Pause video"
+                                else -> "Play video"
+                            },
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isFullscreen) 32.dp else 26.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onSeekDelta(10_000); bumpHud() },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .testTag("video_seek_forward_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Forward10,
+                            contentDescription = "Forward 10 seconds",
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isFullscreen) 24.dp else 18.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Bottom translucent playback bar
-        if (errorMsg == null) {
+        // Bottom interactive seekbar + time & volume bar (auto-hides during playback)
+        AnimatedVisibility(
+            visible = errorMsg == null && (showHud || !isPlaying),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
             val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            var seekBarWidthPx by remember { mutableIntStateOf(1) }
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE0000000))))
+                    .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.25f))
+                        .minimumInteractiveComponentSize()
+                        .onSizeChanged { seekBarWidthPx = it.width.coerceAtLeast(1) }
+                        .pointerInput(durationMs, isPrepared) {
+                            detectTapGestures { offset ->
+                                if (durationMs > 0) {
+                                    val target = ((offset.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
+                                    seekToDirectMs(target)
+                                }
+                            }
+                        }
+                        .pointerInput(durationMs, isPrepared) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                if (durationMs > 0) {
+                                    val target = ((change.position.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
+                                    seekToDirectMs(target)
+                                }
+                            }
+                        }
+                        .testTag("video_seek_bar"),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction.coerceAtLeast(0.01f))
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(settings.theme.accent)
-                    )
+                            .fillMaxWidth()
+                            .height(if (isFullscreen) 5.dp else 4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.White.copy(alpha = 0.28f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction.coerceAtLeast(0.01f))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(settings.theme.accent)
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        text = "${S40ViewModel.formatDuration(positionMs / 1000)} / ${S40ViewModel.formatDuration(durationMs / 1000)}",
+                        fontFamily = S40Mono,
+                        fontSize = if (isFullscreen) 11.5.sp else 10.sp,
+                        color = Color.White
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Playing" else "Paused",
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        IconButton(
+                            onClick = { onToggleMute(); bumpHud() },
+                            modifier = Modifier.testTag("video_mute_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isMuted) "Muted" else "Volume $volumePercent percent",
+                                tint = if (isMuted) Color(0xFFFFAB91) else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = S40ViewModel.formatDuration(positionMs / 1000),
+                            text = if (isMuted || settings.isSilent) "MUTE" else "$volumePercent%",
                             fontFamily = S40Mono,
-                            fontSize = 10.5.sp,
-                            color = Color.White
+                            fontSize = if (isFullscreen) 10.5.sp else 9.5.sp,
+                            color = if (isMuted) Color(0xFFFFAB91) else Color.White.copy(alpha = 0.9f)
                         )
                     }
-                    Text(
-                        text = "◄► / Hold Seek  ▲▼ Vol",
-                        fontFamily = S40Mono,
-                        fontSize = 8.5.sp,
-                        color = Color.White.copy(alpha = 0.65f)
-                    )
-                    Text(
-                        text = S40ViewModel.formatDuration(durationMs / 1000),
-                        fontFamily = S40Mono,
-                        fontSize = 10.5.sp,
-                        color = Color.White.copy(alpha = 0.9f)
-                    )
                 }
             }
         }

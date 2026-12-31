@@ -784,4 +784,219 @@ void drawNokiaRowIcon(
     }
 }
 
+namespace {
+
+void sampleHeroArtPixel(
+    NokiaHeroArt kind,
+    float u,
+    float v,
+    float aa,
+    bool active,
+    bool darkSurface,
+    uint32_t accentArgb,
+    uint32_t& outColor,
+    float& outAlpha
+) noexcept {
+    outColor = 0u;
+    outAlpha = 0.0f;
+    const uint32_t accentHi = lerpArgbF(accentArgb, 0xFFFFFFFFu, 0.35f);
+    const uint32_t accentLo = lerpArgbF(accentArgb, 0xFF000000u, 0.35f);
+
+    switch (kind) {
+        case NokiaHeroArt::RADIO: {
+            // 1. Broadcast radio signal waves radiating beside antenna when active or ready
+            const uint32_t waveCol = active ? 0xFF22C55Eu : (darkSurface ? 0xFF94A3B8u : 0xFF64748Bu);
+            const float waveOp = active ? 0.95f : 0.45f;
+            const float antennaTipX = 0.23f;
+            const float antennaTipY = -0.35f;
+            const float arc1 = sdRing(u, v, antennaTipX, antennaTipY, 0.095f, 0.015f);
+            const float arc2 = sdRing(u, v, antennaTipX, antennaTipY, 0.165f, 0.014f);
+            const float arcMaskR = std::max(-(u - antennaTipX + 0.01f), v - antennaTipY - 0.12f);
+            const float arcMaskL = std::max(u - antennaTipX + 0.01f, v - antennaTipY - 0.12f);
+            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskR), aa, waveCol, waveOp);
+            paintLayer(outColor, outAlpha, std::max(arc2, arcMaskR), aa, waveCol, waveOp * 0.72f);
+            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskL), aa, waveCol, waveOp * 0.65f);
+
+            // 2. Chrome telescoping antenna rod & rounded tip ball
+            const float ant = sdSegment(u, v, -0.17f, -0.07f, antennaTipX, antennaTipY) - 0.016f;
+            paintLayer(outColor, outAlpha, ant, aa, darkSurface ? 0xFFE2E8F0u : 0xFF475569u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, antennaTipX, antennaTipY, 0.032f), aa, active ? accentHi : 0xFF94A3B8u);
+
+            // 3. Sleek metallic Nokia pocket radio body
+            const float body = sdRoundBox(u, v - 0.11f, 0.34f, 0.22f, 0.072f);
+            const uint32_t bodyTop = darkSurface ? 0xFF334155u : 0xFF2B3A4Eu;
+            const uint32_t bodyBot = darkSurface ? 0xFF1E293Bu : 0xFF151E2Bu;
+            const uint32_t bodyCol = lerpArgbF(bodyTop, bodyBot, std::clamp((v + 0.11f) * 2.2f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, body, aa, bodyCol);
+            const float rim = std::fabs(body + 0.012f) - 0.010f;
+            paintLayer(outColor, outAlpha, rim, aa, darkSurface ? 0xFF64748Bu : 0xFF475569u, 0.85f);
+
+            // 4. Illuminated FM tuning window on left half of radio
+            const float lcd = sdRoundBox(u + 0.075f, v + 0.005f, 0.175f, 0.072f, 0.024f);
+            const uint32_t lcdCol = active ? lerpArgbF(0xFF0EA5E9u, accentArgb, 0.35f) : 0xFF1E3A5Fu;
+            paintLayer(outColor, outAlpha, lcd, aa, lcdCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.20f, 0.005f, 0.05f, 0.005f) - 0.006f, aa, 0xFFE0F2FEu, 0.55f);
+            for (int32_t ti = -2; ti <= 2; ++ti) {
+                const float tx = -0.075f + static_cast<float>(ti) * 0.055f;
+                paintLayer(outColor, outAlpha, sdSegment(u, v, tx, -0.03f, tx, 0.02f) - 0.006f, aa, 0xFFE0F2FEu, 0.70f);
+            }
+            const float needle = sdSegment(u, v, -0.03f, -0.048f, -0.03f, 0.038f) - 0.011f;
+            paintLayer(outColor, outAlpha, needle, aa, active ? 0xFFFDE047u : 0xFFF97316u);
+
+            // 5. Tactile rotary tuning knob on right side
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.205f, 0.06f, 0.078f), aa, 0xFF64748Bu);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.205f, 0.06f, 0.054f), aa, 0xFFCBD5E1u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.220f, 0.04f, 0.016f), aa, 0xFF1E293Bu);
+
+            // 6. Perforated speaker grille (2 rows x 4 dots)
+            for (int32_t gr = 0; gr < 2; ++gr) {
+                for (int32_t gc = 0; gc < 4; ++gc) {
+                    const float dx = -0.205f + static_cast<float>(gc) * 0.085f;
+                    const float dy = 0.145f + static_cast<float>(gr) * 0.078f;
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy, 0.021f), aa, 0xFF0F172Au);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy, 0.012f), aa, 0xFF94A3B8u, 0.65f);
+                }
+            }
+            break;
+        }
+        case NokiaHeroArt::MUSIC: {
+            // 1. Sleek classic Nokia XpressMusic vinyl disc + jewel emblem
+            const float cxD = -0.055f;
+            const float cyD = 0.02f;
+            const float disc = sdCircle(u, v, cxD, cyD, 0.34f);
+            const uint32_t discCol = lerpArgbF(0xFF334155u, 0xFF0F172Au, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, disc, aa, discCol);
+            paintLayer(outColor, outAlpha, sdRing(u, v, cxD, cyD, 0.275f, 0.008f), aa, 0xFF64748Bu, 0.72f);
+            paintLayer(outColor, outAlpha, sdRing(u, v, cxD, cyD, 0.215f, 0.007f), aa, 0xFF475569u, 0.70f);
+            paintLayer(outColor, outAlpha, sdRing(u, v, cxD, cyD, 0.330f, 0.010f), aa, darkSurface ? 0xFF94A3B8u : 0xFF64748Bu, 0.65f);
+
+            // Center label & spindle on disc
+            paintLayer(outColor, outAlpha, sdCircle(u, v, cxD, cyD, 0.125f), aa, active ? accentHi : accentArgb);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, cxD, cyD, 0.040f), aa, darkSurface ? 0xFF0F172Au : 0xFFFFFFFFu);
+
+            // 2. Overlapping glossy XpressMusic square jewel badge with beamed eighth notes
+            const float badge = sdRoundBox(u - 0.145f, v - 0.105f, 0.235f, 0.235f, 0.085f);
+            const uint32_t badgeCol = lerpArgbF(accentHi, accentLo, std::clamp((v + 0.15f) * 2.2f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, badge, aa, badgeCol);
+            paintLayer(outColor, outAlpha, std::fabs(badge + 0.010f) - 0.010f, aa, 0xFFFFFFFFu, 0.45f);
+
+            const float stemL = sdSegment(u, v, 0.085f, 0.015f, 0.085f, 0.215f) - 0.020f;
+            const float stemR = sdSegment(u, v, 0.245f, -0.020f, 0.245f, 0.185f) - 0.020f;
+            const float beam = sdSegment(u, v, 0.085f, 0.015f, 0.245f, -0.020f) - 0.032f;
+            const float headL = sdCircle(u, v, 0.040f, 0.220f, 0.060f);
+            const float headR = sdCircle(u, v, 0.200f, 0.190f, 0.060f);
+            paintLayer(outColor, outAlpha, std::min({stemL, stemR, beam, headL, headR}), aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaHeroArt::MICROPHONE: {
+            const uint32_t micCol = darkSurface ? 0xFFE2E8F0u : 0xFF1E293Bu;
+            const uint32_t waveCol = active ? 0xFFEF4444u : accentArgb;
+            if (active) {
+                const float w1L = sdRing(u, v, -0.22f, -0.10f, 0.11f, 0.014f);
+                const float w1R = sdRing(u, v, 0.22f, -0.10f, 0.11f, 0.014f);
+                paintLayer(outColor, outAlpha, std::max(w1L, u + 0.23f), aa, waveCol, 0.85f);
+                paintLayer(outColor, outAlpha, std::max(w1R, -(u - 0.23f)), aa, waveCol, 0.85f);
+            }
+            const float head = sdRoundBox(u, v + 0.11f, 0.12f, 0.19f, 0.11f);
+            paintLayer(outColor, outAlpha, head, aa, lerpArgbF(0xFF64748Bu, 0xFF334155u, std::clamp(v + 0.3f, 0.0f, 1.0f)));
+            for (int32_t i = -1; i <= 1; ++i) {
+                const float ly = -0.14f + static_cast<float>(i) * 0.055f;
+                paintLayer(outColor, outAlpha, sdSegment(u, v, -0.075f, ly, 0.075f, ly) - 0.009f, aa, 0xFFCBD5E1u, 0.8f);
+            }
+            const float cradle = sdRing(u, v, 0.0f, 0.02f, 0.19f, 0.018f);
+            paintLayer(outColor, outAlpha, std::max(cradle, -v), aa, micCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.21f, 0.0f, 0.34f) - 0.020f, aa, micCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.15f, 0.34f, 0.15f, 0.34f) - 0.022f, aa, micCol);
+            if (active) {
+                paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.21f, 0.030f), aa, 0xFFEF4444u);
+            }
+            break;
+        }
+        case NokiaHeroArt::STOPWATCH: {
+            const uint32_t bodyCol = darkSurface ? 0xFFCBD5E1u : 0xFF334155u;
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.35f, 0.06f, 0.045f, 0.018f), aa, bodyCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.19f, -0.21f, 0.26f, -0.28f) - 0.024f, aa, accentArgb);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.31f), aa, bodyCol);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.26f), aa, darkSurface ? 0xFF0F172Au : 0xFFFFFFFFu);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.04f, 0.12f, -0.11f) - 0.018f, aa, active ? 0xFFEF4444u : accentArgb);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.04f, -0.11f, 0.04f) - 0.015f, aa, darkSurface ? 0xFFFFFFFFu : 0xFF1E293Bu);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.028f), aa, accentArgb);
+            break;
+        }
+        case NokiaHeroArt::ALARM: {
+            const uint32_t metalCol = darkSurface ? 0xFFE2E8F0u : 0xFF1E293Bu;
+            const uint32_t bellCol = active ? accentHi : accentArgb;
+            const uint32_t faceCol = darkSurface ? 0xFF0F172Au : 0xFFFFFFFFu;
+            const uint32_t handCol = darkSurface ? 0xFFFFFFFFu : 0xFF0F172Au;
+
+            // Acoustic ringing arcs flanking left & right bells
+            if (active) {
+                const float arcL = sdRing(u, v, -0.25f, -0.24f, 0.165f, 0.014f);
+                const float arcR = sdRing(u, v, 0.25f, -0.24f, 0.165f, 0.014f);
+                paintLayer(outColor, outAlpha, std::max(arcL, u + 0.29f), aa, accentArgb, 0.85f);
+                paintLayer(outColor, outAlpha, std::max(arcR, -(u - 0.29f)), aa, accentArgb, 0.85f);
+            }
+
+            // Two classic Nokia alarm feet & top hammer stem
+            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.17f, 0.26f, -0.23f, 0.36f) - 0.024f, aa, metalCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.17f, 0.26f, 0.23f, 0.36f) - 0.024f, aa, metalCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.25f, 0.0f, -0.34f) - 0.018f, aa, metalCol);
+
+            // Twin bells (diagonal tilted circles cut clean by main dial)
+            paintLayer(outColor, outAlpha, sdCircle(u, v, -0.23f, -0.23f, 0.105f), aa, bellCol);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.23f, -0.23f, 0.105f), aa, bellCol);
+
+            // Outer clock bezel & inner face
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.305f), aa, accentArgb);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.255f), aa, faceCol);
+
+            // Hour & minute hands + center pin
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.04f, 0.0f, -0.12f) - 0.018f, aa, handCol);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.04f, 0.11f, 0.10f) - 0.015f, aa, accentArgb);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.04f, 0.028f), aa, accentArgb);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+} // namespace
+
+void drawNokiaHeroArt(
+    uint32_t* pixels,
+    int32_t stridePx,
+    int32_t bufW,
+    int32_t bufH,
+    float cx,
+    float cy,
+    float size,
+    NokiaHeroArt kind,
+    bool active,
+    bool darkSurface,
+    uint32_t accentArgb
+) noexcept {
+    if (pixels == nullptr || size < 16.0f || kind == NokiaHeroArt::NONE) return;
+    const float half = size * 0.5f;
+    const int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(cx - half)) - 2);
+    const int32_t y0 = std::max(0, static_cast<int32_t>(std::floor(cy - half)) - 2);
+    const int32_t x1 = std::min(bufW - 1, static_cast<int32_t>(std::ceil(cx + half)) + 2);
+    const int32_t y1 = std::min(bufH - 1, static_cast<int32_t>(std::ceil(cy + half)) + 2);
+    const float pxUnit = 1.0f / std::max(1.0f, size);
+    const float aa = std::max(0.004f, pxUnit * 0.85f);
+
+    for (int32_t py = y0; py <= y1; ++py) {
+        const float v = ((static_cast<float>(py) + 0.5f) - cy) * pxUnit;
+        for (int32_t px = x0; px <= x1; ++px) {
+            const float u = ((static_cast<float>(px) + 0.5f) - cx) * pxUnit;
+            uint32_t col = 0;
+            float a = 0.0f;
+            sampleHeroArtPixel(kind, u, v, aa, active, darkSurface, accentArgb, col, a);
+            if (a > 0.002f) {
+                blendAaPx(pixels, stridePx, bufW, bufH, px, py, col, a);
+            }
+        }
+    }
+}
+
 } // namespace nokia

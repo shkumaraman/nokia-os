@@ -82,6 +82,7 @@ data class S40Settings(
     val displayBrightness: Int = 5, // 1..5
     val backlightTimeoutSec: Int = 30, // 15, 30, 60, 120
     val clockOffsetMinutes: Long = 0L,
+    val alarmSnoozeMinutes: Int = 5, // 1, 3, 5, 10, 15, 20, 30
     val batterySaver: Boolean = false,
     val bluetoothOn: Boolean = false,
     val bluetoothVisible: Boolean = true,
@@ -247,6 +248,8 @@ data class S40Settings(
     fun formatBacklightTimeout(): String = Companion.formatBacklightTimeout(backlightTimeoutSec)
 
     companion object {
+        val ALARM_SNOOZE_CHOICES = listOf(1, 3, 5, 10, 15, 20, 30)
+
         fun formatBacklightTimeout(sec: Int): String = when (sec) {
             15 -> "15 sec"
             30 -> "30 sec"
@@ -340,6 +343,7 @@ data class S40Settings(
                 displayBrightness = (map["display_brightness"]?.toIntOrNull() ?: 5).coerceIn(1, 5),
                 backlightTimeoutSec = map["backlight_timeout_sec"]?.toIntOrNull() ?: 30,
                 clockOffsetMinutes = map["clock_offset_min"]?.toLongOrNull() ?: 0L,
+                alarmSnoozeMinutes = (map["alarm_snooze_min"]?.toIntOrNull() ?: 5).coerceIn(1, 60),
                 batterySaver = (map["battery_saver"] ?: "false").toBoolean(),
                 bluetoothOn = (map["bluetooth_on"] ?: "false").toBoolean(),
                 bluetoothVisible = (map["bluetooth_visible"] ?: "true").toBoolean(),

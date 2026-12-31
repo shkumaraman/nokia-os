@@ -91,6 +91,9 @@ std::string NokiaThemeService::resolveWallpaperId(const std::string& rawId) {
     const std::string norm = normalizeId(rawId);
     if (norm == "sunset_amber") return "warm_amber";
     if (norm == "midnight_red" || norm == "midnight_slate") return "xpress_red";
+    if (norm == "cozy_doll" || norm == "green_valley" || norm == "sakura_art" || norm == "ocean_aurora") {
+        return norm;
+    }
     for (const auto& p : presets()) {
         if (p.matchingWallpaperId == norm) return p.matchingWallpaperId;
     }

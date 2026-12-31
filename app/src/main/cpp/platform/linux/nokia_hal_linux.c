@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/videodev2.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,8 @@ typedef struct LinuxHwState {
     int32_t fb_w;
     int32_t fb_h;
     int32_t fb_stride_px;
+    int32_t fb_bpp;
+    size_t fb_stride_bytes;
     int32_t dpi;
     uint8_t brightness;
     uint8_t volume;
@@ -47,15 +50,20 @@ typedef struct LinuxHwState {
     bool camera_night;
     bool camera_flash;
     NokiaMailAppMode mail_mode;
+    int radio_fd;
+    bool radio_cap_low;
+    int32_t radio_freq_khz;
+    bool radio_muted;
 } LinuxHwState;
 
 static pthread_mutex_t g_hw_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static LinuxHwState g_hw = {
-    -1, {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}, 0, NULL, 0, 240, 320, 240, 160, 100, 75, NOKIA_HW_POWER_ACTIVE, false, NOKIA_USB_MODE_NONE,
+    -1, {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}, 0, NULL, 0, 240, 320, 240, 32, 960u, 160, 100, 75, NOKIA_HW_POWER_ACTIVE, false, NOKIA_USB_MODE_NONE,
     NOKIA_MEDIA_NONE, NOKIA_MEDIA_IDLE, 0ULL, 0ULL, 80, false,
     false, false, false, 1.0f, NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
-    NOKIA_MAIL_MODE_SMTP
+    NOKIA_MAIL_MODE_SMTP,
+    -1, true, 98300, true
 };
 
 /* --- 1. Display HAL --- */
@@ -77,11 +85,16 @@ static int linux_disp_init(void* ctx, int32_t* out_w, int32_t* out_h, int32_t* o
         struct fb_fix_screeninfo finfo;
         if (ioctl(g_hw.fb_fd, FBIOGET_VSCREENINFO, &vinfo) == 0 &&
             ioctl(g_hw.fb_fd, FBIOGET_FSCREENINFO, &finfo) == 0 &&
-            vinfo.xres > 0 && vinfo.yres > 0 && vinfo.bits_per_pixel == 32 &&
-            finfo.line_length >= vinfo.xres * 4u) {
+            vinfo.xres > 0 && vinfo.yres > 0 &&
+            ((vinfo.bits_per_pixel == 32 && finfo.line_length >= vinfo.xres * 4u) ||
+             (vinfo.bits_per_pixel == 16 && finfo.line_length >= vinfo.xres * 2u))) {
             g_hw.fb_w = (int32_t)vinfo.xres;
             g_hw.fb_h = (int32_t)vinfo.yres;
-            g_hw.fb_stride_px = (int32_t)(finfo.line_length / 4u);
+            g_hw.fb_bpp = (int32_t)vinfo.bits_per_pixel;
+            g_hw.fb_stride_bytes = (size_t)finfo.line_length;
+            g_hw.fb_stride_px = (vinfo.bits_per_pixel == 32)
+                ? (int32_t)(finfo.line_length / 4u)
+                : (int32_t)(finfo.line_length / 2u);
             g_hw.fb_bytes = (size_t)finfo.line_length * (size_t)vinfo.yres;
             void* m = mmap(NULL, g_hw.fb_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, g_hw.fb_fd, 0);
             g_hw.fb_ptr = (m == MAP_FAILED) ? NULL : (uint32_t*)m;
@@ -126,8 +139,23 @@ static void linux_disp_present(void* ctx, const uint32_t* pixels, int32_t w, int
     if (g_hw.fb_ptr) {
         int32_t cw = w < g_hw.fb_w ? w : g_hw.fb_w;
         int32_t ch = h < g_hw.fb_h ? h : g_hw.fb_h;
-        for (int32_t y = 0; y < ch; ++y) {
-            memcpy(g_hw.fb_ptr + y * g_hw.fb_stride_px, pixels + y * w, (size_t)cw * sizeof(uint32_t));
+        if (g_hw.fb_bpp == 16) {
+            uint8_t* dst_bytes = (uint8_t*)g_hw.fb_ptr;
+            for (int32_t y = 0; y < ch; ++y) {
+                const uint32_t* src_row = pixels + (size_t)y * (size_t)w;
+                uint16_t* dst_row = (uint16_t*)(void*)(dst_bytes + (size_t)y * g_hw.fb_stride_bytes);
+                for (int32_t x = 0; x < cw; ++x) {
+                    const uint32_t px = src_row[x];
+                    const uint16_t r = (uint16_t)((px & 0xFFu) >> 3);
+                    const uint16_t g = (uint16_t)(((px >> 8) & 0xFFu) >> 2);
+                    const uint16_t b = (uint16_t)(((px >> 16) & 0xFFu) >> 3);
+                    dst_row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+                }
+            }
+        } else {
+            for (int32_t y = 0; y < ch; ++y) {
+                memcpy(g_hw.fb_ptr + (size_t)y * (size_t)g_hw.fb_stride_px, pixels + (size_t)y * (size_t)w, (size_t)cw * sizeof(uint32_t));
+            }
         }
     }
     pthread_mutex_unlock(&g_hw_mu);
@@ -135,9 +163,34 @@ static void linux_disp_present(void* ctx, const uint32_t* pixels, int32_t w, int
 
 static void linux_disp_brightness(void* ctx, uint8_t percent) {
     (void)ctx;
+    const uint8_t clamped = percent > 100 ? 100 : percent;
     pthread_mutex_lock(&g_hw_mu);
-    g_hw.brightness = percent > 100 ? 100 : percent;
+    g_hw.brightness = clamped;
     pthread_mutex_unlock(&g_hw_mu);
+
+    static const char* const kBacklightDirs[2] = {
+        "/sys/class/backlight/backlight",
+        "/sys/class/backlight/acpi_video0"
+    };
+    for (size_t i = 0; i < 2u; ++i) {
+        char max_path[96];
+        char cur_path[96];
+        snprintf(max_path, sizeof(max_path), "%s/max_brightness", kBacklightDirs[i]);
+        snprintf(cur_path, sizeof(cur_path), "%s/brightness", kBacklightDirs[i]);
+        int max_val = 255;
+        FILE* fm = fopen(max_path, "r");
+        if (fm) {
+            if (fscanf(fm, "%d", &max_val) != 1 || max_val <= 0) max_val = 255;
+            fclose(fm);
+        }
+        FILE* fb = fopen(cur_path, "w");
+        if (fb) {
+            int scaled = (int)((clamped * (uint32_t)max_val + 50u) / 100u);
+            fprintf(fb, "%d\n", scaled);
+            fclose(fb);
+            break;
+        }
+    }
 }
 
 static void linux_disp_shutdown(void* ctx) {
@@ -346,7 +399,18 @@ static void linux_power_set_mode(void* ctx, NokiaHwPowerMode mode) {
 }
 
 static void linux_power_vibrate(void* ctx, uint32_t duration_ms) {
-    (void)ctx; (void)duration_ms;
+    (void)ctx;
+    FILE* f = fopen("/sys/class/timed_output/vibrator/enable", "w");
+    if (f) {
+        fprintf(f, "%u\n", (unsigned)duration_ms);
+        fclose(f);
+        return;
+    }
+    FILE* led = fopen("/sys/class/leds/vibrator/brightness", "w");
+    if (led) {
+        fprintf(led, "%d\n", duration_ms > 0u ? 255 : 0);
+        fclose(led);
+    }
 }
 
 static void linux_power_set_torch_locked(bool enabled) {
@@ -667,6 +731,154 @@ static bool linux_mail_is_smtp_configured(void* ctx) {
     return false;
 }
 
+/* --- 11. Hardware FM Radio Tuner HAL (Linux V4L2 /dev/radio0) --- */
+static bool linux_radio_available(void* ctx) {
+    (void)ctx;
+    return access("/dev/radio0", F_OK) == 0;
+}
+
+static bool linux_radio_apply_mute_locked(bool muted) {
+    if (g_hw.radio_fd < 0) return false;
+    struct v4l2_control ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.id = V4L2_CID_AUDIO_MUTE;
+    ctrl.value = muted ? 1 : 0;
+    if (ioctl(g_hw.radio_fd, VIDIOC_S_CTRL, &ctrl) == 0) {
+        g_hw.radio_muted = muted;
+        return true;
+    }
+    return false;
+}
+
+static bool linux_radio_set_freq_locked(int32_t freq_khz) {
+    if (freq_khz < 87500) freq_khz = 87500;
+    if (freq_khz > 108000) freq_khz = 108000;
+    g_hw.radio_freq_khz = freq_khz;
+    if (g_hw.radio_fd < 0) return false;
+    struct v4l2_frequency vf;
+    memset(&vf, 0, sizeof(vf));
+    vf.tuner = 0u;
+    vf.type = V4L2_TUNER_RADIO;
+    /* V4L2 units: 62.5 Hz when V4L2_TUNER_CAP_LOW is set (freq_khz * 16), else 62.5 kHz */
+    vf.frequency = g_hw.radio_cap_low
+        ? (uint32_t)((uint64_t)freq_khz * 16ULL)
+        : (uint32_t)((uint64_t)freq_khz * 10ULL / 625ULL);
+    return ioctl(g_hw.radio_fd, VIDIOC_S_FREQUENCY, &vf) == 0;
+}
+
+static bool linux_radio_open(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.radio_fd < 0) {
+        int fd = open("/dev/radio0", O_RDWR | O_NONBLOCK);
+        if (fd < 0) {
+            pthread_mutex_unlock(&g_hw_mu);
+            return false;
+        }
+        struct v4l2_tuner tuner;
+        memset(&tuner, 0, sizeof(tuner));
+        tuner.index = 0u;
+        bool cap_low = true;
+        if (ioctl(fd, VIDIOC_G_TUNER, &tuner) == 0) {
+            cap_low = (tuner.capability & V4L2_TUNER_CAP_LOW) != 0u;
+        }
+        g_hw.radio_fd = fd;
+        g_hw.radio_cap_low = cap_low;
+    }
+    linux_radio_set_freq_locked(g_hw.radio_freq_khz);
+    linux_radio_apply_mute_locked(false);
+    pthread_mutex_unlock(&g_hw_mu);
+    return true;
+}
+
+static void linux_radio_close(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.radio_fd >= 0) {
+        linux_radio_apply_mute_locked(true);
+        close(g_hw.radio_fd);
+        g_hw.radio_fd = -1;
+    }
+    g_hw.radio_muted = true;
+    pthread_mutex_unlock(&g_hw_mu);
+}
+
+static bool linux_radio_set_freq(void* ctx, int32_t freq_khz) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    bool ok = linux_radio_set_freq_locked(freq_khz);
+    pthread_mutex_unlock(&g_hw_mu);
+    return ok;
+}
+
+static int32_t linux_radio_get_freq(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    int32_t f = g_hw.radio_freq_khz;
+    pthread_mutex_unlock(&g_hw_mu);
+    return f;
+}
+
+static int32_t linux_radio_seek(void* ctx, bool upward) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.radio_fd < 0) {
+        pthread_mutex_unlock(&g_hw_mu);
+        return -1;
+    }
+    struct v4l2_hw_freq_seek seek;
+    memset(&seek, 0, sizeof(seek));
+    seek.tuner = 0u;
+    seek.type = V4L2_TUNER_RADIO;
+    seek.seek_upward = upward ? 1u : 0u;
+    seek.wrap_around = 1u;
+    if (ioctl(g_hw.radio_fd, VIDIOC_S_HW_FREQ_SEEK, &seek) == 0) {
+        struct v4l2_frequency vf;
+        memset(&vf, 0, sizeof(vf));
+        vf.tuner = 0u;
+        if (ioctl(g_hw.radio_fd, VIDIOC_G_FREQUENCY, &vf) == 0) {
+            uint64_t khz = g_hw.radio_cap_low
+                ? ((uint64_t)vf.frequency / 16ULL)
+                : (((uint64_t)vf.frequency * 625ULL) / 10ULL);
+            if (khz < 87500ULL) khz = 87500ULL;
+            if (khz > 108000ULL) khz = 108000ULL;
+            g_hw.radio_freq_khz = (int32_t)khz;
+        }
+        int32_t res = g_hw.radio_freq_khz;
+        pthread_mutex_unlock(&g_hw_mu);
+        return res;
+    }
+    pthread_mutex_unlock(&g_hw_mu);
+    return -1;
+}
+
+static int32_t linux_radio_signal(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.radio_fd < 0) {
+        pthread_mutex_unlock(&g_hw_mu);
+        return 0;
+    }
+    struct v4l2_tuner tuner;
+    memset(&tuner, 0, sizeof(tuner));
+    tuner.index = 0u;
+    int32_t pct = 0;
+    if (ioctl(g_hw.radio_fd, VIDIOC_G_TUNER, &tuner) == 0 && tuner.signal > 0) {
+        pct = (int32_t)((tuner.signal * 100) / 65535);
+        if (pct > 100) pct = 100;
+    }
+    pthread_mutex_unlock(&g_hw_mu);
+    return pct;
+}
+
+static bool linux_radio_set_muted(void* ctx, bool muted) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    bool ok = linux_radio_apply_mute_locked(muted);
+    pthread_mutex_unlock(&g_hw_mu);
+    return ok;
+}
+
 NokiaHalDevice nokia_hal_create_platform_device(void) {
     NokiaHalDevice dev;
     memset(&dev, 0, sizeof(dev));
@@ -736,5 +948,14 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.mail.get_mode = linux_mail_get_mode;
     dev.mail.set_mode = linux_mail_set_mode;
     dev.mail.is_smtp_configured = linux_mail_is_smtp_configured;
+
+    dev.radio.is_available = linux_radio_available;
+    dev.radio.open = linux_radio_open;
+    dev.radio.close = linux_radio_close;
+    dev.radio.set_frequency_khz = linux_radio_set_freq;
+    dev.radio.get_frequency_khz = linux_radio_get_freq;
+    dev.radio.seek = linux_radio_seek;
+    dev.radio.get_signal_rssi = linux_radio_signal;
+    dev.radio.set_muted = linux_radio_set_muted;
     return dev;
 }

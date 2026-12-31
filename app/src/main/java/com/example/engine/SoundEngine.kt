@@ -2,9 +2,12 @@ package com.example.engine
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.os.VibrationAttributes
@@ -468,7 +471,15 @@ class SoundEngine(private val context: Context) {
                             .build()
                     )
                     setVolume(vol, vol)
-                    setDataSource(url)
+                    runCatching {
+                        setDataSource(
+                            context,
+                            Uri.parse(url),
+                            mapOf("User-Agent" to "NokiaS40LiveRadio/1.0", "Icy-MetaData" to "0")
+                        )
+                    }.getOrElse {
+                        setDataSource(url)
+                    }
                 }
                 if (!isActive || playbackToken.get() != token) {
                     runCatching { mp.release() }
@@ -574,6 +585,24 @@ class SoundEngine(private val context: Context) {
                 }
             }
         }
+    }
+
+    fun hasHeadsetConnected(): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+                    else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                }
+            }
+        }.getOrDefault(false)
     }
 
     private fun startMusicProgressLoop(
@@ -687,6 +716,7 @@ class SoundEngine(private val context: Context) {
         musicProgressJob = null
         melodyJob?.cancel()
         melodyJob = null
+        runCatching { vibrator?.cancel() }
         val wasMusicActive = synchronized(playerLock) {
             val active = musicActive
             releasePlayerLocked()
@@ -732,41 +762,41 @@ class SoundEngine(private val context: Context) {
                     return@launch
                 }
                 synchronized(playerLock) {
-                    if (playbackToken.get() != token) {
+                    if (!isActive || playbackToken.get() != token) {
                         mp.release()
                         return@launch
                     }
                     releasePlayerLocked()
                     mediaPlayer = mp
-                }
-                mp.setOnCompletionListener { finished ->
-                    synchronized(playerLock) {
-                        if (mediaPlayer === finished) {
-                            mediaPlayer = null
+                    mp.setOnCompletionListener { finished ->
+                        synchronized(playerLock) {
+                            if (mediaPlayer === finished) {
+                                mediaPlayer = null
+                            }
+                        }
+                        try {
+                            finished.release()
+                        } catch (_: Exception) {
+                        }
+                        if (!loop && playbackToken.get() == token) {
+                            melodyJob?.cancel()
+                            melodyJob = null
                         }
                     }
-                    try {
-                        finished.release()
-                    } catch (_: Exception) {
-                    }
-                    if (!loop && playbackToken.get() == token) {
-                        melodyJob?.cancel()
-                        melodyJob = null
-                    }
-                }
-                mp.setOnErrorListener { failed, _, _ ->
-                    synchronized(playerLock) {
-                        if (mediaPlayer === failed) {
-                            mediaPlayer = null
+                    mp.setOnErrorListener { failed, _, _ ->
+                        synchronized(playerLock) {
+                            if (mediaPlayer === failed) {
+                                mediaPlayer = null
+                            }
                         }
+                        try {
+                            failed.release()
+                        } catch (_: Exception) {
+                        }
+                        true
                     }
-                    try {
-                        failed.release()
-                    } catch (_: Exception) {
-                    }
-                    true
+                    mp.start()
                 }
-                mp.start()
                 if (ascending) {
                     for (step in 2..6) {
                         delay(420L)

@@ -309,7 +309,8 @@ object NokiaNativeBridge {
         extraInts: IntArray,
         j2meBitmap: Bitmap?,
         rowIcons: IntArray?,
-        rowBarPercents: IntArray?
+        rowBarPercents: IntArray?,
+        wallpaperBitmap: Bitmap?
     ): Boolean
 
     private external fun nativePermSupportsOneTime(permId: Int): Boolean
@@ -378,6 +379,17 @@ object NokiaNativeBridge {
     private external fun nativeRadioSetLastError(error: String)
     private external fun nativeRadioSetLoudspeaker(enabled: Boolean)
     private external fun nativeRadioIsLoudspeaker(): Boolean
+    private external fun nativeRadioSetTunerMode(modeId: Int)
+    private external fun nativeRadioTunerMode(): Int
+    private external fun nativeRadioHwAvailable(): Boolean
+    private external fun nativeRadioHwOpen(): Boolean
+    private external fun nativeRadioHwClose()
+    private external fun nativeRadioSetHwFreqKhz(freqKhz: Int): Int
+    private external fun nativeRadioHwFreqKhz(): Int
+    private external fun nativeRadioStepHwFreq(deltaSteps: Int): Int
+    private external fun nativeRadioHwSeek(upward: Boolean): Int
+    private external fun nativeRadioHwSignal(): Int
+    private external fun nativeRadioFormatFreqMhz(freqKhz: Int): String
 
     private external fun nativeCalcEvaluateBinary(a: Double, b: Double, op: String): Double
     private external fun nativeCalcEvaluateUnary(value: Double, fn: String): Double
@@ -385,6 +397,7 @@ object NokiaNativeBridge {
     private external fun nativeCalcFormatNumber(value: Double): String
 
     private external fun nativeThemeResolveId(rawId: String): String
+    private external fun nativeThemeResolveWallpaperId(rawId: String): String
     private external fun nativeThemeMatchingWallpaper(rawThemeId: String): String
     private external fun nativeThemeIsStandbyScrimLight(rawFontColor: String): Boolean
     private external fun nativeThemePaletteColors(rawThemeId: String): LongArray
@@ -537,6 +550,8 @@ object NokiaNativeBridge {
     private var jvmRadioPlayState: Int = 0
     private var jvmRadioError: String = ""
     private var jvmRadioLoudspeaker: Boolean = true
+    private var jvmRadioTunerMode: Int = 0
+    private var jvmRadioHwFreqKhz: Int = 98300
     private var jvmActiveThemeId: String = "nokia_blue"
     private var jvmActiveWallpaperId: String = "nokia_blue"
     private var jvmConnSummary: String = "OFF"
@@ -2606,6 +2621,55 @@ object NokiaNativeBridge {
 
     fun radioIsLoudspeaker(): Boolean = if (nativeLoaded) nativeRadioIsLoudspeaker() else jvmRadioLoudspeaker
 
+    const val RADIO_MODE_ONLINE = 0
+    const val RADIO_MODE_OFFLINE_HW = 1
+
+    fun radioSetTunerMode(modeId: Int) {
+        val norm = if (modeId == RADIO_MODE_OFFLINE_HW) RADIO_MODE_OFFLINE_HW else RADIO_MODE_ONLINE
+        jvmRadioTunerMode = norm
+        if (nativeLoaded) nativeRadioSetTunerMode(norm)
+    }
+
+    fun radioTunerMode(): Int = if (nativeLoaded) nativeRadioTunerMode() else jvmRadioTunerMode
+
+    fun radioHwAvailable(): Boolean = if (nativeLoaded) nativeRadioHwAvailable() else false
+
+    fun radioHwOpen(): Boolean = if (nativeLoaded) nativeRadioHwOpen() else false
+
+    fun radioHwClose() {
+        if (nativeLoaded) nativeRadioHwClose()
+    }
+
+    fun radioSetHwFreqKhz(freqKhz: Int): Int {
+        val clamped = freqKhz.coerceIn(87500, 108000)
+        val steps = (clamped - 87500 + 50) / 100
+        val snapped = (87500 + steps * 100).coerceIn(87500, 108000)
+        jvmRadioHwFreqKhz = snapped
+        return if (nativeLoaded) nativeRadioSetHwFreqKhz(freqKhz).also { jvmRadioHwFreqKhz = it } else snapped
+    }
+
+    fun radioHwFreqKhz(): Int = if (nativeLoaded) nativeRadioHwFreqKhz() else jvmRadioHwFreqKhz
+
+    fun radioStepHwFreq(deltaSteps: Int): Int {
+        val total = ((108000 - 87500) / 100) + 1
+        val cur = (jvmRadioHwFreqKhz - 87500) / 100
+        val next = (((cur + deltaSteps) % total) + total) % total
+        jvmRadioHwFreqKhz = 87500 + next * 100
+        return if (nativeLoaded) nativeRadioStepHwFreq(deltaSteps).also { jvmRadioHwFreqKhz = it } else jvmRadioHwFreqKhz
+    }
+
+    fun radioHwSeek(upward: Boolean): Int {
+        return if (nativeLoaded) nativeRadioHwSeek(upward).also { jvmRadioHwFreqKhz = it } else radioStepHwFreq(if (upward) 1 else -1)
+    }
+
+    fun radioHwSignal(): Int = if (nativeLoaded) nativeRadioHwSignal() else 0
+
+    fun radioFormatFreqMhz(freqKhz: Int): String {
+        if (nativeLoaded) return nativeRadioFormatFreqMhz(freqKhz)
+        val clamped = freqKhz.coerceIn(87500, 108000)
+        return "${clamped / 1000}.${(clamped % 1000) / 100} MHz"
+    }
+
     fun calcEvaluateBinary(a: Double, b: Double, op: String): Double {
         if (nativeLoaded) return nativeCalcEvaluateBinary(a, b, op)
         return when (op) {
@@ -2678,6 +2742,19 @@ object NokiaNativeBridge {
         if (nativeLoaded) return nativeThemeResolveId(rawId)
         val norm = rawId.trim().lowercase(java.util.Locale.US)
         return when (norm) {
+            "xpress_red", "midnight_red", "midnight_slate" -> "xpress_red"
+            "emerald_silk" -> "emerald_silk"
+            "graphite_silver" -> "graphite_silver"
+            "warm_amber", "sunset_amber" -> "warm_amber"
+            else -> "nokia_blue"
+        }
+    }
+
+    fun themeResolveWallpaper(rawId: String): String {
+        if (nativeLoaded) return nativeThemeResolveWallpaperId(rawId)
+        val norm = rawId.trim().lowercase(java.util.Locale.US)
+        return when (norm) {
+            "cozy_doll", "green_valley", "sakura_art", "ocean_aurora" -> norm
             "xpress_red", "midnight_red", "midnight_slate" -> "xpress_red"
             "emerald_silk" -> "emerald_silk"
             "graphite_silver" -> "graphite_silver"
@@ -2762,7 +2839,7 @@ object NokiaNativeBridge {
     fun themeActiveId(): String = if (nativeLoaded) nativeThemeActiveId() else jvmActiveThemeId
 
     fun themeSetActiveWallpaper(rawWallpaperId: String) {
-        jvmActiveWallpaperId = themeResolveId(rawWallpaperId)
+        jvmActiveWallpaperId = themeResolveWallpaper(rawWallpaperId)
         if (nativeLoaded) nativeThemeSetActiveWallpaper(rawWallpaperId)
     }
 
@@ -4536,7 +4613,8 @@ object NokiaNativeBridge {
         extraInts: IntArray = IntArray(12) { if (it == 0) -1 else 0 },
         j2meBitmap: Bitmap? = null,
         rowIcons: IntArray? = null,
-        rowBarPercents: IntArray? = null
+        rowBarPercents: IntArray? = null,
+        wallpaperBitmap: Bitmap? = null
     ): Boolean {
         if (!nativeLoaded) return false
         return nativeUiRenderFramebuffer(
@@ -4578,7 +4656,8 @@ object NokiaNativeBridge {
             extraInts,
             j2meBitmap,
             rowIcons,
-            rowBarPercents
+            rowBarPercents,
+            wallpaperBitmap
         )
     }
 }

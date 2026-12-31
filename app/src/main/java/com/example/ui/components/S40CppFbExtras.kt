@@ -42,6 +42,7 @@ fun buildCppFbOverlayPayload(
     operatorName: String,
     isScreenSaverActive: Boolean,
     ringingAlarm: AlarmRingingState?,
+    powerOffAlarmBootPrompt: Boolean = false,
     keyguardLocked: Boolean,
     lockedEmergencyBuf: String,
     inCall: InCallState?
@@ -60,16 +61,37 @@ fun buildCppFbOverlayPayload(
         } else {
             clockFmt.format(Date(nowMillis))
         }
+        val noteLine = if (ringingAlarm.isSnoozedRing) {
+            "Snooze ${ringingAlarm.snoozeCount}/3"
+        } else {
+            "${dateFmt.format(Date(nowMillis))} (${settings.alarmSnoozeMinutes}m snooze)"
+        }
+        return CppFbPayload(
+            mode = 3,
+            headerTitle = "",
+            softLeft = "Stop",
+            softCenter = "",
+            softRight = "Snooze",
+            heroStatus = "ALARM_RINGING",
+            heroValue = displayTime,
+            heroSub = ringingAlarm.label.ifBlank { "Alarm" },
+            bodyText = noteLine,
+            heroDarkSurface = false
+        )
+    }
+
+    if (powerOffAlarmBootPrompt) {
         return CppFbPayload(
             mode = 3,
             headerTitle = "Alarm",
-            softLeft = "Stop",
-            softCenter = "Stop",
-            softRight = "Close",
-            heroStatus = "RINGING",
-            heroValue = displayTime,
-            heroSub = ringingAlarm.label.ifBlank { "Alarm" },
-            heroDarkSurface = true
+            softLeft = "Yes",
+            softCenter = "",
+            softRight = "No",
+            heroStatus = "",
+            heroValue = "Switch on?",
+            heroSub = "Alarm stopped",
+            bodyText = "Switch on the phone now?",
+            heroDarkSurface = false
         )
     }
 
@@ -210,7 +232,8 @@ fun buildCppFbExtraPayload(
     j2meVmFrame: Bitmap? = null,
     phoneStorageStats: DeviceStorageStats? = null,
     sdCard: DeviceStorageVolume? = null,
-    folderItemCounts: Map<String, Int> = emptyMap()
+    folderItemCounts: Map<String, Int> = emptyMap(),
+    radioCountrySearch: String = ""
 ): CppFbPayload? {
     fun list(
         title: String,
@@ -280,31 +303,114 @@ fun buildCppFbExtraPayload(
             )
         }
         is S40Screen.FmRadio -> {
-            val station = media.radioStations.getOrNull(media.radioStationIndex.coerceIn(0, (media.radioStations.size - 1).coerceAtLeast(0)))
-            val rows = listOf(
-                "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
-                "Region" to media.radioRegion,
-                "Presets" to "${media.radioPresets.size}",
-                "Stations" to "${media.radioStations.size}"
-            )
+            if (media.radioOfflineMode) {
+                val freqMhz = com.example.nativeos.NokiaNativeBridge.radioFormatFreqMhz(media.radioHwFreqKhz)
+                val hwLabel = if (media.radioHwSupported) media.radioHwDriverName.ifBlank { "Ready" } else "No FM chip"
+                val antLabel = if (media.radioHeadsetPlugged) "Headset OK" else "Plug headset"
+                val rows = listOf(
+                    "Mode" to "Offline (HW)",
+                    "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
+                    "Hardware" to hwLabel,
+                    "Antenna" to antLabel
+                )
+                CppFbPayload(
+                    mode = 3,
+                    headerTitle = "FM Radio",
+                    headerBadge = "HW",
+                    softLeft = screen.leftSoftLabel,
+                    softCenter = if (media.radioHwPlaying) "Stop" else "Play",
+                    softRight = screen.rightSoftLabel,
+                    heroStatus = when {
+                        media.radioHwPlaying -> "ON AIR"
+                        !media.radioHwSupported -> "NO HW TUNER"
+                        !media.radioHeadsetPlugged -> "NO ANTENNA"
+                        media.radioError != null -> "ERROR"
+                        else -> "FM HW"
+                    },
+                    heroValue = freqMhz.uppercase(Locale.US),
+                    heroSub = when {
+                        !media.radioHwSupported -> "Device has no FM chip"
+                        !media.radioHeadsetPlugged -> "Connect wired headset"
+                        media.radioHwPlaying -> "Hardware FM active"
+                        media.radioError != null -> media.radioError.take(26)
+                        else -> "Left/Right: tune 0.1 MHz"
+                    },
+                    heroBars = if (media.radioHwPlaying) media.radioHwSignal.coerceIn(1, 5) else 1,
+                    rowLabels = Array(rows.size) { rows[it].first },
+                    rowValues = Array(rows.size) { rows[it].second }
+                )
+            } else {
+                val station = media.radioStations.getOrNull(media.radioStationIndex.coerceIn(0, (media.radioStations.size - 1).coerceAtLeast(0)))
+                val regionLabel = if (media.radioRegion.isBlank()) {
+                    "World"
+                } else {
+                    com.example.engine.RadioDirectoryClient.allCountries()
+                        .find { it.code.equals(media.radioRegion, ignoreCase = true) }
+                        ?.name?.take(14) ?: media.radioRegion
+                }
+                val rows = listOf(
+                    "Mode" to "Online",
+                    "Region" to regionLabel,
+                    "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
+                    "Stations" to if (media.radioLoadingStations) "Loading..." else "${media.radioStations.size} live"
+                )
+                CppFbPayload(
+                    mode = 3,
+                    headerTitle = "Live Radio",
+                    softLeft = screen.leftSoftLabel,
+                    softCenter = if (media.fmPlaying || media.fmBuffering) "Stop" else "Play",
+                    softRight = screen.rightSoftLabel,
+                    heroStatus = when {
+                        media.radioLoadingStations -> "LOADING"
+                        media.fmBuffering -> "BUFFERING"
+                        media.fmPlaying -> "ON AIR"
+                        media.radioError != null -> "ERROR"
+                        else -> "READY"
+                    },
+                    heroValue = when {
+                        media.radioLoadingStations -> "SYNC"
+                        station != null -> (if (station.bitrateKbps > 0) "${station.bitrateKbps}KBPS" else station.codec.ifBlank { "LIVE" })
+                        else -> "RADIO"
+                    }.take(8).uppercase(Locale.US),
+                    heroSub = when {
+                        media.radioLoadingStations -> "Fetching live stations..."
+                        station != null -> station.name.take(26)
+                        media.radioError != null -> media.radioError.take(26)
+                        else -> "Press Play to stream"
+                    },
+                    heroBars = if (media.fmPlaying) 5 else if (media.fmBuffering || media.radioLoadingStations) 3 else 2,
+                    rowLabels = Array(rows.size) { rows[it].first },
+                    rowValues = Array(rows.size) { rows[it].second }
+                )
+            }
+        }
+        is S40Screen.RadioCountryPicker -> {
+            val countries = com.example.engine.RadioDirectoryClient.filterCountries(radioCountrySearch)
+            val labels = Array(1 + countries.size) { idx ->
+                if (idx == 0) {
+                    "Search country..."
+                } else {
+                    val c = countries[idx - 1]
+                    val active = media.radioRegion.equals(c.code, ignoreCase = true)
+                    if (active) "${c.name} *" else c.name
+                }
+            }
+            val values = Array(1 + countries.size) { idx ->
+                if (idx == 0) {
+                    radioCountrySearch.ifBlank { "Type / OK" }.take(14)
+                } else {
+                    countries[idx - 1].code.ifBlank { "ALL" }
+                }
+            }
             CppFbPayload(
-                mode = 3,
-                headerTitle = "Live Radio",
+                mode = 1,
+                headerTitle = "Select region",
+                headerBadge = "${countries.size}",
                 softLeft = screen.leftSoftLabel,
-                softCenter = if (media.fmPlaying) "Stop" else "Play",
+                softCenter = screen.centerSoftLabel,
                 softRight = screen.rightSoftLabel,
-                heroStatus = when {
-                    media.fmBuffering -> "BUFFERING"
-                    media.fmPlaying -> "ON AIR"
-                    else -> "READY"
-                },
-                heroValue = station?.let {
-                    if (it.bitrateKbps > 0) "${it.bitrateKbps}KBPS" else it.codec.ifBlank { "FM" }
-                }?.take(8)?.uppercase(Locale.US) ?: "RADIO",
-                heroSub = station?.name?.take(26) ?: media.radioError ?: "Press Play to stream",
-                heroBars = if (media.fmPlaying) 5 else 2,
-                rowLabels = Array(rows.size) { rows[it].first },
-                rowValues = Array(rows.size) { rows[it].second }
+                rowLabels = labels,
+                rowValues = values
             )
         }
         is S40Screen.VoiceRecorder -> {

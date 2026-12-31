@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -118,6 +120,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val imageEditState by vm.imageEditState.collectAsStateWithLifecycle()
     val slideshowState by vm.slideshowState.collectAsStateWithLifecycle()
     val ringingAlarm by vm.ringingAlarm.collectAsStateWithLifecycle()
+    val powerOffAlarmBootPrompt by vm.powerOffAlarmBootPrompt.collectAsStateWithLifecycle()
     val dialBuffer by vm.dialBuffer.collectAsStateWithLifecycle()
 
     val contacts by vm.contacts.collectAsStateWithLifecycle()
@@ -175,6 +178,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val browserFocusInputEvent by vm.browserFocusInputEvent.collectAsStateWithLifecycle()
     val browserUrlBarFocused by vm.browserUrlBarFocused.collectAsStateWithLifecycle()
     val contactSearch by vm.contactSearch.collectAsStateWithLifecycle()
+    val radioCountrySearch by vm.radioCountrySearch.collectAsStateWithLifecycle()
     val contactEditDraft by vm.contactEditDraft.collectAsStateWithLifecycle()
     val profileDraft by vm.profileDraft.collectAsStateWithLifecycle()
     val standbyFocusIdx by vm.standbyFocusIdx.collectAsStateWithLifecycle()
@@ -358,7 +362,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 else -> com.example.engine.SoundEngine.RINGTONE_NAMES.size
             }
             is S40Screen.DisplaySettings -> 14
-            is S40Screen.DateTimeSettings -> 5
+            is S40Screen.DateTimeSettings -> 6
             is S40Screen.ShortcutsSettings -> 6
             is S40Screen.DualSimSettings -> 6
             is S40Screen.RestoreFactory -> 2
@@ -409,10 +413,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.MediaHome -> 6
             is S40Screen.EqualizerSettings -> 7
+            is S40Screen.FmRadio -> 4
+            is S40Screen.RadioCountryPicker -> 1 + com.example.engine.RadioDirectoryClient.filterCountries(radioCountrySearch).size
             is S40Screen.OrganiserHome -> 5
             is S40Screen.DeviceInfo -> 12
             is S40Screen.SoftwareUpdate -> 3
             is S40Screen.AlarmClock -> if (settings.modelProfile.supportsMultipleAlarms) alarms.size else alarms.size.coerceAtMost(1)
+            is S40Screen.AlarmRepeatDays -> com.example.data.AlarmEntity.DAY_NAMES.size
             is S40Screen.CalendarMonth -> events.count { it.type != "ToDo" }
             is S40Screen.ToDoList -> events.count { it.type == "ToDo" }
             is S40Screen.NotesList -> notes.size
@@ -1194,6 +1201,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             add(ContextOption("pp", if (media.videoPlaying) "Pause" else "Play") {
                                 videoPlayPauseTrigger += 1
                             })
+                            add(ContextOption("fs", if (media.videoFullscreen) "Exit full screen" else "Full screen") {
+                                vm.toggleVideoFullscreen()
+                            })
+                            add(ContextOption("ratio", if (media.videoFillMode) "Ratio: Fit original" else "Ratio: Fill screen") {
+                                vm.toggleVideoFillMode()
+                            })
                             add(ContextOption("restart", "Restart") { videoRestartTrigger += 1 })
                             add(ContextOption("fwd", "Seek +10s") {
                                 com.example.nativeos.NokiaNativeBridge.videoSeekBy(10_000L)
@@ -1278,25 +1291,140 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.FmRadio -> {
-                if (isLeftSoft) {
-                    val curStation = vm.currentRadioStation()
-                    val isPreset = curStation != null && media.radioPresets.any { it.streamUrl.equals(curStation.streamUrl, ignoreCase = true) }
-                    vm.setContextMenu(
-                        buildList {
-                            add(ContextOption("play", if (media.fmPlaying || media.fmBuffering) "Stop" else "Play") { vm.toggleFmRadio() })
-                            add(ContextOption("next", "Next station") { vm.stepRadioStation(+1) })
-                            add(ContextOption("prev", "Prev station") { vm.stepRadioStation(-1) })
-                            add(ContextOption("in", "India stations") { vm.loadLiveRadioStations("IN", "") })
-                            add(ContextOption("world", "World top stations") { vm.loadLiveRadioStations("", "") })
-                            add(ContextOption("refresh", "Refresh stations") { vm.refreshRadioStations() })
-                            if (curStation != null) {
-                                add(ContextOption("save", if (isPreset) "Remove preset" else "Save preset") { vm.toggleRadioPreset() })
+                val openRadioStationsMenu: () -> Unit = {
+                    val list = media.radioStations
+                    if (list.isEmpty()) {
+                        vm.ensureRadioStationsLoaded()
+                        vm.showToast("Loading live stations...", 1200L)
+                    } else {
+                        vm.setContextMenu(
+                            list.mapIndexed { idx, st ->
+                                val active = idx == media.radioStationIndex
+                                val prefix = if (active) "▶ " else ""
+                                val meta = if (st.bitrateKbps > 0) " (${st.bitrateKbps}k)" else ""
+                                ContextOption("st_$idx", "$prefix${st.name}$meta") {
+                                    vm.selectRadioStationAt(idx, autoPlay = true)
+                                }
                             }
-                            add(ContextOption("spk", if (media.fmLoudspeaker) "Headset audio" else "Loudspeaker") { vm.toggleFmLoudspeaker() })
+                        )
+                    }
+                }
+                val openRadioPresetsMenu: () -> Unit = {
+                    val presets = media.radioPresets
+                    val curSt = vm.currentRadioStation()
+                    if (presets.isEmpty()) {
+                        if (curSt != null) {
+                            vm.toggleRadioPreset()
+                        } else {
+                            vm.showToast("No saved presets yet")
                         }
+                    } else {
+                        vm.setContextMenu(
+                            buildList {
+                                presets.forEachIndexed { idx, st ->
+                                    add(ContextOption("pre_$idx", "${idx + 1}. ${st.name}") {
+                                        vm.selectRadioPreset(idx, autoPlay = true)
+                                    })
+                                }
+                                if (curSt != null) {
+                                    val saved = presets.any { it.streamUrl.equals(curSt.streamUrl, ignoreCase = true) }
+                                    add(ContextOption("pre_toggle", if (saved) "Remove current preset" else "Save current station") {
+                                        vm.toggleRadioPreset()
+                                    })
+                                }
+                            }
+                        )
+                    }
+                }
+                val openRadioSearchDialog: () -> Unit = {
+                    vm.showDialog(
+                        S40Dialog(
+                            title = "Search stations",
+                            message = "Station or genre name:",
+                            isInput = true,
+                            inputType = com.example.engine.NokiaInputType.TEXT,
+                            inputLabel = "Query",
+                            inputInitial = "",
+                            onConfirmText = { q ->
+                                val trimmed = q.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    vm.loadLiveRadioStations("", trimmed)
+                                }
+                            }
+                        )
                     )
+                }
+                if (isLeftSoft) {
+                    if (media.radioOfflineMode) {
+                        vm.setContextMenu(
+                            listOf(
+                                ContextOption("play", if (media.radioHwPlaying) "Stop" else "Play") { vm.toggleFmRadio() },
+                                ContextOption("mode", "Switch to Online Radio") { vm.setRadioMode(false) },
+                                ContextOption("seek_up", "Seek forward (+)") { vm.seekHwRadio(true) },
+                                ContextOption("seek_dn", "Seek backward (-)") { vm.seekHwRadio(false) },
+                                ContextOption("step_up", "Tune +0.1 MHz") { vm.stepRadioStation(+1) },
+                                ContextOption("step_dn", "Tune -0.1 MHz") { vm.stepRadioStation(-1) },
+                                ContextOption("spk", if (media.fmLoudspeaker) "Headset audio" else "Loudspeaker") { vm.toggleFmLoudspeaker() },
+                                ContextOption("hw_info", "Hardware status") {
+                                    vm.refreshRadioHwStatus()
+                                    vm.showToast(media.radioHwDriverName.ifBlank { "No FM chip" }, 1400L)
+                                }
+                            )
+                        )
+                    } else {
+                        val curStation = vm.currentRadioStation()
+                        val isPreset = curStation != null && media.radioPresets.any { it.streamUrl.equals(curStation.streamUrl, ignoreCase = true) }
+                        val regionName = if (media.radioRegion.isBlank()) {
+                            "World"
+                        } else {
+                            com.example.engine.RadioDirectoryClient.allCountries()
+                                .find { it.code.equals(media.radioRegion, ignoreCase = true) }
+                                ?.name?.take(14) ?: media.radioRegion
+                        }
+                        vm.setContextMenu(
+                            buildList {
+                                add(ContextOption("play", if (media.fmPlaying || media.fmBuffering) "Stop" else "Play") { vm.toggleFmRadio() })
+                                add(ContextOption("mode", "Switch to Offline FM (HW)") { vm.setRadioMode(true) })
+                                add(ContextOption("region", "Region: $regionName") { vm.navigateTo(S40Screen.RadioCountryPicker) })
+                                add(ContextOption("stations", "Stations (${media.radioStations.size})") { openRadioStationsMenu() })
+                                add(ContextOption("search", "Search stations...") { openRadioSearchDialog() })
+                                add(ContextOption("presets", "Presets (${media.radioPresets.size})") { openRadioPresetsMenu() })
+                                if (curStation != null) {
+                                    add(ContextOption("save", if (isPreset) "Remove preset" else "Save preset") { vm.toggleRadioPreset() })
+                                }
+                                add(ContextOption("next", "Next station") { vm.stepRadioStation(+1) })
+                                add(ContextOption("prev", "Prev station") { vm.stepRadioStation(-1) })
+                                add(ContextOption("refresh", "Refresh stations") { vm.refreshRadioStations() })
+                                add(ContextOption("spk", if (media.fmLoudspeaker) "Headset audio" else "Loudspeaker") { vm.toggleFmLoudspeaker() })
+                            }
+                        )
+                    }
                 } else {
                     vm.toggleFmRadio()
+                }
+            }
+            is S40Screen.RadioCountryPicker -> {
+                if (isLeftSoft) {
+                    vm.setRadioCountrySearch("")
+                    vm.navigateBack()
+                } else if (selectedIndex == 0) {
+                    vm.showDialog(
+                        S40Dialog(
+                            title = "Search region",
+                            message = "Enter country name or code:",
+                            isInput = true,
+                            inputType = com.example.engine.NokiaInputType.TEXT,
+                            inputLabel = "Country",
+                            inputInitial = radioCountrySearch,
+                            onConfirmText = { q -> vm.setRadioCountrySearch(q) }
+                        )
+                    )
+                } else {
+                    val countries = com.example.engine.RadioDirectoryClient.filterCountries(radioCountrySearch)
+                    val chosen = countries.getOrNull(selectedIndex - 1)
+                    if (chosen != null) {
+                        vm.selectRadioRegion(chosen.code, chosen.name)
+                    }
                 }
             }
             is S40Screen.VoiceRecorder -> {
@@ -2766,7 +2894,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.DateTimeSettings -> {
-                when (selectedIndex.coerceIn(0, 4)) {
+                when (selectedIndex.coerceIn(0, 5)) {
                     0 -> {
                         val curFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
                             timeZone = runCatching { java.util.TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
@@ -2797,6 +2925,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     4 -> {
                         val next = timeZoneList[(timeZoneList.indexOf(settings.timeZone).coerceAtLeast(0) + 1) % timeZoneList.size]
                         vm.setSetting("time_zone", next)
+                    }
+                    5 -> {
+                        val choices = com.example.engine.S40Settings.ALARM_SNOOZE_CHOICES
+                        val idx = choices.indexOf(settings.alarmSnoozeMinutes)
+                        val next = choices[(idx + 1) % choices.size]
+                        vm.setAlarmSnoozeMinutes(next)
                     }
                 }
             }
@@ -3216,7 +3350,16 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             onConfirmText = { hm ->
                                 val clean = hm.trim()
                                 if (clean.matches(Regex("^([01]?\\d|2[0-3]):[0-5]\\d$"))) {
-                                    vm.saveAlarm(AlarmEntity(label = "Alarm", timeHm = clean.padStart(5, '0'), isEnabled = true))
+                                    vm.saveAlarm(
+                                        AlarmEntity(
+                                            label = "Alarm",
+                                            timeHm = clean.padStart(5, '0'),
+                                            isEnabled = true,
+                                            repeatDaily = false,
+                                            repeatDaysMask = AlarmEntity.MASK_NONE,
+                                            vibrate = true
+                                        )
+                                    )
                                 } else {
                                     vm.showToast("Use valid time")
                                 }
@@ -3225,7 +3368,16 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     )
                 }
                 if (isLeftSoft) {
-                    if (visibleAlarms.isNotEmpty()) {
+                    val openSnoozePicker: () -> Unit = {
+                        vm.setContextMenu(
+                            com.example.engine.S40Settings.ALARM_SNOOZE_CHOICES.map { mins ->
+                                val mark = if (mins == settings.alarmSnoozeMinutes) "* " else ""
+                                ContextOption("snooze_$mins", "$mark$mins min") {
+                                    vm.setAlarmSnoozeMinutes(mins)
+                                }
+                            }
+                        )
+                    }
                     vm.setContextMenu(
                         buildList {
                             if (selectedAlarm != null) {
@@ -3254,25 +3406,91 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         )
                                     )
                                 })
+                                add(ContextOption("edit_label", "Edit label") {
+                                    vm.showDialog(
+                                        S40Dialog(
+                                            title = "Alarm label",
+                                            message = "Enter alarm title:",
+                                            isInput = true,
+                                            inputLabel = "Label",
+                                            inputInitial = selectedAlarm.label,
+                                            onConfirmText = { raw ->
+                                                val nextLabel = raw.trim().ifBlank { "Alarm" }.take(24)
+                                                vm.saveAlarm(selectedAlarm.copy(label = nextLabel))
+                                            }
+                                        )
+                                    )
+                                })
+                                add(ContextOption("repeat", "Repeat: ${selectedAlarm.repeatSummary()}") {
+                                    val curMask = selectedAlarm.effectiveRepeatMask()
+                                    val mark: (Int) -> String = { m -> if (curMask == m) "* " else "" }
+                                    vm.setContextMenu(
+                                        listOf(
+                                            ContextOption("rep_once", "${mark(AlarmEntity.MASK_NONE)}Once") {
+                                                vm.setAlarmRepeatMask(selectedAlarm.id, AlarmEntity.MASK_NONE)
+                                            },
+                                            ContextOption("rep_daily", "${mark(AlarmEntity.MASK_DAILY)}Daily") {
+                                                vm.setAlarmRepeatMask(selectedAlarm.id, AlarmEntity.MASK_DAILY)
+                                            },
+                                            ContextOption("rep_wkdays", "${mark(AlarmEntity.MASK_WEEKDAYS)}Weekdays (Mon-Fri)") {
+                                                vm.setAlarmRepeatMask(selectedAlarm.id, AlarmEntity.MASK_WEEKDAYS)
+                                            },
+                                            ContextOption("rep_wkends", "${mark(AlarmEntity.MASK_WEEKENDS)}Weekends (Sat-Sun)") {
+                                                vm.setAlarmRepeatMask(selectedAlarm.id, AlarmEntity.MASK_WEEKENDS)
+                                            },
+                                            ContextOption("rep_custom", "Custom days...") {
+                                                vm.navigateTo(S40Screen.AlarmRepeatDays(selectedAlarm.id))
+                                            }
+                                        )
+                                    )
+                                })
+                                add(ContextOption("vibe", if (selectedAlarm.vibrate) "Vibrate: On" else "Vibrate: Off") {
+                                    vm.saveAlarm(selectedAlarm.copy(vibrate = !selectedAlarm.vibrate))
+                                })
                                 add(ContextOption("tone", "Tone: ${selectedAlarm.ringtone}") {
                                     vm.navigateTo(S40Screen.TonePicker("alarm", selectedAlarm.id.toString()))
                                 })
-                                add(ContextOption("test", "Test ring") {
-                                    vm.soundEngine.playRingtone(selectedAlarm.ringtone, settings.effectiveRingVolume.coerceAtLeast(3), loop = false, vibrateOn = true)
-                                    vm.showToast("Alarm preview (${com.example.viewmodel.S40ViewModel.formatTimeForDisplay(selectedAlarm.timeHm, settings.time24h)})")
+                                add(ContextOption("test", "Test alarm") {
+                                    vm.triggerAlarmPreviewRinging(selectedAlarm)
                                 })
                                 add(ContextOption("del", "Delete alarm") { vm.deleteAlarm(selectedAlarm) })
                             }
+                            add(ContextOption("snooze_dur", "Snooze time: ${settings.alarmSnoozeMinutes} min", openSnoozePicker))
                             if (settings.modelProfile.supportsMultipleAlarms || visibleAlarms.isEmpty()) {
                                 add(ContextOption("new", "New alarm", openNewAlarm))
                             }
                         }
                     )
-                    }
                 } else if (selectedAlarm != null) {
                     vm.saveAlarm(selectedAlarm.copy(isEnabled = !selectedAlarm.isEnabled))
                 } else {
                     openNewAlarm()
+                }
+            }
+            is S40Screen.AlarmRepeatDays -> {
+                val alarmId = s.alarmId
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        listOf(
+                            ContextOption("days_wkdays", "Weekdays (Mon-Fri)") {
+                                vm.setAlarmRepeatMask(alarmId, AlarmEntity.MASK_WEEKDAYS)
+                            },
+                            ContextOption("days_wkends", "Weekends (Sat-Sun)") {
+                                vm.setAlarmRepeatMask(alarmId, AlarmEntity.MASK_WEEKENDS)
+                            },
+                            ContextOption("days_daily", "Daily (All days)") {
+                                vm.setAlarmRepeatMask(alarmId, AlarmEntity.MASK_DAILY)
+                            },
+                            ContextOption("days_once", "Clear (Once)") {
+                                vm.setAlarmRepeatMask(alarmId, AlarmEntity.MASK_NONE)
+                            },
+                            ContextOption("days_done", "Done") {
+                                vm.navigateBack()
+                            }
+                        )
+                    )
+                } else {
+                    vm.toggleAlarmRepeatDay(alarmId, selectedIndex.coerceIn(0, 6))
                 }
             }
             is S40Screen.CalendarMonth -> {
@@ -3683,19 +3901,21 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 emptyList()
             }
         }
-        val cppOverlayPayload = if (bootState == S40BootState.STANDBY && NokiaNativeBridge.isNativeActive) {
+        val isOffRtcAlarmActive = bootState == S40BootState.OFF && (ringingAlarm != null || powerOffAlarmBootPrompt)
+        val cppOverlayPayload = if ((bootState == S40BootState.STANDBY || isOffRtcAlarmActive) && NokiaNativeBridge.isNativeActive) {
             com.example.ui.components.buildCppFbOverlayPayload(
                 settings = settings,
                 nowMillis = nowMillis,
                 operatorName = opLabel,
                 isScreenSaverActive = isScreenSaverActive,
                 ringingAlarm = ringingAlarm,
+                powerOffAlarmBootPrompt = powerOffAlarmBootPrompt && bootState == S40BootState.OFF,
                 keyguardLocked = keyguardLocked,
                 lockedEmergencyBuf = lockedEmergencyBuf,
                 inCall = inCall
             )
         } else null
-        val cppRawScreenPayload = if (bootState == S40BootState.STANDBY && NokiaNativeBridge.isNativeActive) {
+        val cppRawScreenPayload = if ((bootState == S40BootState.STANDBY || isOffRtcAlarmActive) && NokiaNativeBridge.isNativeActive) {
             cppOverlayPayload ?: com.example.ui.components.buildCppFbPayload(
                 screen = screen,
                 settings = settings,
@@ -3792,13 +4012,15 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 j2meVmFrame = j2meVmFrame,
                 phoneStorageStats = cppStorageStats,
                 sdCard = cppSdCard,
-                folderItemCounts = cppFolderItemCounts
+                folderItemCounts = cppFolderItemCounts,
+                radioCountrySearch = radioCountrySearch
             )
         } else null
 
         val activeDialogObj = dialog
         val cppScreenPayload = when {
             cppRawScreenPayload == null -> null
+            isOffRtcAlarmActive -> cppRawScreenPayload
             !isScreenSaverActive && activeDialogObj != null && !activeDialogObj.isInput -> cppRawScreenPayload.copy(
                 softLeft = activeDialogObj.leftSoftLabel,
                 softCenter = "",
@@ -3819,16 +4041,19 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 cppScreenPayload.rowLabels.size
             else -> 0
         }
-        val useCppFramebuffer = bootState == S40BootState.STANDBY &&
+        val useCppFramebuffer = (
+            (bootState == S40BootState.STANDBY &&
+                pendingPerm == null &&
+                activeEmergencyAlert == null &&
+                simPicker == null &&
+                !usbPromptVisible &&
+                shareSheetRequest == null &&
+                symbolPicker == null &&
+                installOverlay == null &&
+                (isScreenSaverActive || activeDialogObj == null || !activeDialogObj.isInput)) ||
+                isOffRtcAlarmActive
+            ) &&
             NokiaNativeBridge.isNativeActive &&
-            pendingPerm == null &&
-            activeEmergencyAlert == null &&
-            simPicker == null &&
-            !usbPromptVisible &&
-            shareSheetRequest == null &&
-            symbolPicker == null &&
-            installOverlay == null &&
-            (isScreenSaverActive || activeDialogObj == null || !activeDialogObj.isInput) &&
             cppScreenPayload != null
 
         LaunchedEffect(bootState, screen, activeCppItemCount) {
@@ -3838,19 +4063,248 @@ fun S40DisplayHost(vm: S40ViewModel) {
         }
 
         val hasBottomSheetOverlay = symbolPicker != null || simPicker != null || contextMenu.isNotEmpty() || dialog != null || pendingPerm != null || usbPromptVisible || shareSheetRequest != null || installOverlay != null
-        val showSoftkeyBar = (!isScreenSaverActive && bootState == S40BootState.STANDBY && !useCppFramebuffer) ||
+        val isVideoFullscreen = bootState == S40BootState.STANDBY && screen is S40Screen.VideoPlayer && media.videoFullscreen
+        val showSoftkeyBar = (!isScreenSaverActive && bootState == S40BootState.STANDBY && !useCppFramebuffer && (!isVideoFullscreen || hasBottomSheetOverlay)) ||
             ((bootState == S40BootState.RECOVERY || bootState == S40BootState.CRASH_RECOVERY) && hasBottomSheetOverlay)
+
+        @Composable
+        fun RenderCppFramebufferSurface(payload: com.example.ui.components.CppFbPayload) {
+            val ctxLabels = remember(contextMenu, isOffRtcAlarmActive) {
+                if (isOffRtcAlarmActive) emptyArray() else Array(contextMenu.size) { contextMenu[it].label }
+            }
+            val effDialogOpen = if (isOffRtcAlarmActive) false else activeDialogObj != null
+            val effDialogMsg = if (isOffRtcAlarmActive) "" else activeDialogObj?.message.orEmpty()
+            val fbStateKey = (
+                bootState.ordinal * 137 +
+                    (ringingAlarm?.hashCode() ?: 0) +
+                    (if (powerOffAlarmBootPrompt) 149 else 0) +
+                    screen.hashCode() * 31 +
+                    selectedIndex * 17 +
+                    activeCppItemCount * 23 +
+                    ctxLabels.size * 13 +
+                    contextMenuIdx * 7 +
+                    ctxLabels.contentHashCode() +
+                    (if (effDialogOpen) (activeDialogObj?.title?.hashCode() ?: 0) + (activeDialogObj?.message?.hashCode() ?: 0) + (if (activeDialogObj?.isConfirm == true) 83 else 0) else 0) +
+                    (if (settings.menuLayout == "grid") 1 else 2) +
+                    (if (settings.time24h) 47 else 0) +
+                    settings.dateFormat.hashCode() +
+                    settings.timeZone.hashCode() +
+                    settings.theme.ordinal * 3 +
+                    settings.activeProfile.ordinal * 5 +
+                    (if (settings.isSilent) 29 else 0) +
+                    (if (torchOn) 11 else 0) +
+                    (if (isScreenSaverActive) 103 else 0) +
+                    (if (keyguardLocked) 107 else 0) +
+                    (if (settings.alwaysOnDisplay) 109 else 0) +
+                    (if (settings.powerSaver) 113 else 0) +
+                    (if (settings.sleepMode) 127 else 0) +
+                    settings.screenSaver.hashCode() +
+                    settings.backlightTimeoutSec * 131 +
+                    unreadCount * 19 +
+                    radioState.signalBars * 37 +
+                    radioState.batteryPercent * 41 +
+                    (if (radioState.isCharging) 43 else 0) +
+                    opLabel.hashCode() +
+                    contactSearch.hashCode() +
+                    (profileDraft?.hashCode() ?: 0) +
+                    payload.mode * 53 +
+                    payload.headerTitle.hashCode() +
+                    payload.headerBadge.hashCode() +
+                    payload.activeRowIndex * 101 +
+                    (if (payload.showRadioDots) 89 else 0) +
+                    (if (payload.showMainMenuIcons) 97 else 0) +
+                    payload.softLeft.hashCode() +
+                    payload.softCenter.hashCode() +
+                    payload.softRight.hashCode() +
+                    payload.heroValue.hashCode() +
+                    payload.heroSub.hashCode() +
+                    payload.heroStatus.hashCode() +
+                    (if (payload.heroDarkSurface) 59 else 0) +
+                    payload.heroProgress * 61 +
+                    payload.heroBars * 67 +
+                    payload.calYear * 71 +
+                    payload.calMonth * 73 +
+                    payload.calSelectedDay * 79 +
+                    payload.calEventMask +
+                    payload.rowLabels.contentHashCode() +
+                    payload.rowValues.contentHashCode() +
+                    payload.rowIcons.contentHashCode() +
+                    payload.rowBarPercents.contentHashCode() +
+                    payload.rowIconPaths.contentHashCode() +
+                    payload.bodyText.hashCode() +
+                    (inCall?.durationSeconds ?: 0) +
+                    (if (screen is S40Screen.Stopwatch) (org.swMillis / 100L).toInt() else 0) +
+                    (if (screen is S40Screen.CountdownTimer) org.timerSecondsLeft else 0) +
+                    (if (screen is S40Screen.VoiceRecorder) media.recordingSeconds else 0) +
+                    (if (screen is S40Screen.MusicPlayer) media.musicPositionMs / 1000 else 0) +
+                    (if (screen is S40Screen.J2meRunner) {
+                        j2meSnap.state.ordinal * 11 +
+                            j2meSnap.viewport.hashCode() +
+                            j2meSnap.statusText.hashCode() +
+                            j2meVmUi.frameSeq.toInt() * 13 +
+                            (if (j2meVmUi.paused) 17 else 0) +
+                            (if (j2meVmUi.isLoading) 19 else 0) +
+                            (j2meVmUi.errorText?.hashCode() ?: 0) +
+                            j2meVmUi.leftCommandLabel.hashCode() +
+                            j2meVmUi.rightCommandLabel.hashCode() +
+                            j2meVmUi.lcduiTitle.hashCode() +
+                            j2meVmUi.lcduiBody.hashCode() +
+                            j2meVmUi.lcduiItems.hashCode() +
+                            j2meVmUi.lcduiSelectedIndex * 29 +
+                            j2meVmUi.unsupportedApis.size * 31 +
+                            (j2meVmUi.totalStepsExecuted and 0xFFFF).toInt() +
+                            (j2meVmFrame?.hashCode() ?: 0)
+                    } else 0) +
+                    ((nowMillis / 60_000L).toInt())
+                )
+            val isJ2meLcduiList = screen is S40Screen.J2meRunner &&
+                payload.mode == 1 &&
+                j2meVmUi.isLcduiScreen &&
+                j2meVmUi.lcduiItems.isNotEmpty()
+            com.example.ui.components.S40NativeFramebufferView(
+                settings = settings,
+                nowMillis = nowMillis,
+                operatorName = opLabel,
+                signalBars = radioState.signalBars,
+                batteryPercent = radioState.batteryPercent,
+                charging = radioState.isCharging,
+                torchOn = torchOn,
+                unreadCount = unreadCount,
+                selectedIndex = if (isJ2meLcduiList) j2meVmUi.lcduiSelectedIndex else selectedIndex,
+                itemCount = activeCppItemCount,
+                payload = payload,
+                contextLabels = ctxLabels,
+                contextSelectedIdx = contextMenuIdx,
+                dialogOpen = effDialogOpen,
+                dialogMessage = effDialogMsg,
+                stateKey = fbStateKey,
+                onSelectIndex = { idx ->
+                    if (isJ2meLcduiList) vm.selectJ2meLcduiItem(idx) else vm.setSelectedIndex(idx)
+                },
+                onSelectContextOption = { vm.executeContextOption(it) },
+                onKeyPress = { vm.onKeyPress(it) },
+                onCalcOp = { vm.setCalcOp(it) },
+                onCalcEquals = { vm.evalCalc() },
+                onSelectCalDay = { vm.selectCalDay(it) },
+                onActivateMode3Row = if (screen is S40Screen.FmRadio && !isOffRtcAlarmActive) {
+                    { rowIdx ->
+                        if (media.radioOfflineMode) {
+                            when (rowIdx) {
+                                0 -> vm.toggleRadioMode()
+                                1 -> vm.toggleFmLoudspeaker()
+                                2 -> {
+                                    vm.refreshRadioHwStatus()
+                                    vm.showToast(media.radioHwDriverName.ifBlank { "No FM chip" }, 1200L)
+                                }
+                                3 -> {
+                                    vm.refreshRadioHwStatus()
+                                    vm.showToast(
+                                        if (media.radioHeadsetPlugged) "Headset connected" else "Plug wired headset",
+                                        1200L
+                                    )
+                                }
+                            }
+                        } else {
+                            when (rowIdx) {
+                                0 -> vm.toggleRadioMode()
+                                1 -> vm.navigateTo(S40Screen.RadioCountryPicker)
+                                2 -> vm.toggleFmLoudspeaker()
+                                3 -> {
+                                    val list = media.radioStations
+                                    if (list.isEmpty()) {
+                                        vm.ensureRadioStationsLoaded()
+                                        vm.showToast("Loading live stations...", 1200L)
+                                    } else {
+                                        vm.setContextMenu(
+                                            list.mapIndexed { idx, st ->
+                                                val active = idx == media.radioStationIndex
+                                                val prefix = if (active) "▶ " else ""
+                                                val meta = if (st.bitrateKbps > 0) " (${st.bitrateKbps}k)" else ""
+                                                ContextOption("st_$idx", "$prefix${st.name}$meta") {
+                                                    vm.selectRadioStationAt(idx, autoPlay = true)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else null,
+                onTapScreen = if (isScreenSaverActive && cppOverlayPayload != null && !isOffRtcAlarmActive) {
+                    { vm.wakeScreen() }
+                } else null,
+                onUserActivity = { vm.wakeScreen() }
+            )
+        }
 
         Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (bootState) {
                     S40BootState.OFF -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0xFF050608))
-                                .clickable { vm.startBootSequence() }
-                        )
+                        if (isOffRtcAlarmActive) {
+                            if (useCppFramebuffer && cppScreenPayload != null) {
+                                RenderCppFramebufferSurface(cppScreenPayload)
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(settings.theme.screenBg)
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    val curRing = ringingAlarm
+                                    Text(
+                                        text = if (curRing != null) curRing.label.ifBlank { "Alarm" } else "Switch on phone?",
+                                        fontSize = 18.sp,
+                                        color = settings.theme.textPrimary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = if (curRing != null) {
+                                            com.example.viewmodel.S40ViewModel.formatTimeForDisplay(curRing.timeHm, settings.time24h)
+                                        } else {
+                                            "Alarm stopped. Switch on the phone now?"
+                                        },
+                                        fontSize = 14.sp,
+                                        color = settings.theme.textSecondary
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            text = if (curRing != null) "Stop" else "Yes",
+                                            color = settings.theme.accent,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable {
+                                                    if (curRing != null) vm.stopRingingAlarm() else vm.respondPowerOffAlarmBootPrompt(true)
+                                                }
+                                                .padding(8.dp)
+                                        )
+                                        Text(
+                                            text = if (curRing != null) "Snooze" else "No",
+                                            color = settings.theme.textPrimary,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable {
+                                                    if (curRing != null) vm.snoozeRingingAlarm(settings.alarmSnoozeMinutes) else vm.respondPowerOffAlarmBootPrompt(false)
+                                                }
+                                                .padding(8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF050608))
+                                    .clickable { vm.startBootSequence() }
+                            )
+                        }
                     }
                     S40BootState.BOOTING -> {
                         S40BootOverlay(
@@ -3895,143 +4349,28 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     }
                     S40BootState.STANDBY -> {
                         if (useCppFramebuffer && cppScreenPayload != null) {
-                            val ctxLabels = remember(contextMenu) {
-                                Array(contextMenu.size) { contextMenu[it].label }
-                            }
-                            val fbStateKey = (
-                                screen.hashCode() * 31 +
-                                    selectedIndex * 17 +
-                                    activeCppItemCount * 23 +
-                                    contextMenu.size * 13 +
-                                    contextMenuIdx * 7 +
-                                    ctxLabels.contentHashCode() +
-                                    (activeDialogObj?.title?.hashCode() ?: 0) +
-                                    (activeDialogObj?.message?.hashCode() ?: 0) +
-                                    (if (activeDialogObj?.isConfirm == true) 83 else 0) +
-                                    (if (settings.menuLayout == "grid") 1 else 2) +
-                                    (if (settings.time24h) 47 else 0) +
-                                    settings.dateFormat.hashCode() +
-                                    settings.timeZone.hashCode() +
-                                    settings.theme.ordinal * 3 +
-                                    settings.activeProfile.ordinal * 5 +
-                                    (if (settings.isSilent) 29 else 0) +
-                                    (if (torchOn) 11 else 0) +
-                                    (if (isScreenSaverActive) 103 else 0) +
-                                    (if (keyguardLocked) 107 else 0) +
-                                    (if (settings.alwaysOnDisplay) 109 else 0) +
-                                    (if (settings.powerSaver) 113 else 0) +
-                                    (if (settings.sleepMode) 127 else 0) +
-                                    settings.screenSaver.hashCode() +
-                                    settings.backlightTimeoutSec * 131 +
-                                    unreadCount * 19 +
-                                    radioState.signalBars * 37 +
-                                    radioState.batteryPercent * 41 +
-                                    (if (radioState.isCharging) 43 else 0) +
-                                    opLabel.hashCode() +
-                                    contactSearch.hashCode() +
-                                    (profileDraft?.hashCode() ?: 0) +
-                                    cppScreenPayload.mode * 53 +
-                                    cppScreenPayload.headerTitle.hashCode() +
-                                    cppScreenPayload.headerBadge.hashCode() +
-                                    cppScreenPayload.activeRowIndex * 101 +
-                                    (if (cppScreenPayload.showRadioDots) 89 else 0) +
-                                    (if (cppScreenPayload.showMainMenuIcons) 97 else 0) +
-                                    cppScreenPayload.softLeft.hashCode() +
-                                    cppScreenPayload.softCenter.hashCode() +
-                                    cppScreenPayload.softRight.hashCode() +
-                                    cppScreenPayload.heroValue.hashCode() +
-                                    cppScreenPayload.heroSub.hashCode() +
-                                    cppScreenPayload.heroStatus.hashCode() +
-                                    (if (cppScreenPayload.heroDarkSurface) 59 else 0) +
-                                    cppScreenPayload.heroProgress * 61 +
-                                    cppScreenPayload.heroBars * 67 +
-                                    cppScreenPayload.calYear * 71 +
-                                    cppScreenPayload.calMonth * 73 +
-                                    cppScreenPayload.calSelectedDay * 79 +
-                                    cppScreenPayload.calEventMask +
-                                    cppScreenPayload.rowLabels.contentHashCode() +
-                                    cppScreenPayload.rowValues.contentHashCode() +
-                                    cppScreenPayload.rowIcons.contentHashCode() +
-                                    cppScreenPayload.rowBarPercents.contentHashCode() +
-                                    cppScreenPayload.rowIconPaths.contentHashCode() +
-                                    cppScreenPayload.bodyText.hashCode() +
-                                    (inCall?.durationSeconds ?: 0) +
-                                    (if (screen is S40Screen.Stopwatch) (org.swMillis / 100L).toInt() else 0) +
-                                    (if (screen is S40Screen.CountdownTimer) org.timerSecondsLeft else 0) +
-                                    (if (screen is S40Screen.VoiceRecorder) media.recordingSeconds else 0) +
-                                    (if (screen is S40Screen.MusicPlayer) media.musicPositionMs / 1000 else 0) +
-                                    (if (screen is S40Screen.J2meRunner) {
-                                        j2meSnap.state.ordinal * 11 +
-                                            j2meSnap.viewport.hashCode() +
-                                            j2meSnap.statusText.hashCode() +
-                                            j2meVmUi.frameSeq.toInt() * 13 +
-                                            (if (j2meVmUi.paused) 17 else 0) +
-                                            (if (j2meVmUi.isLoading) 19 else 0) +
-                                            (j2meVmUi.errorText?.hashCode() ?: 0) +
-                                            j2meVmUi.leftCommandLabel.hashCode() +
-                                            j2meVmUi.rightCommandLabel.hashCode() +
-                                            j2meVmUi.lcduiTitle.hashCode() +
-                                            j2meVmUi.lcduiBody.hashCode() +
-                                            j2meVmUi.lcduiItems.hashCode() +
-                                            j2meVmUi.lcduiSelectedIndex * 29 +
-                                            j2meVmUi.unsupportedApis.size * 31 +
-                                            (j2meVmUi.totalStepsExecuted and 0xFFFF).toInt() +
-                                            (j2meVmFrame?.hashCode() ?: 0)
-                                    } else 0) +
-                                    ((nowMillis / 60_000L).toInt())
-                                )
-                            val isJ2meLcduiList = screen is S40Screen.J2meRunner &&
-                                cppScreenPayload.mode == 1 &&
-                                j2meVmUi.isLcduiScreen &&
-                                j2meVmUi.lcduiItems.isNotEmpty()
-                            com.example.ui.components.S40NativeFramebufferView(
-                                settings = settings,
-                                nowMillis = nowMillis,
-                                operatorName = opLabel,
-                                signalBars = radioState.signalBars,
-                                batteryPercent = radioState.batteryPercent,
-                                charging = radioState.isCharging,
-                                torchOn = torchOn,
-                                unreadCount = unreadCount,
-                                selectedIndex = if (isJ2meLcduiList) j2meVmUi.lcduiSelectedIndex else selectedIndex,
-                                itemCount = activeCppItemCount,
-                                payload = cppScreenPayload,
-                                contextLabels = ctxLabels,
-                                contextSelectedIdx = contextMenuIdx,
-                                dialogOpen = activeDialogObj != null,
-                                dialogMessage = activeDialogObj?.message.orEmpty(),
-                                stateKey = fbStateKey,
-                                onSelectIndex = { idx ->
-                                    if (isJ2meLcduiList) vm.selectJ2meLcduiItem(idx) else vm.setSelectedIndex(idx)
-                                },
-                                onSelectContextOption = { vm.executeContextOption(it) },
-                                onKeyPress = { vm.onKeyPress(it) },
-                                onCalcOp = { vm.setCalcOp(it) },
-                                onCalcEquals = { vm.evalCalc() },
-                                onSelectCalDay = { vm.selectCalDay(it) },
-                                onTapScreen = if (isScreenSaverActive && cppOverlayPayload != null) {
-                                    { vm.wakeScreen() }
-                                } else null,
-                                onUserActivity = { vm.wakeScreen() }
-                            )
+                            RenderCppFramebufferSurface(cppScreenPayload)
                         } else Column(modifier = Modifier.fillMaxSize()) {
-                            S40StatusBar(
-                                settings = settings,
-                                nowMillis = nowMillis,
-                                unreadCount = unreadCount,
-                                hasActiveAlarm = hasAlarm,
-                                keyguardLocked = keyguardLocked,
-                                torchOn = torchOn,
-                                transparentOnStandby = false,
-                                simStatus = simInfo.status,
-                                radioState = radioState,
-                                usbConnected = usbState.isConnected,
-                                modifier = Modifier.zIndex(2f)
-                            )
+                            if (!isVideoFullscreen) {
+                                S40StatusBar(
+                                    settings = settings,
+                                    nowMillis = nowMillis,
+                                    unreadCount = unreadCount,
+                                    hasActiveAlarm = hasAlarm,
+                                    keyguardLocked = keyguardLocked,
+                                    torchOn = torchOn,
+                                    transparentOnStandby = false,
+                                    simStatus = simInfo.status,
+                                    radioState = radioState,
+                                    usbConnected = usbState.isConnected,
+                                    modifier = Modifier.zIndex(2f)
+                                )
+                            }
 
                     val hideHeader = screen is S40Screen.WebBrowserView ||
                         screen is S40Screen.CameraApp ||
                         screen is S40Screen.VideoRecorder ||
+                        screen is S40Screen.VideoPlayer ||
                         screen is S40Screen.FileDetail
 
                     if (!hideHeader) {
@@ -4192,7 +4531,19 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         onPlaybackStateChanged = { playing, pos, dur ->
                                             vm.updateVideoPlaybackState(playing, pos, dur)
                                         },
-                                        onTogglePlayPause = { videoPlayPauseTrigger += 1 }
+                                        onTogglePlayPause = { videoPlayPauseTrigger += 1 },
+                                        isFullscreen = media.videoFullscreen,
+                                        fillMode = media.videoFillMode,
+                                        onToggleFullscreen = { vm.toggleVideoFullscreen() },
+                                        onToggleFillMode = { vm.toggleVideoFillMode() },
+                                        onToggleMute = { vm.toggleVideoMute() },
+                                        onSeekDelta = { delta ->
+                                            com.example.nativeos.NokiaNativeBridge.videoSeekBy(delta.toLong())
+                                            videoSeekDeltaMs = delta
+                                            videoSeekSeq += 1
+                                        },
+                                        onOpenOptions = { vm.onKeyPress(S40Key.SOFT_LEFT) },
+                                        onBack = { vm.navigateBack() }
                                     )
                                 }
                                 is S40Screen.WebBrowserView -> {

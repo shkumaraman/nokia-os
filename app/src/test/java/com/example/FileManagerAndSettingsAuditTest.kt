@@ -377,10 +377,11 @@ class FileManagerAndSettingsAuditTest {
         assertTrue(bridge.themeIsStandbyScrimLight("black"))
         assertFalse(bridge.themeIsStandbyScrimLight("white"))
 
-        assertEquals(
-            com.example.model.S40ThemePreset.entries.size,
-            com.example.model.S40Wallpaper.entries.size
-        )
+        assertTrue(com.example.model.S40Wallpaper.entries.size >= com.example.model.S40ThemePreset.entries.size)
+        assertEquals(com.example.model.S40Wallpaper.COZY_DOLL, com.example.model.S40Wallpaper.fromId("cozy_doll"))
+        assertEquals(com.example.model.S40Wallpaper.GREEN_VALLEY, com.example.model.S40Wallpaper.fromId("green_valley"))
+        assertEquals(com.example.model.S40Wallpaper.SAKURA_ART, com.example.model.S40Wallpaper.fromId("sakura_art"))
+        assertEquals(com.example.model.S40Wallpaper.OCEAN_AURORA, com.example.model.S40Wallpaper.fromId("ocean_aurora"))
 
         val outdoor = com.example.engine.ProfileConfig.defaultFor(com.example.model.S40ProfileId.OUTDOOR)
         assertEquals(5, outdoor.ringVolume)

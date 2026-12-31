@@ -640,6 +640,15 @@ int main() {
     assert(core.radioStepStation(-1) == 1);
     core.radioClearStations();
     assert(core.radioStationCount() == 0);
+    assert(core.radioTunerMode() == nokia::RadioTunerMode::ONLINE);
+    core.radioSetTunerMode(nokia::RadioTunerMode::OFFLINE_HW);
+    assert(core.radioTunerMode() == nokia::RadioTunerMode::OFFLINE_HW);
+    assert(core.radioSetHwFreqKhz(87500) == 87500);
+    assert(core.radioStepHwFreq(-1) == 108000);
+    assert(core.radioStepHwFreq(1) == 87500);
+    assert(core.radioSetHwFreqKhz(98340) == 98300);
+    assert(nokia::NokiaOsCore::radioFormatFreqMhz(98300) == "98.3 MHz");
+    core.radioSetTunerMode(nokia::RadioTunerMode::ONLINE);
 
     // Nokia S40 OS Calculator Service (Pure C++20)
     assert(std::fabs(nokia::NokiaOsCore::calcEvaluateBinary(7.0, 5.0, "+") - 12.0) < 1e-9);
@@ -674,6 +683,10 @@ int main() {
     assert(core.themeActiveId() == "warm_amber");
     core.themeSetActiveWallpaper("warm_amber");
     assert(core.themeActiveWallpaperId() == "warm_amber");
+    assert(nokia::NokiaThemeService::resolveWallpaperId("cozy_doll") == "cozy_doll");
+    assert(nokia::NokiaThemeService::resolveWallpaperId("green_valley") == "green_valley");
+    assert(nokia::NokiaThemeService::resolveWallpaperId("sakura_art") == "sakura_art");
+    assert(nokia::NokiaThemeService::resolveWallpaperId("ocean_aurora") == "ocean_aurora");
 
     // Nokia S40 OS Sound Profile Service (Pure C++20)
     const auto silentProf = nokia::NokiaProfileService::defaultsFor("silent");
@@ -1229,6 +1242,25 @@ int main() {
             }
         }
         assert(distinctIconColors > 6u);
+
+        // Verify 5-row File Manager list (storage bar + folders) fills down cleanly near botY=532 (no 48px bottom gap)
+        nokia::NokiaFbRenderState fbFm6 = fbFm;
+        fbFm6.selectedIndex = 4; // highlight 5th slot so slot 4 has highlight pixels near y=480..520
+        fbFm6.rowLabels = { "Phone memory", "Images", "Videos", "Music files", "Recordings", "Others" };
+        fbFm6.rowValues = { "12.0 GB / 32.0 GB (20.0 GB free)", "2 items", "1 item", "4 items", "0 items", "3 items" };
+        fbFm6.rowIcons = {
+            static_cast<int32_t>(nokia::NokiaRowIcon::DRIVE_PHONE),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_IMAGES),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_VIDEOS),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_MUSIC),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_RECORDINGS),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_OTHERS)
+        };
+        fbFm6.rowBarPercents = { 37, -1, -1, -1, -1, -1 };
+        assert(core.uiRenderFramebuffer(fbIcons.data(), kW, kW, kH, fbFm6));
+        const uint32_t screenBgPx = nokia::NokiaFramebufferRenderer::argbToRgba(fbFm6.screenBgArgb);
+        // 5th slot highlight sits around y = 445..525; confirm non-background pixels at y = 510
+        assert(fbIcons[static_cast<size_t>(510 * kW + 240)] != screenBgPx);
     }
 
     {
@@ -1237,6 +1269,90 @@ int main() {
         assert(std::string_view(en.menu) == "Menu");
         assert(std::string_view(nokia::getNokiaString("hi", nokia::NokiaStringId::Settings)).size() > 0u);
         assert(std::string_view(nokia::getNokiaString("xx", nokia::NokiaStringId::Menu)) == "Menu");
+    }
+
+    // 11. Series 40 borderless Hero screens (Live Radio, Music player, Recorder, Timer, Document)
+    {
+        constexpr int32_t kW = 480;
+        constexpr int32_t kH = 600;
+        std::vector<uint32_t> fbHero(static_cast<size_t>(kW * kH), 0xFF000000u);
+        const auto countDistinctInRect = [&](int32_t x0, int32_t y0, int32_t w, int32_t h) {
+            std::vector<uint32_t> uniq;
+            for (int32_t y = y0; y < y0 + h; ++y) {
+                for (int32_t x = x0; x < x0 + w; x += 2) {
+                    const uint32_t px = fbHero[static_cast<size_t>(y * kW + x)];
+                    if (std::find(uniq.begin(), uniq.end(), px) == uniq.end()) {
+                        uniq.push_back(px);
+                    }
+                }
+            }
+            return uniq.size();
+        };
+
+        // Live Radio with central FM Radio vector icon & bottom station rows
+        nokia::NokiaFbRenderState radioSt{};
+        radioSt.mode = 3;
+        radioSt.headerTitle = "Live Radio";
+        radioSt.softLeft = "Options";
+        radioSt.softCenter = "Stop";
+        radioSt.softRight = "Back";
+        radioSt.heroStatus = "ON AIR";
+        radioSt.heroSub = "Radio Mirchi 98.3";
+        radioSt.heroValue = "MP3 128k";
+        radioSt.heroBars = 4;
+        radioSt.rowLabels = { "Output", "Region", "Stations" };
+        radioSt.rowValues = { "Speaker", "India", "42 live" };
+        assert(core.uiRenderFramebuffer(fbHero.data(), kW, kW, kH, radioSt));
+        assert(countDistinctInRect(180, 150, 120, 110) > 8u);
+
+        // Music player with central album disc + note vector icon & progress bar
+        nokia::NokiaFbRenderState musicSt{};
+        musicSt.mode = 3;
+        musicSt.headerTitle = "Music player";
+        musicSt.softLeft = "Options";
+        musicSt.softCenter = "Pause";
+        musicSt.softRight = "Back";
+        musicSt.heroStatus = "PLAYING";
+        musicSt.heroSub = "Nokia Tune.mp3";
+        musicSt.heroValue = "01:12/03:30";
+        musicSt.heroProgress = 34;
+        musicSt.heroBars = 4;
+        musicSt.rowLabels = { "Track", "Repeat", "Shuffle" };
+        musicSt.rowValues = { "1/4", "Off", "Off" };
+        assert(core.uiRenderFramebuffer(fbHero.data(), kW, kW, kH, musicSt));
+        assert(countDistinctInRect(180, 145, 120, 108) > 8u);
+
+        // Voice Recorder with central microphone vector icon
+        nokia::NokiaFbRenderState recSt{};
+        recSt.mode = 3;
+        recSt.headerTitle = "Recorder";
+        recSt.softLeft = "Options";
+        recSt.softCenter = "Stop";
+        recSt.softRight = "Back";
+        recSt.heroStatus = "REC AUDIO";
+        recSt.heroValue = "00:14";
+        recSt.heroSub = "Clips: 2 saved";
+        recSt.heroBars = 4;
+        assert(core.uiRenderFramebuffer(fbHero.data(), kW, kW, kH, recSt));
+        assert(countDistinctInRect(180, 185, 120, 115) > 8u);
+
+        // Countdown Timer circular dial & borderless Stopwatch + 240x320 check
+        nokia::NokiaFbRenderState timerSt{};
+        timerSt.mode = 3;
+        timerSt.headerTitle = "Timer";
+        timerSt.softLeft = "Options";
+        timerSt.softCenter = "Pause";
+        timerSt.softRight = "Back";
+        timerSt.heroStatus = "RUNNING";
+        timerSt.heroValue = "02:30";
+        timerSt.heroSub = "Initial 05:00";
+        timerSt.heroProgress = 50;
+        assert(core.uiRenderFramebuffer(fbHero.data(), kW, kW, kH, timerSt));
+        assert(countDistinctInRect(130, 190, 220, 220) > 6u);
+
+        std::vector<uint32_t> fbSmall(static_cast<size_t>(240 * 320), 0xFF000000u);
+        assert(core.uiRenderFramebuffer(fbSmall.data(), 240, 240, 320, radioSt));
+        assert(core.uiRenderFramebuffer(fbSmall.data(), 240, 240, 320, musicSt));
     }
 
     core.shutdownCleanly();

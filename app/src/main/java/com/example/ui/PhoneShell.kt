@@ -82,105 +82,115 @@ fun NokiaPhoneShell(
     longPressMs: Long = 420L,
     keyRepeatMs: Long = 140L,
     allowDisplayTouch: Boolean = false,
+    isFullscreen: Boolean = false,
     screenContent: @Composable () -> Unit
 ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0C10))
+            .background(if (isFullscreen) Color.Black else Color(0xFF0A0C10))
     ) {
         val hostDensity = LocalDensity.current
         val keypadAreaHeight = (maxHeight * 0.42f).coerceIn(236.dp, 372.dp)
         val navHeight = (keypadAreaHeight * 0.34f).coerceIn(92.dp, 130.dp)
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Upper dark glossy glass bezel containing earpiece, NOKIA wordmark, and 4:5 (128x160) LCD
+            // Upper dark glossy glass bezel containing earpiece, NOKIA wordmark, and 4:5 (or edge-to-edge fullscreen) display
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF14181F),
-                                Color(0xFF0A0C10),
-                                Color(0xFF090B0E)
+                        if (isFullscreen) {
+                            Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF14181F),
+                                    Color(0xFF0A0C10),
+                                    Color(0xFF090B0E)
+                                )
                             )
-                        )
+                        }
                     )
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp),
+                    .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().padding(horizontal = 12.dp)),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(Modifier.height(8.dp))
-                // Authentic Nokia 112 recessed earpiece speaker slot + top hardware torch LED
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Spacer(Modifier.width(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(56.dp)
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF050608))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp)),
-                        contentAlignment = Alignment.Center
+                if (!isFullscreen) {
+                    Spacer(Modifier.height(8.dp))
+                    // Authentic Nokia 112 recessed earpiece speaker slot + top hardware torch LED
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Spacer(Modifier.width(12.dp))
                         Box(
                             modifier = Modifier
-                                .width(42.dp)
-                                .height(2.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(Color(0xFF28303B))
+                                .width(56.dp)
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF050608))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color(0xFF28303B))
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .testTag("hardware_torch_led")
+                                .semantics {
+                                    contentDescription = if (torchOn) "Flashlight LED on" else "Flashlight LED off"
+                                }
+                                .clip(CircleShape)
+                                .background(
+                                    if (torchOn) Color(0xFFFFF59D) else Color(0xFF171B22)
+                                )
+                                .border(
+                                    width = if (torchOn) 1.5.dp else 0.7.dp,
+                                    color = if (torchOn) Color(0xFFFFEE58) else Color.White.copy(alpha = 0.16f),
+                                    shape = CircleShape
+                                )
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .testTag("hardware_torch_led")
-                            .semantics {
-                                contentDescription = if (torchOn) "Flashlight LED on" else "Flashlight LED off"
-                            }
-                            .clip(CircleShape)
-                            .background(
-                                if (torchOn) Color(0xFFFFF59D) else Color(0xFF171B22)
-                            )
-                            .border(
-                                width = if (torchOn) 1.5.dp else 0.7.dp,
-                                color = if (torchOn) Color(0xFFFFEE58) else Color.White.copy(alpha = 0.16f),
-                                shape = CircleShape
-                            )
+                    Spacer(Modifier.height(7.dp))
+                    // Flat silver NOKIA wordmark above the LCD (matches Nokia 112 hardware)
+                    Text(
+                        text = "NOKIA",
+                        fontFamily = S40Sans,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        letterSpacing = 4.6.sp,
+                        color = Color(0xFFDDE3EB).copy(alpha = 0.90f)
                     )
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(7.dp))
-                // Flat silver NOKIA wordmark above the LCD (matches Nokia 112 hardware)
-                Text(
-                    text = "NOKIA",
-                    fontFamily = S40Sans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    letterSpacing = 4.6.sp,
-                    color = Color(0xFFDDE3EB).copy(alpha = 0.90f)
-                )
-                Spacer(Modifier.height(8.dp))
 
-                // Exact Nokia 112 128×160 (4:5 aspect ratio) non-touch TFT display window (never clips on narrow screens)
+                // Exact Nokia 112 128×160 (4:5 aspect ratio) TFT display window OR full-device cinema screen
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = if (isFullscreen) 0.dp else 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     val widthFromHeight = maxHeight * (128f / 160f)
                     val lcdWidth = minOf(maxWidth, widthFromHeight)
                     val lcdHeight = lcdWidth * (160f / 128f)
-                    val lcdScale = (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
+                    val lcdScale = if (isFullscreen) 1f else (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
                     val safeOsFontScale = hostDensity.fontScale.coerceIn(0.94f, 1.10f)
-                    Box(
-                        modifier = Modifier
+                    val screenFrameModifier = if (isFullscreen) {
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                    } else {
+                        Modifier
                             .width(lcdWidth)
                             .height(lcdHeight)
                             .clip(RoundedCornerShape(4.dp))
@@ -190,7 +200,8 @@ fun NokiaPhoneShell(
                                 color = Color.White.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(4.dp)
                             )
-                    ) {
+                    }
+                    Box(modifier = screenFrameModifier) {
                         CompositionLocalProvider(
                             LocalDensity provides Density(
                                 density = hostDensity.density * lcdScale,
@@ -199,9 +210,8 @@ fun NokiaPhoneShell(
                         ) {
                             screenContent()
                         }
-                        // Hard touch shield on classic Nokia OS screens; disabled in the Web Browser
-                        // so users can tap the search/URL bar, scroll pages, and type directly in web inputs.
-                        if (!allowDisplayTouch) {
+                        // Hard touch shield on classic Nokia OS screens; disabled in Browser & Video Player
+                        if (!allowDisplayTouch && !isFullscreen) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -219,38 +229,39 @@ fun NokiaPhoneShell(
                 }
             }
 
-            // Subtle flush hardware seam line above keypad deck (no extra branding text)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.10f))
-            )
-
-            // Full edge-to-edge Hardware Keypad Deck
-            CompositionLocalProvider(
-                LocalDensity provides Density(
-                    density = hostDensity.density,
-                    fontScale = hostDensity.fontScale.coerceIn(0.92f, 1.10f)
-                )
-            ) {
-                Column(
+            if (!isFullscreen) {
+                // Subtle flush hardware seam line above keypad deck (no extra branding text)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF161C26),
-                                    Color(0xFF10141C),
-                                    Color(0xFF0B0E14)
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.10f))
+                )
+
+                // Full edge-to-edge Hardware Keypad Deck
+                CompositionLocalProvider(
+                    LocalDensity provides Density(
+                        density = hostDensity.density,
+                        fontScale = hostDensity.fontScale.coerceIn(0.92f, 1.10f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xFF161C26),
+                                        Color(0xFF10141C),
+                                        Color(0xFF0B0E14)
+                                    )
                                 )
                             )
-                        )
-                        .navigationBarsPadding()
-                        .height(keypadAreaHeight)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                            .navigationBarsPadding()
+                            .height(keypadAreaHeight)
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                     NavigationCluster(
                         model = model,
                         lastPressedKey = lastPressedKey,
@@ -276,6 +287,7 @@ fun NokiaPhoneShell(
                             .fillMaxWidth()
                             .weight(1f)
                     )
+                    }
                 }
             }
         }

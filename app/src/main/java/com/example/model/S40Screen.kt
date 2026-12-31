@@ -153,11 +153,13 @@ sealed class S40Screen(
     data object MusicPlayer : S40Screen("Music player", "Options", "Play", "Back")
     data object EqualizerSettings : S40Screen("Equalizer", "Select", "Apply", "Back")
     data object FmRadio : S40Screen("Live Radio", "Options", "Play", "Back")
+    data object RadioCountryPicker : S40Screen("Select region", "Cancel", "Select", "")
     data object VoiceRecorder : S40Screen("Recorder", "Options", "Record", "Back")
 
     // G. Organiser
     data object OrganiserHome : S40Screen("Organiser", "Select", "Open", "Back")
     data object AlarmClock : S40Screen("Alarm clock", "Options", "Toggle", "Back")
+    data class AlarmRepeatDays(val alarmId: Long) : S40Screen("Repeat days", "Options", "Toggle", "Back")
     data object CalendarMonth : S40Screen("Calendar", "Options", "Open", "Back")
     data object ToDoList : S40Screen("To-do list", "Options", "Toggle", "Back")
     data object NotesList : S40Screen("Notes", "Options", "Open", "Back")
@@ -274,7 +276,11 @@ data class InCallState(
 data class AlarmRingingState(
     val alarmId: Long,
     val label: String,
-    val timeHm: String
+    val timeHm: String,
+    val snoozeCount: Int = 0,
+    val isSnoozedRing: Boolean = false,
+    val isPreview: Boolean = false,
+    val wokenFromPowerOff: Boolean = false
 )
 
 data class SymbolPickerState(

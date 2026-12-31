@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
         PermissionLogEntity::class,
         SettingsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class S40Database : RoomDatabase() {
@@ -46,6 +46,14 @@ abstract class S40Database : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE alarms ADD COLUMN repeatDaysMask INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE alarms ADD COLUMN vibrate INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("UPDATE alarms SET repeatDaysMask = 127 WHERE repeatDaily = 1")
+            }
+        }
+
         fun getInstance(context: Context): S40Database {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -53,7 +61,7 @@ abstract class S40Database : RoomDatabase() {
                     S40Database::class.java,
                     "nokia_os.db"
                 )
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

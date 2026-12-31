@@ -302,6 +302,17 @@ public:
     [[nodiscard]] std::string radioLastError() const;
     void radioSetLoudspeaker(bool enabled);
     [[nodiscard]] bool radioIsLoudspeaker() const;
+    void radioSetTunerMode(RadioTunerMode mode);
+    [[nodiscard]] RadioTunerMode radioTunerMode() const;
+    [[nodiscard]] bool radioIsHwAvailable() const;
+    bool radioHwOpen();
+    void radioHwClose();
+    int32_t radioSetHwFreqKhz(int32_t freqKhz);
+    [[nodiscard]] int32_t radioHwFreqKhz() const;
+    int32_t radioStepHwFreq(int32_t deltaSteps);
+    int32_t radioHwSeek(bool upward);
+    [[nodiscard]] int32_t radioHwSignal();
+    [[nodiscard]] static std::string radioFormatFreqMhz(int32_t freqKhz);
     [[nodiscard]] static bool radioIsValidStreamUrl(const std::string& url, bool requireHttps = true);
     [[nodiscard]] static std::string radioBuildApiSearchUrl(
         const std::string& host,

@@ -721,14 +721,57 @@ void drawSoftkeyBar(const Canvas& cv, int32_t y, int32_t h, uint32_t topArgb, ui
 void drawStandbyScreen(const Canvas& cv, int32_t topY, int32_t botY, const NokiaFbRenderState& st) {
     const int32_t s = cv.s;
     const bool hi = (cv.w >= 400);
-    const int32_t bh = botY - topY;
-    const uint32_t wallTop = adjustArgb(st.headerArgb, 24);
-    const uint32_t wallBot = adjustArgb(st.headerArgb, -58);
-    cv.fillGradientV(0, topY, cv.w, bh, wallTop, wallBot);
+    const int32_t bh = std::max(1, botY - topY);
 
-    // Soft atmospheric radial light orbs reminiscent of Nokia Blue Silk Wave
-    cv.drawSoftGlowCircle(cv.w * 0.22f, topY + bh * 0.26f, cv.w * 0.52f, adjustArgb(st.accentArgb, 55), 88);
-    cv.drawSoftGlowCircle(cv.w * 0.80f, topY + bh * 0.62f, cv.w * 0.45f, 0xFFFFFFFFu, 36);
+    if (st.wallpaperPixels != nullptr && st.wallpaperWidth > 0 && st.wallpaperHeight > 0 && st.wallpaperStridePx >= st.wallpaperWidth) {
+        const int64_t srcW = st.wallpaperWidth;
+        const int64_t srcH = st.wallpaperHeight;
+        const int64_t dstW = std::max<int64_t>(1, cv.w);
+        const int64_t dstH = bh;
+        int64_t cropW = srcW;
+        int64_t cropH = srcH;
+        if (srcW * dstH > dstW * srcH) {
+            cropW = std::max<int64_t>(1, (dstW * srcH) / dstH);
+        } else {
+            cropH = std::max<int64_t>(1, (dstH * srcW) / dstW);
+        }
+        const int64_t cropX = (srcW - cropW) / 2;
+        const int64_t cropY = (srcH - cropH) / 2;
+        for (int32_t dy = 0; dy < bh; ++dy) {
+            const int32_t py = topY + dy;
+            if (py < 0 || py >= cv.h) continue;
+            const int32_t sy = std::clamp(
+                static_cast<int32_t>(cropY + (static_cast<int64_t>(dy) * cropH) / dstH),
+                0,
+                st.wallpaperHeight - 1
+            );
+            const uint32_t* sRow = st.wallpaperPixels + static_cast<size_t>(sy) * static_cast<size_t>(st.wallpaperStridePx);
+            uint32_t* dRow = cv.pixels + static_cast<size_t>(py) * static_cast<size_t>(cv.stride);
+            // Gentle legibility vignette in upper/center clock region without washing out artwork
+            const int32_t scrimAlpha = (dy < (bh * 3) / 5) ? 46 : 24;
+            const int32_t keep = 255 - scrimAlpha;
+            for (int32_t dx = 0; dx < cv.w; ++dx) {
+                const int32_t sx = std::clamp(
+                    static_cast<int32_t>(cropX + (static_cast<int64_t>(dx) * cropW) / dstW),
+                    0,
+                    st.wallpaperWidth - 1
+                );
+                const uint32_t px = sRow[sx];
+                const uint8_t r = static_cast<uint8_t>((static_cast<int32_t>(px & 0xFFu) * keep) / 255);
+                const uint8_t g = static_cast<uint8_t>((static_cast<int32_t>((px >> 8) & 0xFFu) * keep) / 255);
+                const uint8_t b = static_cast<uint8_t>((static_cast<int32_t>((px >> 16) & 0xFFu) * keep) / 255);
+                dRow[dx] = packRgbaBytes(r, g, b, 255u);
+            }
+        }
+    } else {
+        const uint32_t wallTop = adjustArgb(st.headerArgb, 24);
+        const uint32_t wallBot = adjustArgb(st.headerArgb, -58);
+        cv.fillGradientV(0, topY, cv.w, bh, wallTop, wallBot);
+
+        // Soft atmospheric radial light orbs reminiscent of Nokia Blue Silk Wave
+        cv.drawSoftGlowCircle(cv.w * 0.22f, topY + bh * 0.26f, cv.w * 0.52f, adjustArgb(st.accentArgb, 55), 88);
+        cv.drawSoftGlowCircle(cv.w * 0.80f, topY + bh * 0.62f, cv.w * 0.45f, 0xFFFFFFFFu, 36);
+    }
 
     // Huge bold digital clock with AM/PM inline in exact same font scale & spacing as Lock Screen
     const int32_t clockScale = hi ? cv.pickFittingScale(st.clockText, cv.w - 28, 9, 5) : 2;
@@ -796,9 +839,13 @@ void drawScrollingList(
     }
 
     const int32_t sel = std::clamp(selectedIndex, 0, count - 1);
-    const int32_t rowH = hi ? 72 : (showMainMenuIcons ? 28 : 24);
-    const int32_t availH = std::max(rowH, botY - topY - (hi ? 8 : 4));
-    const int32_t maxVis = std::max(1, availH / rowH);
+    const int32_t padY = hi ? 4 : 2;
+    const int32_t baseRowH = hi ? 72 : (showMainMenuIcons ? 28 : 24);
+    const int32_t rawAvailH = std::max(baseRowH, botY - topY - padY * 2);
+    const int32_t maxVis = std::max(1, rawAvailH / baseRowH);
+    const int32_t rowH = std::min(std::max(baseRowH, rawAvailH / maxVis), hi ? 84 : 28);
+    const int32_t visTotalH = maxVis * rowH;
+    const int32_t listStartY = topY + std::max(padY, (botY - topY - visTotalH) / 2);
     int32_t first = 0;
     if (sel >= maxVis) first = sel - maxVis + 1;
     if (first + maxVis > count) first = std::max(0, count - maxVis);
@@ -812,7 +859,7 @@ void drawScrollingList(
     const bool hasRowIcons = !st.rowIcons.empty() && !showMainMenuIcons;
     for (int32_t slot = 0; slot < maxVis && (first + slot) < count; ++slot) {
         const int32_t idx = first + slot;
-        const int32_t ry = topY + (hi ? 4 : 2) + slot * rowH;
+        const int32_t ry = listStartY + slot * rowH;
         const bool focused = (idx == sel);
         const int32_t barPct = (static_cast<size_t>(idx) < st.rowBarPercents.size())
             ? st.rowBarPercents[static_cast<size_t>(idx)]
@@ -847,18 +894,18 @@ void drawScrollingList(
         int32_t tx = hi ? 22 : 12;
         int32_t rowRightX = cv.w - rightPad - (hi ? 16 : 8);
         if (showMainMenuIcons) {
-            const float iconSz = hi ? 50.0f : 19.0f;
+            const float iconSz = hi ? 52.0f : 19.0f;
             drawNokiaMenuIconGlossy(
                 cv.pixels, cv.stride, cv.w, cv.h,
                 static_cast<float>(tx) + iconSz * 0.5f,
                 static_cast<float>(ry + rowH / 2),
                 iconSz, idx, focused, adjustArgb(st.accentArgb, 60)
             );
-            tx += hi ? 64 : 26;
+            tx += hi ? 66 : 26;
         } else if (hasRowIcons) {
             const int32_t rawIcon = (static_cast<size_t>(idx) < st.rowIcons.size()) ? st.rowIcons[static_cast<size_t>(idx)] : 0;
-            const float iconSz = hi ? 46.0f : 20.0f;
-            const int32_t iconSlotW = hi ? 58 : 25;
+            const float iconSz = hi ? 50.0f : 20.0f;
+            const int32_t iconSlotW = hi ? 62 : 25;
             if (rawIcon > 0) {
                 const float icx = cv.isRtl
                     ? (static_cast<float>(rowRightX) - iconSz * 0.5f)
@@ -902,7 +949,7 @@ void drawScrollingList(
             const int32_t titleSc = cv.subTextS;
             const int32_t pctSc = hi ? 2 : 1;
             const int32_t statsSc = hi ? 2 : 1;
-            const int32_t topLineY = ry + (hi ? 11 : 3);
+            const int32_t topLineY = ry + (hi ? 13 : 3);
             const int32_t pctW = cv.textWidth(pctText, pctSc);
             if (cv.isRtl) {
                 cv.drawRightText(rowRightX, topLineY, label, txtCol, titleSc, std::max(24, innerW - pctW - (hi ? 12 : 4)));
@@ -912,8 +959,8 @@ void drawScrollingList(
                 cv.drawRightText(rowRightX, topLineY, pctText, focused ? 0xFFDCEBFFu : st.accentArgb, pctSc, pctW + 6);
             }
 
-            const int32_t barY = ry + (hi ? 31 : 11);
-            const int32_t barH = hi ? 9 : 4;
+            const int32_t barY = ry + (hi ? 37 : 11);
+            const int32_t barH = hi ? 10 : 4;
             const uint32_t trackCol = focused ? 0xFF0A2E66u : (dark ? adjustArgb(st.screenBgArgb, 36) : 0xFFE2E8F0u);
             const uint32_t fillCol = focused
                 ? 0xFFFFFFFFu
@@ -930,7 +977,7 @@ void drawScrollingList(
 
             if (!val.empty()) {
                 const int32_t fitSc = cv.pickFittingScale(val, innerW, statsSc, 1);
-                const int32_t statsY = ry + (hi ? 46 : 16);
+                const int32_t statsY = ry + (hi ? 54 : 16);
                 const uint32_t statsCol = focused ? 0xFFE3F2FDu : st.textSecondaryArgb;
                 if (cv.isRtl) {
                     cv.drawRightText(rowRightX, statsY, val, statsCol, fitSc, innerW);
@@ -1403,124 +1450,434 @@ void drawHeroScreen(const Canvas& cv, int32_t topY, int32_t botY, const NokiaFbR
         return;
     }
 
+    if (st.heroStatus == "ALARM_RINGING") {
+        const int32_t totalH = std::max(1, botY - topY);
+        const bool dark = isDarkColor(st.screenBgArgb);
+        const uint32_t topWash = dark ? adjustArgb(st.screenBgArgb, 12) : lerpArgb(st.screenBgArgb, st.accentArgb, 1, 12);
+        cv.fillGradientV(0, topY, cv.w, totalH, topWash, st.screenBgArgb);
+
+        const int32_t maxW = cv.w - (hi ? 28 : 12);
+        const float artSize = hi ? 136.0f : 60.0f;
+        const float artCx = static_cast<float>(cv.w) * 0.5f;
+        const float artCy = static_cast<float>(topY) + static_cast<float>(totalH) * 0.30f;
+        cv.drawSoftGlowCircle(artCx, artCy, artSize * 0.92f, st.accentArgb, dark ? 48 : 28);
+        drawNokiaHeroArt(cv.pixels, cv.stride, cv.w, cv.h, artCx, artCy, artSize, NokiaHeroArt::ALARM, true, dark, st.accentArgb);
+
+        int32_t curY = static_cast<int32_t>(artCy + artSize * 0.5f) + (hi ? 24 : 10);
+        if (!st.heroValue.empty()) {
+            const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, hi ? 8 : 3, hi ? 2 : 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroValue, st.textPrimaryArgb, vSc, maxW);
+            curY += 7 * vSc + (hi ? 16 : 6);
+        }
+        if (!st.heroSub.empty()) {
+            const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 4 : 2, 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, st.textSecondaryArgb, sSc, maxW);
+            curY += 7 * sSc + (hi ? 14 : 6);
+        }
+        if (!st.bodyText.empty()) {
+            const int32_t bSc = cv.pickFittingScale(st.bodyText, maxW, hi ? 2 : 1, 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.bodyText, st.accentArgb, bSc, maxW);
+        }
+        return;
+    }
+
     const bool dark = st.heroDarkSurface || isDarkColor(st.screenBgArgb);
     const uint32_t bg = st.heroDarkSurface ? 0xFF070B12u : st.screenBgArgb;
-    cv.fillRect(0, topY, cv.w, botY - topY, bg);
-
-    if (st.heroDarkSurface) {
-        cv.drawSoftGlowCircle(cv.w * 0.50f, topY + (botY - topY) * 0.36f, cv.w * 0.55f, st.accentArgb, 52);
-    }
-
-    const int32_t totalH = botY - topY;
+    const int32_t totalH = std::max(1, botY - topY);
     const bool hasRows = !st.rowLabels.empty();
     const bool framelessHero = st.heroDarkSurface && st.headerTitle.empty() && !hasRows && st.bodyText.empty() && st.heroProgress < 0 && st.heroBars <= 0;
-    const int32_t pad = hi ? 16 : 8;
-    const int32_t cardH = hasRows
-        ? std::min(totalH - (hi ? 130 : 60), hi ? 244 : 112)
-        : (totalH - pad * 2);
-    const int32_t cardX = pad;
-    const int32_t cardY = topY + pad;
-    const int32_t cardW = cv.w - pad * 2;
-    const uint32_t cardBg = st.heroDarkSurface ? 0xFF101926u : (dark ? adjustArgb(st.screenBgArgb, 18) : 0xFFFFFFFFu);
-    const uint32_t cardBorder = st.heroDarkSurface ? adjustArgb(st.accentArgb, 20) : (dark ? adjustArgb(st.screenBgArgb, 42) : adjustArgb(st.screenBgArgb, -28));
     const uint32_t primaryText = st.heroDarkSurface ? 0xFFFFFFFFu : st.textPrimaryArgb;
     const uint32_t secondaryText = st.heroDarkSurface ? 0xFFB8CCE6u : st.textSecondaryArgb;
+    const uint32_t divCol = dark ? adjustArgb(bg, 26) : lerpArgb(bg, st.textSecondaryArgb, 1, 6);
 
-    if (!framelessHero) {
-        cv.fillRoundRect(cardX, cardY, cardW, cardH, hi ? 16.0f : 8.0f, cardBg);
-        cv.drawRoundBorder(cardX, cardY, cardW, cardH, hi ? 16.0f : 8.0f, cardBorder, hi ? 2.2f : 1.1f);
-        cv.fillRect(cardX + (hi ? 24 : 10), cardY + 2, cardW - (hi ? 48 : 20), hi ? 5 : 2, st.accentArgb);
-    }
-
-    int32_t curY = framelessHero
-        ? (topY + totalH / 5)
-        : (cardY + (hasRows ? (hi ? 22 : 10) : (hi ? 44 : 18)));
-
-    if (!st.heroStatus.empty()) {
-        const bool isRec = (st.heroStatus.find("REC") != std::string::npos || st.heroStatus.find("RING") != std::string::npos);
-        const uint32_t pillBg = isRec ? 0xFFD32F2Fu : st.accentArgb;
-        const int32_t pSc = hi ? 2 : 1;
-        const int32_t pW = std::min(cardW - 36, std::max(hi ? 120 : 60, cv.textWidth(st.heroStatus, pSc) + (hi ? 34 : 14)));
-        const int32_t pH = hi ? 34 : 15;
-        cv.fillRoundRect((cv.w - pW) / 2, curY, pW, pH, static_cast<float>(pH) * 0.5f, pillBg);
-        cv.drawCenteredText(cv.w / 2, curY + (pH - 7 * pSc) / 2, st.heroStatus, 0xFFFFFFFFu, pSc, pW - 10);
-        curY += pH + (hi ? 20 : 10);
-    }
-
-    if (!st.heroValue.empty()) {
-        const int32_t maxW = framelessHero ? (cv.w - (hi ? 28 : 14)) : (cardW - (hi ? 36 : 16));
-        const int32_t pref = st.heroValue.size() <= 8 ? (hi ? 9 : 3) : (hi ? 5 : 2);
-        const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, pref, hi ? 2 : 1);
-        if (framelessHero) {
+    // 1. Frameless Lock Screen
+    if (framelessHero) {
+        cv.fillRect(0, topY, cv.w, totalH, bg);
+        cv.drawSoftGlowCircle(cv.w * 0.50f, topY + totalH * 0.36f, cv.w * 0.55f, st.accentArgb, 52);
+        int32_t curY = topY + totalH / 5;
+        if (!st.heroValue.empty()) {
+            const int32_t maxW = cv.w - (hi ? 28 : 14);
+            const int32_t pref = st.heroValue.size() <= 8 ? (hi ? 9 : 3) : (hi ? 5 : 2);
+            const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, pref, hi ? 2 : 1);
             cv.drawCenteredText(cv.w / 2 + cv.s, curY + cv.s, st.heroValue, 0xFF000000u, vSc, maxW);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroValue, 0xFFFFFFFFu, vSc, maxW);
+            curY += 7 * vSc + (hi ? 22 : 10 * cv.s);
         }
-        cv.drawCenteredText(cv.w / 2, curY, st.heroValue, framelessHero ? 0xFFFFFFFFu : primaryText, vSc, maxW);
-        curY += 7 * vSc + (framelessHero ? (hi ? 22 : 10 * cv.s) : (hi ? 22 : 8));
-    }
-
-    if (!st.heroSub.empty()) {
-        const int32_t maxW = framelessHero ? (cv.w - (hi ? 40 : 16)) : (cardW - (hi ? 40 : 16));
-        const int32_t sSc = framelessHero
-            ? (hi ? cv.pickFittingScale(st.heroSub, maxW, 3, 2) : 1)
-            : cv.pickFittingScale(st.heroSub, maxW, hi ? 3 : 1, hi ? 2 : 1);
-        if (framelessHero) {
+        if (!st.heroSub.empty()) {
+            const int32_t maxW = cv.w - (hi ? 40 : 16);
+            const int32_t sSc = hi ? cv.pickFittingScale(st.heroSub, maxW, 3, 2) : 1;
             cv.drawCenteredText(cv.w / 2, curY + cv.s, st.heroSub, 0xFF051324u, sSc, maxW);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, 0xFFE3F0FFu, sSc, maxW);
+            curY += 7 * sSc + (hi ? 52 : 26 * cv.s);
         }
-        cv.drawCenteredText(cv.w / 2, curY, st.heroSub, framelessHero ? 0xFFE3F0FFu : secondaryText, sSc, maxW);
-        curY += 7 * sSc + (framelessHero ? (hi ? 52 : 26 * cv.s) : (hi ? 18 : 8));
-    }
-
-    if (framelessHero && !st.operatorName.empty() && st.heroSub != "Press Unlock or Call") {
-        const int32_t opMaxW = cv.w - (hi ? 32 : 16);
-        const int32_t opSc = hi ? cv.pickFittingScale(st.operatorName, cv.w - 48, 4, 3) : 2;
-        cv.drawCenteredText(cv.w / 2, curY + cv.s, st.operatorName, 0xFF051324u, opSc, opMaxW);
-        cv.drawCenteredText(cv.w / 2, curY, st.operatorName, 0xFFFFFFFFu, opSc, opMaxW);
-    }
-
-    if (st.heroBars > 0) {
-        const int32_t numBars = 5;
-        const int32_t bw = hi ? 26 : 10;
-        const int32_t gap = hi ? 12 : 5;
-        const int32_t maxBh = hi ? 44 : 20;
-        const int32_t totalBw = numBars * bw + (numBars - 1) * gap;
-        const int32_t bx0 = (cv.w - totalBw) / 2;
-        const int32_t barBaseY = std::min(cardY + cardH - (hi ? 26 : 12), curY + maxBh);
-        for (int32_t i = 0; i < numBars; ++i) {
-            const int32_t bh = ((i + 1) * maxBh) / numBars;
-            const bool on = (i < st.heroBars);
-            const uint32_t bc = on ? st.accentArgb : (dark ? adjustArgb(cardBg, 35) : adjustArgb(cardBg, -28));
-            cv.fillRoundRect(bx0 + i * (bw + gap), barBaseY - bh, bw, bh, hi ? 5.0f : 2.0f, bc);
+        if (!st.operatorName.empty() && st.heroSub != "Press Unlock or Call") {
+            const int32_t opMaxW = cv.w - (hi ? 32 : 16);
+            const int32_t opSc = hi ? cv.pickFittingScale(st.operatorName, cv.w - 48, 4, 3) : 2;
+            cv.drawCenteredText(cv.w / 2, curY + cv.s, st.operatorName, 0xFF051324u, opSc, opMaxW);
+            cv.drawCenteredText(cv.w / 2, curY, st.operatorName, 0xFFFFFFFFu, opSc, opMaxW);
         }
-        curY = barBaseY + (hi ? 16 : 6);
+        return;
     }
 
-    if (st.heroProgress >= 0) {
-        const int32_t pbW = cardW - (hi ? 56 : 24);
-        const int32_t pbH = hi ? 18 : 8;
-        const int32_t pbX = (cv.w - pbW) / 2;
-        const int32_t pbY = std::min(cardY + cardH - (hi ? 34 : 16), curY + (hi ? 8 : 4));
+    const int32_t sidePad = hi ? 20 : 8;
+    const int32_t maxW = cv.w - sidePad * 2;
+    const bool isFmRadio = (st.headerTitle == "Live Radio");
+    const bool isMusicPlayer = (st.headerTitle == "Music player");
+    const bool isVoiceRec = (st.headerTitle == "Recorder");
+    const bool isTimer = (st.headerTitle == "Timer");
+    const bool isStopwatch = (st.headerTitle == "Stopwatch");
+
+    // 2. Classic Nokia S40 Live FM Radio (central Radio receiver icon + broadcast arcs + tuner band + bottom rows)
+    if (isFmRadio) {
+        const uint32_t topWash = dark ? adjustArgb(bg, 10) : lerpArgb(bg, st.accentArgb, 1, 14);
+        const uint32_t botWash = bg;
+        const int32_t showcaseH = hasRows ? std::min(totalH - (hi ? 148 : 66), hi ? 260 : 120) : totalH;
+        cv.fillGradientV(0, topY, cv.w, showcaseH, topWash, botWash);
+        if (hasRows) {
+            cv.fillRect(0, topY + showcaseH, cv.w, botY - (topY + showcaseH), bg);
+        }
+
+        const bool onAir = (st.heroStatus == "ON AIR");
+        const bool buffering = (st.heroStatus == "BUFFERING");
+        const uint32_t statusDot = onAir ? 0xFF16A34Au : (buffering ? 0xFFD97706u : st.textSecondaryArgb);
+
+        // Top compact status bar (left live indicator, right stream codec/bitrate)
+        const int32_t topRowY = topY + (hi ? 12 : 5);
+        const float dotR = hi ? 6.0f : 3.0f;
+        cv.drawFilledCircleAA(static_cast<float>(sidePad + (hi ? 6 : 3)), static_cast<float>(topRowY + (hi ? 8 : 4)), dotR, statusDot);
+        const std::string liveTxt = st.heroStatus.empty() ? "READY" : st.heroStatus;
+        cv.drawText(sidePad + (hi ? 18 : 9), topRowY + (hi ? 1 : 0), liveTxt, onAir ? 0xFF16A34Au : st.textSecondaryArgb, hi ? 2 : 1, maxW / 2);
+        if (!st.heroValue.empty()) {
+            cv.drawRightText(cv.w - sidePad, topRowY + (hi ? 1 : 0), st.heroValue, st.accentArgb, hi ? 2 : 1, maxW / 2);
+        }
+
+        // Centered glowing Radio Art Icon
+        const float artSize = hi ? (hasRows ? 106.0f : 148.0f) : (hasRows ? 46.0f : 66.0f);
+        const float artCx = static_cast<float>(cv.w) * 0.5f;
+        const float artCy = static_cast<float>(topY) + (hi ? (hasRows ? 88.0f : 142.0f) : (hasRows ? 39.0f : 62.0f));
+        cv.drawSoftGlowCircle(artCx, artCy, artSize * 0.92f, st.accentArgb, onAir ? 48 : 22);
+        drawNokiaHeroArt(cv.pixels, cv.stride, cv.w, cv.h, artCx, artCy, artSize, NokiaHeroArt::RADIO, onAir || buffering, dark, st.accentArgb);
+
+        // Station title centered cleanly
+        int32_t textY = static_cast<int32_t>(artCy + artSize * 0.5f) + (hi ? 12 : 5);
+        if (!st.heroSub.empty()) {
+            const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 3 : 1, 1);
+            cv.drawCenteredText(cv.w / 2, textY, st.heroSub, primaryText, sSc, maxW);
+            textY += 7 * sSc + (hi ? 14 : 6);
+        }
+
+        // Classic Nokia S40 Horizontal FM Frequency Tuner Scale + Signal Bars
+        const int32_t scaleW = cv.w - sidePad * 2;
+        const int32_t scaleY = std::min(topY + showcaseH - (hi ? 26 : 12), textY + (hi ? 6 : 2));
+        const uint32_t tickCol = dark ? adjustArgb(bg, 65) : adjustArgb(bg, -45);
+        const int32_t ticks = hi ? 17 : 13;
+        for (int32_t ti = 0; ti < ticks; ++ti) {
+            const int32_t tx = sidePad + (ti * (scaleW - 2)) / (ticks - 1);
+            const bool major = (ti % 4 == 0);
+            const int32_t th = major ? (hi ? 14 : 6) : (hi ? 8 : 3);
+            cv.fillRect(tx, scaleY + ((hi ? 14 : 6) - th) / 2, hi ? 2 : 1, th, tickCol);
+        }
+        // Derive linear FM tuner needle offset from MHz readout if present, else deterministic station hash
+        int32_t needlePct = 50;
+        const size_t dotPos = st.heroValue.find('.');
+        if (dotPos != std::string::npos && st.heroValue.find("MHZ") != std::string::npos) {
+            int32_t intPart = 0;
+            for (size_t i = 0; i < dotPos; ++i) {
+                if (st.heroValue[i] >= '0' && st.heroValue[i] <= '9') {
+                    intPart = intPart * 10 + (st.heroValue[i] - '0');
+                }
+            }
+            const int32_t tenth = (dotPos + 1 < st.heroValue.size() && st.heroValue[dotPos + 1] >= '0' && st.heroValue[dotPos + 1] <= '9')
+                ? (st.heroValue[dotPos + 1] - '0') : 0;
+            const int32_t khz = std::clamp(intPart * 1000 + tenth * 100, 87500, 108000);
+            needlePct = 6 + ((khz - 87500) * 88) / (108000 - 87500);
+        } else if (!st.heroSub.empty()) {
+            uint32_t stHash = 0u;
+            for (char c : st.heroSub) stHash = stHash * 131u + static_cast<uint8_t>(c);
+            needlePct = static_cast<int32_t>(12u + (stHash % 76u));
+        }
+        const int32_t needleX = sidePad + ((scaleW - (hi ? 6 : 3)) * needlePct) / 100;
+        cv.fillRoundRect(needleX, scaleY - (hi ? 2 : 1), hi ? 6 : 3, hi ? 18 : 8, 2.5f, onAir ? 0xFF16A34Au : st.accentArgb);
+
+        if (hasRows) {
+            cv.fillRect(sidePad, topY + showcaseH - 1, cv.w - sidePad * 2, 1, divCol);
+            drawScrollingList(cv, topY + showcaseH, botY, st.rowLabels, st.rowValues, activeSel, st);
+        }
+        return;
+    }
+
+    // 3. Classic Nokia XpressMusic / Series 40 Music Player (central Album Disc + Note Art + Seek Progress + Track + Rows)
+    if (isMusicPlayer) {
+        const uint32_t topWash = dark ? adjustArgb(bg, 10) : lerpArgb(bg, st.accentArgb, 1, 14);
+        const int32_t showcaseH = hasRows ? std::min(totalH - (hi ? 148 : 66), hi ? 260 : 120) : totalH;
+        cv.fillGradientV(0, topY, cv.w, showcaseH, topWash, bg);
+        if (hasRows) {
+            cv.fillRect(0, topY + showcaseH, cv.w, botY - (topY + showcaseH), bg);
+        }
+
+        const bool playing = (st.heroStatus == "PLAYING");
+        const int32_t topRowY = topY + (hi ? 12 : 5);
+        cv.drawFilledCircleAA(static_cast<float>(sidePad + (hi ? 6 : 3)), static_cast<float>(topRowY + (hi ? 8 : 4)), hi ? 5.5f : 2.5f, playing ? st.accentArgb : st.textSecondaryArgb);
+        cv.drawText(sidePad + (hi ? 18 : 9), topRowY + (hi ? 1 : 0), st.heroStatus.empty() ? "STOPPED" : st.heroStatus, playing ? st.accentArgb : st.textSecondaryArgb, hi ? 2 : 1, maxW / 2);
+
+        // Sleek compact top-right 5-bar equalizer meter
+        if (st.heroBars > 0) {
+            const int32_t eqW = hi ? 6 : 3;
+            const int32_t eqGap = hi ? 4 : 2;
+            const int32_t eqMaxH = hi ? 16 : 7;
+            const int32_t eqBaseY = topRowY + eqMaxH;
+            const int32_t eqX0 = cv.w - sidePad - (5 * eqW + 4 * eqGap);
+            for (int32_t i = 0; i < 5; ++i) {
+                const int32_t bh = ((i == 0 || i == 4) ? 55 : ((i == 1 || i == 3) ? 80 : 100)) * eqMaxH / 100;
+                const bool lit = (i < st.heroBars);
+                cv.fillRoundRect(eqX0 + i * (eqW + eqGap), eqBaseY - bh, eqW, bh, 1.5f, lit ? st.accentArgb : divCol);
+            }
+        }
+
+        // Centered glossy Music Disc + Note Art
+        const float artSize = hi ? (hasRows ? 104.0f : 146.0f) : (hasRows ? 46.0f : 64.0f);
+        const float artCx = static_cast<float>(cv.w) * 0.5f;
+        const float artCy = static_cast<float>(topY) + (hi ? (hasRows ? 82.0f : 138.0f) : (hasRows ? 36.0f : 60.0f));
+        cv.drawSoftGlowCircle(artCx, artCy, artSize * 0.90f, st.accentArgb, playing ? 48 : 22);
+        drawNokiaHeroArt(cv.pixels, cv.stride, cv.w, cv.h, artCx, artCy, artSize, NokiaHeroArt::MUSIC, playing, dark, st.accentArgb);
+
+        // Track title
+        int32_t curY = static_cast<int32_t>(artCy + artSize * 0.5f) + (hi ? 10 : 4);
+        if (!st.heroSub.empty()) {
+            const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 3 : 1, 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, primaryText, sSc, maxW);
+            curY += 7 * sSc + (hi ? 14 : 5);
+        }
+
+        // Sleek seek bar + left/right mm:ss timestamps
+        const int32_t pbW = cv.w - sidePad * 2;
+        const int32_t pbH = hi ? 10 : 4;
+        const int32_t pbY = std::min(topY + showcaseH - (hi ? 34 : 16), curY);
         const int32_t pct = std::clamp(st.heroProgress, 0, 100);
-        cv.fillRoundRect(pbX, pbY, pbW, pbH, static_cast<float>(pbH) * 0.5f, dark ? adjustArgb(cardBg, 32) : adjustArgb(cardBg, -26));
+        const uint32_t trackCol = dark ? adjustArgb(bg, 32) : adjustArgb(bg, -24);
+        cv.fillRoundRect(sidePad, pbY, pbW, pbH, static_cast<float>(pbH) * 0.5f, trackCol);
         const int32_t fw = (pbW * pct) / 100;
         if (fw > 0) {
-            cv.fillRoundRect(pbX, pbY, std::max(pbH, fw), pbH, static_cast<float>(pbH) * 0.5f, st.accentArgb);
+            cv.fillRoundRect(sidePad, pbY, std::max(pbH, fw), pbH, static_cast<float>(pbH) * 0.5f, st.accentArgb);
         }
+        cv.drawFilledCircleAA(
+            static_cast<float>(sidePad + std::clamp(fw, pbH / 2, pbW - pbH / 2)),
+            static_cast<float>(pbY) + static_cast<float>(pbH) * 0.5f,
+            hi ? 7.0f : 3.0f,
+            st.accentArgb
+        );
+
+        std::string leftTime = st.heroValue;
+        std::string rightTime;
+        const size_t slashPos = st.heroValue.find('/');
+        if (slashPos != std::string::npos) {
+            leftTime = st.heroValue.substr(0, slashPos);
+            rightTime = st.heroValue.substr(slashPos + 1);
+        } else if (st.heroValue == "AUDIO") {
+            leftTime = "00:00";
+            rightTime = "--:--";
+        }
+        const int32_t timeY = pbY + pbH + (hi ? 7 : 3);
+        const int32_t tSc = hi ? 2 : 1;
+        if (!leftTime.empty()) {
+            cv.drawText(sidePad, timeY, leftTime, secondaryText, tSc, maxW / 2);
+        }
+        if (!rightTime.empty()) {
+            cv.drawRightText(cv.w - sidePad, timeY, rightTime, secondaryText, tSc, maxW / 2);
+        }
+
+        if (hasRows) {
+            cv.fillRect(sidePad, topY + showcaseH - 1, cv.w - sidePad * 2, 1, divCol);
+            drawScrollingList(cv, topY + showcaseH, botY, st.rowLabels, st.rowValues, activeSel, st);
+        }
+        return;
+    }
+
+    // 4. Voice Recorder (borderless full-bleed S40 Microphone Art + digital timer + live level bars)
+    if (isVoiceRec) {
+        const bool isRec = (st.heroStatus.find("REC") != std::string::npos);
+        cv.fillRect(0, topY, cv.w, totalH, bg);
+        const uint32_t glowCol = isRec ? 0xFFEF4444u : st.accentArgb;
+
+        // Status pill
+        const int32_t pSc = hi ? 2 : 1;
+        const int32_t pW = std::min(maxW, std::max(hi ? 118 : 56, cv.textWidth(st.heroStatus, pSc) + (hi ? 32 : 14)));
+        const int32_t pH = hi ? 32 : 14;
+        const int32_t pY = topY + (hi ? 18 : 7);
+        cv.fillRoundRect((cv.w - pW) / 2, pY, pW, pH, static_cast<float>(pH) * 0.5f, isRec ? 0xFFD32F2Fu : st.accentArgb);
+        cv.drawCenteredText(cv.w / 2, pY + (pH - 7 * pSc) / 2, st.heroStatus, 0xFFFFFFFFu, pSc, pW - 8);
+
+        const float artSz = hi ? 114.0f : 50.0f;
+        const float artCy = static_cast<float>(pY + pH) + (hi ? 74.0f : 34.0f);
+        cv.drawSoftGlowCircle(cv.w * 0.5f, artCy, artSz * 0.90f, glowCol, isRec ? 56 : 24);
+        drawNokiaHeroArt(cv.pixels, cv.stride, cv.w, cv.h, cv.w * 0.5f, artCy, artSz, NokiaHeroArt::MICROPHONE, isRec, dark, st.accentArgb);
+
+        int32_t curY = static_cast<int32_t>(artCy + artSz * 0.5f) + (hi ? 18 : 8);
+        if (!st.heroValue.empty()) {
+            const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, hi ? 8 : 3, hi ? 3 : 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroValue, primaryText, vSc, maxW);
+            curY += 7 * vSc + (hi ? 16 : 6);
+        }
+        if (st.heroBars > 0) {
+            const int32_t numBars = 5;
+            const int32_t bw = hi ? 24 : 9;
+            const int32_t gap = hi ? 10 : 4;
+            const int32_t maxBh = hi ? 32 : 14;
+            const int32_t bx0 = (cv.w - (numBars * bw + (numBars - 1) * gap)) / 2;
+            const int32_t barBaseY = curY + maxBh;
+            for (int32_t i = 0; i < numBars; ++i) {
+                const int32_t bh = ((i + 1) * maxBh) / numBars;
+                const bool on = (i < st.heroBars);
+                cv.fillRoundRect(bx0 + i * (bw + gap), barBaseY - bh, bw, bh, 4.0f, on ? glowCol : divCol);
+            }
+            curY = barBaseY + (hi ? 16 : 7);
+        }
+        if (!st.heroSub.empty()) {
+            const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 3 : 1, 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, secondaryText, sSc, maxW);
+        }
+        if (!st.bodyText.empty()) {
+            cv.drawWrappedText(sidePad, botY - (hi ? 52 : 24), maxW, hi ? 44 : 20, st.bodyText, secondaryText, hi ? 2 : 1, hi ? 6 : 2);
+        }
+        return;
+    }
+
+    // 5. Countdown Timer (borderless circular AA progress dial + center time)
+    if (isTimer) {
+        cv.fillRect(0, topY, cv.w, totalH, bg);
+        const float cx = static_cast<float>(cv.w) * 0.5f;
+        const float cy = static_cast<float>(topY) + static_cast<float>(totalH) * 0.44f;
+        const float radius = hi ? 108.0f : 44.0f;
+        const float ringThick = hi ? 12.0f : 5.0f;
+        const bool isDone = (st.heroStatus == "DONE");
+        const bool isRun = (st.heroStatus == "RUNNING");
+        const uint32_t arcCol = isDone ? 0xFFEF4444u : st.accentArgb;
+        const uint32_t trackCol = dark ? adjustArgb(bg, 30) : adjustArgb(bg, -24);
+
+        cv.drawCircleRingAA(cx, cy, radius, ringThick, trackCol);
+        const int32_t pct = std::clamp(st.heroProgress >= 0 ? st.heroProgress : 100, 0, 100);
+        if (pct > 0) {
+            constexpr float kPi = 3.14159265f;
+            const int32_t segs = std::max(8, (72 * pct) / 100);
+            const float startA = -kPi * 0.5f;
+            const float sweep = (2.0f * kPi * static_cast<float>(pct)) / 100.0f;
+            for (int32_t i = 0; i < segs; ++i) {
+                const float a0 = startA + (sweep * static_cast<float>(i)) / static_cast<float>(segs);
+                const float a1 = startA + (sweep * static_cast<float>(i + 1)) / static_cast<float>(segs);
+                cv.drawSegmentAA(cx + std::cos(a0) * radius, cy + std::sin(a0) * radius, cx + std::cos(a1) * radius, cy + std::sin(a1) * radius, ringThick, arcCol);
+            }
+        }
+
+        const int32_t innerMaxW = static_cast<int32_t>(radius * 1.55f);
+        const int32_t tSc = cv.pickFittingScale(st.heroValue, innerMaxW, hi ? 7 : 3, 1);
+        cv.drawCenteredText(cv.w / 2, static_cast<int32_t>(cy) - (7 * tSc) / 2 - (hi ? 8 : 3), st.heroValue, primaryText, tSc, innerMaxW);
+        if (!st.heroStatus.empty()) {
+            cv.drawCenteredText(cv.w / 2, static_cast<int32_t>(cy) + (7 * tSc) / 2 + (hi ? 6 : 2), st.heroStatus, isRun ? arcCol : secondaryText, hi ? 2 : 1, innerMaxW);
+        }
+        int32_t subY = static_cast<int32_t>(cy + radius) + (hi ? 24 : 10);
+        if (!st.heroSub.empty()) {
+            const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 3 : 1, 1);
+            cv.drawCenteredText(cv.w / 2, subY, st.heroSub, secondaryText, sSc, maxW);
+        }
+        if (!st.bodyText.empty()) {
+            cv.drawCenteredText(cv.w / 2, botY - (hi ? 34 : 14), st.bodyText, secondaryText, hi ? 2 : 1, maxW);
+        }
+        return;
+    }
+
+    // 6. Stopwatch (borderless chronograph icon + big readout + optional scrollable laps below)
+    if (isStopwatch) {
+        cv.fillRect(0, topY, cv.w, totalH, bg);
+        const bool isRun = (st.heroStatus == "RUNNING");
+        const int32_t showcaseH = hasRows ? std::min(totalH - (hi ? 148 : 66), hi ? 260 : 120) : totalH;
+        const float artSz = hi ? (hasRows ? 78.0f : 112.0f) : (hasRows ? 34.0f : 50.0f);
+        const float artCy = static_cast<float>(topY) + (hi ? (hasRows ? 56.0f : 112.0f) : (hasRows ? 26.0f : 50.0f));
+        drawNokiaHeroArt(cv.pixels, cv.stride, cv.w, cv.h, cv.w * 0.5f, artCy, artSz, NokiaHeroArt::STOPWATCH, isRun, dark, st.accentArgb);
+
+        int32_t curY = static_cast<int32_t>(artCy + artSz * 0.5f) + (hi ? 14 : 6);
+        const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, hi ? 7 : 3, hi ? 2 : 1);
+        cv.drawCenteredText(cv.w / 2, curY, st.heroValue, primaryText, vSc, maxW);
+        curY += 7 * vSc + (hi ? 12 : 5);
+        if (!st.heroSub.empty()) {
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, isRun ? st.accentArgb : secondaryText, hi ? 2 : 1, maxW);
+        }
+        if (hasRows) {
+            cv.fillRect(sidePad, topY + showcaseH - 1, cv.w - sidePad * 2, 1, divCol);
+            drawScrollingList(cv, topY + showcaseH, botY, st.rowLabels, st.rowValues, activeSel, st);
+        }
+        return;
+    }
+
+    // 7. Remaining Mode 3 screens (Alarm, J2ME VM errors, USSD, Messaging/Note/URL editors) — clean borderless layouts
+    cv.fillRect(0, topY, cv.w, totalH, bg);
+    if (st.heroDarkSurface) {
+        cv.drawSoftGlowCircle(cv.w * 0.50f, topY + totalH * 0.34f, cv.w * 0.55f, st.accentArgb, 52);
+    }
+
+    const int32_t showcaseH = hasRows ? std::min(totalH - (hi ? 140 : 60), hi ? 190 : 88) : totalH;
+    int32_t curY = topY + (hi ? 18 : 8);
+    if (!st.heroStatus.empty()) {
+        const bool isErrOrRec = (st.heroStatus.find("REC") != std::string::npos ||
+                                 st.heroStatus.find("RING") != std::string::npos ||
+                                 st.heroStatus.find("ERROR") != std::string::npos ||
+                                 st.heroStatus.find("NO JAR") != std::string::npos);
+        const uint32_t pillBg = isErrOrRec ? 0xFFD32F2Fu : st.accentArgb;
+        const int32_t pSc = hi ? 2 : 1;
+        const int32_t pW = std::min(maxW, std::max(hi ? 104 : 52, cv.textWidth(st.heroStatus, pSc) + (hi ? 28 : 12)));
+        const int32_t pH = hi ? 30 : 14;
+        cv.fillRoundRect(sidePad, curY, pW, pH, static_cast<float>(pH) * 0.5f, pillBg);
+        cv.drawCenteredText(sidePad + pW / 2, curY + (pH - 7 * pSc) / 2, st.heroStatus, 0xFFFFFFFFu, pSc, pW - 8);
+        if (!st.heroSub.empty() && hasRows) {
+            cv.drawRightText(cv.w - sidePad, curY + (pH - 7 * pSc) / 2, st.heroSub, secondaryText, pSc, maxW - pW - 12);
+        }
+        curY += pH + (hi ? 14 : 6);
+    }
+
+    // Inline editor/command strip without outer card border (soft tint + crisp 2px bottom accent focus bar)
+    const bool isInputScreen = (!st.heroDarkSurface && (st.heroStatus == "USSD" || st.heroStatus == "DRAFT" ||
+                                st.heroStatus == "SMS" || st.heroStatus == "MMS" || st.heroStatus == "EMAIL" ||
+                                st.heroStatus == "URL" || st.heroStatus == "NEW NOTE" || st.heroStatus == "EDIT"));
+    if (!st.heroValue.empty()) {
+        if (isInputScreen) {
+            const uint32_t fieldBg = dark ? adjustArgb(bg, 14) : lerpArgb(bg, st.accentArgb, 1, 18);
+            const int32_t fieldH = hi ? 56 : 24;
+            cv.fillRoundRect(sidePad, curY, maxW, fieldH, hi ? 8.0f : 4.0f, fieldBg);
+            cv.fillRect(sidePad, curY + fieldH - (hi ? 3 : 1), maxW, hi ? 3 : 1, st.accentArgb);
+            const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW - (hi ? 24 : 10), hi ? 4 : 2, hi ? 2 : 1);
+            cv.drawText(sidePad + (hi ? 12 : 5), curY + (fieldH - 7 * vSc) / 2, st.heroValue, primaryText, vSc, maxW - (hi ? 24 : 10));
+            curY += fieldH + (hi ? 12 : 5);
+        } else {
+            const int32_t pref = st.heroValue.size() <= 8 ? (hi ? 8 : 3) : (hi ? 5 : 2);
+            const int32_t vSc = cv.pickFittingScale(st.heroValue, maxW, pref, hi ? 2 : 1);
+            cv.drawCenteredText(cv.w / 2, curY, st.heroValue, primaryText, vSc, maxW);
+            curY += 7 * vSc + (hi ? 14 : 6);
+        }
+    }
+
+    if (!st.heroSub.empty() && (!hasRows || st.heroStatus.empty())) {
+        const int32_t sSc = cv.pickFittingScale(st.heroSub, maxW, hi ? 2 : 1, 1);
+        if (isInputScreen) {
+            cv.drawText(sidePad, curY, st.heroSub, secondaryText, sSc, maxW);
+        } else {
+            cv.drawCenteredText(cv.w / 2, curY, st.heroSub, secondaryText, sSc, maxW);
+        }
+        curY += 7 * sSc + (hi ? 14 : 6);
     }
 
     if (!st.bodyText.empty() && !hasRows) {
-        const int32_t tx = cardX + (hi ? 24 : 10);
-        const int32_t remainH = std::max(24, (cardY + cardH - (hi ? 20 : 8)) - curY);
-        cv.drawWrappedText(tx, curY + (hi ? 6 : 2), cardW - (hi ? 48 : 20), remainH, st.bodyText, primaryText, cv.subTextS, hi ? 10 : 4);
+        const int32_t remainH = std::max(24, (botY - (hi ? 16 : 6)) - curY);
+        cv.drawWrappedText(sidePad, curY + (hi ? 6 : 2), maxW, remainH, st.bodyText, primaryText, cv.subTextS, hi ? 10 : 4);
     }
 
     if (hasRows) {
+        cv.fillRect(sidePad, topY + showcaseH - 1, cv.w - sidePad * 2, 1, divCol);
         NokiaFbRenderState rowState = st;
         if (st.heroDarkSurface) {
             rowState.screenBgArgb = bg;
             rowState.textPrimaryArgb = primaryText;
             rowState.textSecondaryArgb = secondaryText;
         }
-        drawScrollingList(cv, cardY + cardH + (hi ? 6 : 3), botY, st.rowLabels, st.rowValues, activeSel, rowState);
+        drawScrollingList(cv, topY + showcaseH, botY, st.rowLabels, st.rowValues, activeSel, rowState);
     }
 }
 
@@ -1530,20 +1887,19 @@ void drawCalculatorScreen(const Canvas& cv, int32_t topY, int32_t botY, const No
     cv.fillRect(0, topY, cv.w, botY - topY, st.screenBgArgb);
 
     const int32_t pad = hi ? 18 : 8;
-    const int32_t dispH = hi ? 140 : 62;
-    const int32_t dispX = pad;
-    const int32_t dispY = topY + pad;
+    const int32_t dispH = hi ? 142 : 62;
+    const int32_t dispY = topY;
     const int32_t dispW = cv.w - pad * 2;
-    const uint32_t dispBg = dark ? adjustArgb(st.screenBgArgb, 16) : 0xFFFFFFFFu;
-    cv.fillRoundRect(dispX, dispY, dispW, dispH, hi ? 16.0f : 7.0f, dispBg);
-    cv.drawRoundBorder(dispX, dispY, dispW, dispH, hi ? 16.0f : 7.0f, adjustArgb(st.accentArgb, 20), hi ? 2.4f : 1.2f);
+    const uint32_t dispBg = dark ? adjustArgb(st.screenBgArgb, 12) : lerpArgb(st.screenBgArgb, st.accentArgb, 1, 18);
+    cv.fillRect(0, dispY, cv.w, dispH, dispBg);
+    cv.fillRect(0, dispY + dispH - (hi ? 2 : 1), cv.w, hi ? 2 : 1, st.accentArgb);
 
     if (!st.heroSub.empty()) {
-        cv.drawRightText(dispX + dispW - (hi ? 20 : 8), dispY + (hi ? 18 : 8), st.heroSub, st.textSecondaryArgb, cv.subTextS, dispW - 24);
+        cv.drawRightText(cv.w - pad, dispY + (hi ? 18 : 8), st.heroSub, st.textSecondaryArgb, cv.subTextS, dispW - 12);
     }
     const std::string val = st.heroValue.empty() ? "0" : st.heroValue;
-    const int32_t vSc = cv.pickFittingScale(val, dispW - (hi ? 34 : 14), hi ? 8 : 3, hi ? 3 : 1);
-    cv.drawRightText(dispX + dispW - (hi ? 20 : 8), dispY + dispH - 7 * vSc - (hi ? 22 : 10), val, st.textPrimaryArgb, vSc, dispW - 24);
+    const int32_t vSc = cv.pickFittingScale(val, dispW - (hi ? 16 : 6), hi ? 8 : 3, hi ? 3 : 1);
+    cv.drawRightText(cv.w - pad, dispY + dispH - 7 * vSc - (hi ? 20 : 8), val, st.textPrimaryArgb, vSc, dispW - 12);
 
     // Classic Nokia S40 3x3 Operator Diamond (+, -, x, /, =)
     const int32_t padAreaTop = dispY + dispH + (hi ? 22 : 10);
@@ -1569,10 +1925,9 @@ void drawCalculatorScreen(const Canvas& cv, int32_t topY, int32_t botY, const No
         const int32_t bh = cell - gap;
         const bool isEq = (b.row == 1 && b.col == 1);
         const bool isActiveOp = (st.heroStatus == b.op);
-        const uint32_t btnTop = isEq ? adjustArgb(st.headerArgb, 30) : (isActiveOp ? adjustArgb(st.accentArgb, 45) : (dark ? adjustArgb(st.screenBgArgb, 36) : 0xFFE3ECFAu));
-        const uint32_t btnBot = isEq ? st.headerArgb : (isActiveOp ? st.accentArgb : (dark ? adjustArgb(st.screenBgArgb, 22) : 0xFFCEDCF5u));
+        const uint32_t btnTop = isEq ? adjustArgb(st.headerArgb, 30) : (isActiveOp ? adjustArgb(st.accentArgb, 45) : (dark ? adjustArgb(st.screenBgArgb, 30) : 0xFFE3ECFAu));
+        const uint32_t btnBot = isEq ? st.headerArgb : (isActiveOp ? st.accentArgb : (dark ? adjustArgb(st.screenBgArgb, 18) : 0xFFD2E0F6u));
         cv.fillRoundGradientV(bx, by, bw, bh, hi ? 16.0f : 7.0f, btnTop, btnBot);
-        cv.drawRoundBorder(bx, by, bw, bh, hi ? 16.0f : 7.0f, isEq || isActiveOp ? adjustArgb(st.accentArgb, 50) : adjustArgb(st.accentArgb, -20), hi ? 2.0f : 1.0f);
         const int32_t bSc = hi ? 4 : 2;
         cv.drawCenteredText(bx + bw / 2, by + (bh - 7 * bSc) / 2, b.sym, (isEq || isActiveOp) ? 0xFFFFFFFFu : st.textPrimaryArgb, bSc);
     }
@@ -1842,7 +2197,7 @@ bool NokiaFramebufferRenderer::render(
         drawHeaderBar(cv, statusH, headerH, hdrTop, hdrBot, hdr, state.headerBadge);
         drawDocumentView(cv, statusH + headerH, softY, state);
     } else if (state.mode == 3) {
-        if (state.headerTitle.empty() && (state.heroDarkSurface || state.heroStatus == "DIALER")) {
+        if (state.headerTitle.empty() && (state.heroDarkSurface || state.heroStatus == "DIALER" || state.heroStatus == "ALARM_RINGING")) {
             drawHeroScreen(cv, statusH, softY, state, activeSel);
         } else {
             const std::string hdr = !state.headerTitle.empty() ? state.headerTitle : (engine.currentTitle().empty() ? humanizeRoute(engine.currentRoute()) : engine.currentTitle());
@@ -1919,7 +2274,7 @@ bool NokiaFramebufferRenderer::render(
     drawOverlays(cv, softY, engine, state);
 
     NokiaUiSoftkeys sk = engine.currentSoftkeys();
-    const bool isFullOverlay = (state.mode == 3 && state.headerTitle.empty() && (state.heroDarkSurface || state.heroStatus == "DIALER"));
+    const bool isFullOverlay = (state.mode == 3 && state.headerTitle.empty() && (state.heroDarkSurface || state.heroStatus == "DIALER" || state.heroStatus == "ALARM_RINGING"));
     const bool hasCustomSoftkeys = !state.softLeft.empty() || !state.softCenter.empty() || !state.softRight.empty();
     if (isFullOverlay || hasCustomSoftkeys) {
         sk.left = state.softLeft;

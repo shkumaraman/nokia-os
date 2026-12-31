@@ -14,6 +14,11 @@ enum class RadioPlayState : int32_t {
     ERROR = 3
 };
 
+enum class RadioTunerMode : int32_t {
+    ONLINE = 0,
+    OFFLINE_HW = 1
+};
+
 struct NokiaRadioStation {
     std::string id;
     std::string name;
@@ -24,16 +29,19 @@ struct NokiaRadioStation {
 };
 
 /**
- * Pure C++20 Nokia S40 OS Live Radio Service.
+ * Pure C++20 Nokia S40 OS Radio Service.
  * Zero dependency on Android SDK, JNI, Kotlin, or any OS-specific headers.
- * Manages real internet radio station lists, tuning index, playback state,
- * loudspeaker preference, presets, Radio Browser API URL construction, and
- * strict stream URL validation. Audio streaming runs via the platform media HAL
- * / host MediaPlayer with zero synthetic fallback audio.
+ * Manages BOTH Online Live Internet Radio (HTTPS directory & stream URLs) and
+ * Offline Hardware FM Radio (87.5 - 108.0 MHz V4L2/BroadcastRadio tuner HAL),
+ * loudspeaker routing, presets, and strict stream URL validation.
  */
 class NokiaRadioService {
 public:
     static constexpr const char* kPrimaryApiHost = "https://de1.api.radio-browser.info";
+    static constexpr int32_t kMinFmFreqKhz = 87500;
+    static constexpr int32_t kMaxFmFreqKhz = 108000;
+    static constexpr int32_t kDefaultFmFreqKhz = 98300;
+    static constexpr int32_t kFmStepKhz = 100;
 
     void setStations(const std::vector<NokiaRadioStation>& stations);
     void clearStations();
@@ -54,6 +62,17 @@ public:
     void setLoudspeaker(bool enabled);
     [[nodiscard]] bool isLoudspeaker() const noexcept;
 
+    void setTunerMode(RadioTunerMode mode);
+    [[nodiscard]] RadioTunerMode tunerMode() const noexcept;
+    int32_t setHwFreqKhz(int32_t freqKhz);
+    [[nodiscard]] int32_t hwFreqKhz() const noexcept;
+    int32_t stepHwFreq(int32_t deltaSteps);
+    void setHwPlaying(bool playing);
+    [[nodiscard]] bool isHwPlaying() const noexcept;
+    void setHwSignalRssi(int32_t rssi);
+    [[nodiscard]] int32_t hwSignalRssi() const noexcept;
+    [[nodiscard]] static std::string formatFreqMhz(int32_t freqKhz);
+
     [[nodiscard]] static bool isValidStreamUrl(const std::string& url, bool requireHttps = true);
     [[nodiscard]] static std::string sanitizeDisplayText(const std::string& raw, size_t maxLen = 48);
     [[nodiscard]] static std::string percentEncode(const std::string& raw);
@@ -70,6 +89,10 @@ private:
     RadioPlayState playState_ = RadioPlayState::STOPPED;
     std::string lastError_{};
     bool loudspeaker_ = true;
+    RadioTunerMode tunerMode_ = RadioTunerMode::ONLINE;
+    int32_t hwFreqKhz_ = kDefaultFmFreqKhz;
+    bool hwPlaying_ = false;
+    int32_t hwSignalRssi_ = 0;
 };
 
 } // namespace nokia

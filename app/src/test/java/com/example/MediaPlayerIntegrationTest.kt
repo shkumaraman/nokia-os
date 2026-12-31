@@ -235,4 +235,34 @@ class MediaPlayerIntegrationTest {
         vm.onKeyLongPress(S40Key.DPAD_DOWN, isRepeat = false)
         assertEquals((beforeMusicVol - 5).coerceIn(0, 100), vm.mediaState.value.musicVolumePercent)
     }
+
+    @Test
+    fun videoPlayerSupportsFullscreenRatioToggleAndBackExitsFullscreenFirst() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        vm.navigateTo(S40Screen.VideoPlayer(901L))
+        assertFalse(vm.mediaState.value.videoFullscreen)
+        assertFalse(vm.mediaState.value.videoFillMode)
+
+        // NUM_0 toggles cinema fullscreen; toggling fill mode changes FIT <-> FILL cleanly
+        vm.onKeyPress(S40Key.NUM_0)
+        assertTrue(vm.mediaState.value.videoFullscreen)
+        vm.toggleVideoFillMode()
+        assertTrue(vm.mediaState.value.videoFillMode)
+
+        // Next/previous video replacement preserves fullscreen mode
+        vm.replaceTopScreen(S40Screen.VideoPlayer(902L))
+        assertTrue(vm.mediaState.value.videoFullscreen)
+
+        // First Back exits fullscreen without closing VideoPlayer
+        vm.navigateBack()
+        assertFalse(vm.mediaState.value.videoFullscreen)
+        assertEquals(S40Screen.VideoPlayer(902L), vm.currentScreen.value)
+
+        // Second Back leaves VideoPlayer
+        vm.navigateBack()
+        assertEquals(S40Screen.Standby, vm.currentScreen.value)
+    }
 }

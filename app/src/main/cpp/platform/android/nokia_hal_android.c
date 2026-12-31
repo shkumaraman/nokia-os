@@ -1,6 +1,7 @@
 #include "../../hal/nokia_hal.h"
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef struct AndroidHalState {
     int32_t phys_w;
@@ -29,6 +30,8 @@ typedef struct AndroidHalState {
     bool camera_night;
     bool camera_flash;
     NokiaMailAppMode mail_mode;
+    int32_t radio_freq_khz;
+    bool radio_muted;
 } AndroidHalState;
 
 static AndroidHalState g_android_hal = {
@@ -37,7 +40,8 @@ static AndroidHalState g_android_hal = {
     NOKIA_MEDIA_NONE, NOKIA_MEDIA_IDLE, 0ULL, 0ULL, 80, false,
     false, false, false, 1.0f,
     NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
-    NOKIA_MAIL_MODE_SMTP
+    NOKIA_MAIL_MODE_SMTP,
+    98300, true
 };
 
 static int android_disp_init(void* ctx, int32_t* out_w, int32_t* out_h, int32_t* out_dpi) {
@@ -340,6 +344,50 @@ static bool android_mail_is_smtp_configured(void* ctx) {
     return false;
 }
 
+/* --- 11. Hardware FM Radio Tuner HAL (Android host delegates BroadcastRadio to Kotlin/Java; probes V4L2/FM nodes if accessible) --- */
+static bool android_radio_available(void* ctx) {
+    (void)ctx;
+    return access("/dev/radio0", F_OK) == 0 || access("/dev/fm", F_OK) == 0;
+}
+
+static bool android_radio_open(void* ctx) {
+    return android_radio_available(ctx);
+}
+
+static void android_radio_close(void* ctx) {
+    (void)ctx;
+    g_android_hal.radio_muted = true;
+}
+
+static bool android_radio_set_freq(void* ctx, int32_t freq_khz) {
+    (void)ctx;
+    if (freq_khz < 87500) freq_khz = 87500;
+    if (freq_khz > 108000) freq_khz = 108000;
+    g_android_hal.radio_freq_khz = freq_khz;
+    return android_radio_available(ctx);
+}
+
+static int32_t android_radio_get_freq(void* ctx) {
+    (void)ctx;
+    return g_android_hal.radio_freq_khz;
+}
+
+static int32_t android_radio_seek(void* ctx, bool upward) {
+    (void)ctx; (void)upward;
+    return -1;
+}
+
+static int32_t android_radio_signal(void* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+static bool android_radio_set_muted(void* ctx, bool muted) {
+    (void)ctx;
+    g_android_hal.radio_muted = muted;
+    return android_radio_available(ctx);
+}
+
 NokiaHalDevice nokia_hal_create_platform_device(void) {
     NokiaHalDevice dev;
     memset(&dev, 0, sizeof(dev));
@@ -409,5 +457,14 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.mail.get_mode = android_mail_get_mode;
     dev.mail.set_mode = android_mail_set_mode;
     dev.mail.is_smtp_configured = android_mail_is_smtp_configured;
+
+    dev.radio.is_available = android_radio_available;
+    dev.radio.open = android_radio_open;
+    dev.radio.close = android_radio_close;
+    dev.radio.set_frequency_khz = android_radio_set_freq;
+    dev.radio.get_frequency_khz = android_radio_get_freq;
+    dev.radio.seek = android_radio_seek;
+    dev.radio.get_signal_rssi = android_radio_signal;
+    dev.radio.set_muted = android_radio_set_muted;
     return dev;
 }

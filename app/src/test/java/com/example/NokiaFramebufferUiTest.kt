@@ -362,7 +362,7 @@ class NokiaFramebufferUiTest {
             eqPreset = "Normal",
             stereoWidening = false
         )
-        assertEquals("", emptyAlarmPayload?.softLeft)
+        assertEquals("Options", emptyAlarmPayload?.softLeft)
         assertEquals("New", emptyAlarmPayload?.softCenter)
 
         val populatedAlarm12 = com.example.ui.components.buildCppFbPayload(

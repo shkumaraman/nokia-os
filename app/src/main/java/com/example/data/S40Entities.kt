@@ -82,8 +82,71 @@ data class AlarmEntity(
     val timeHm: String = "07:00",
     val isEnabled: Boolean = false,
     val repeatDaily: Boolean = true,
-    val ringtone: String = "Nokia Tune"
-)
+    val ringtone: String = "Nokia Tune",
+    val repeatDaysMask: Int = 0,
+    val vibrate: Boolean = true
+) {
+    companion object {
+        const val MASK_NONE = 0
+        const val MASK_WEEKDAYS = 0x1F // Mon..Fri (bits 0..4)
+        const val MASK_WEEKENDS = 0x60 // Sat..Sun (bits 5..6)
+        const val MASK_DAILY = 0x7F    // All 7 days (bits 0..6)
+
+        val DAY_NAMES = listOf(
+            "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
+        )
+        val DAY_SHORT = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+        fun dayIndexFromCalendar(calDayOfWeek: Int): Int = when (calDayOfWeek) {
+            java.util.Calendar.MONDAY -> 0
+            java.util.Calendar.TUESDAY -> 1
+            java.util.Calendar.WEDNESDAY -> 2
+            java.util.Calendar.THURSDAY -> 3
+            java.util.Calendar.FRIDAY -> 4
+            java.util.Calendar.SATURDAY -> 5
+            else -> 6
+        }
+    }
+
+    fun effectiveRepeatMask(): Int {
+        val clean = repeatDaysMask and MASK_DAILY
+        return if (clean != 0) clean else if (repeatDaily) MASK_DAILY else MASK_NONE
+    }
+
+    fun isOnce(): Boolean = effectiveRepeatMask() == MASK_NONE
+
+    fun hasDay(dayIndexMon0: Int): Boolean {
+        if (dayIndexMon0 !in 0..6) return false
+        return (effectiveRepeatMask() and (1 shl dayIndexMon0)) != 0
+    }
+
+    fun matchesCalendarDay(calDayOfWeek: Int): Boolean {
+        val mask = effectiveRepeatMask()
+        return mask == MASK_NONE || (mask and (1 shl dayIndexFromCalendar(calDayOfWeek))) != 0
+    }
+
+    fun withRepeatMask(mask: Int): AlarmEntity {
+        val clean = mask and MASK_DAILY
+        return copy(repeatDaily = clean != 0, repeatDaysMask = clean)
+    }
+
+    fun toggleRepeatDay(dayIndexMon0: Int): AlarmEntity {
+        if (dayIndexMon0 !in 0..6) return this
+        val next = effectiveRepeatMask() xor (1 shl dayIndexMon0)
+        return withRepeatMask(next)
+    }
+
+    fun repeatSummary(): String = when (val mask = effectiveRepeatMask()) {
+        MASK_NONE -> "Once"
+        MASK_DAILY -> "Daily"
+        MASK_WEEKDAYS -> "Mon-Fri"
+        MASK_WEEKENDS -> "Sat-Sun"
+        else -> {
+            val days = (0..6).filter { (mask and (1 shl it)) != 0 }.map { DAY_SHORT[it] }
+            if (days.size <= 3) days.joinToString(",") else "${days.size} days"
+        }
+    }
+}
 
 @Entity(tableName = "bookmarks")
 data class BookmarkEntity(

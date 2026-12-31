@@ -1160,6 +1160,91 @@ bool NokiaOsCore::radioIsLoudspeaker() const {
     return radioService_.isLoudspeaker();
 }
 
+void NokiaOsCore::radioSetTunerMode(RadioTunerMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    radioService_.setTunerMode(mode);
+}
+
+RadioTunerMode NokiaOsCore::radioTunerMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.tunerMode();
+}
+
+bool NokiaOsCore::radioIsHwAvailable() const {
+    return hal_.radio.is_available && hal_.radio.is_available(hal_.user_ctx);
+}
+
+bool NokiaOsCore::radioHwOpen() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!hal_.radio.is_available || !hal_.radio.is_available(hal_.user_ctx) || !hal_.radio.open) {
+        radioService_.setHwPlaying(false);
+        return false;
+    }
+    const bool ok = hal_.radio.open(hal_.user_ctx);
+    if (ok && hal_.radio.set_frequency_khz) {
+        hal_.radio.set_frequency_khz(hal_.user_ctx, radioService_.hwFreqKhz());
+    }
+    radioService_.setHwPlaying(ok);
+    return ok;
+}
+
+void NokiaOsCore::radioHwClose() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.radio.close) {
+        hal_.radio.close(hal_.user_ctx);
+    }
+    radioService_.setHwPlaying(false);
+    radioService_.setHwSignalRssi(0);
+}
+
+int32_t NokiaOsCore::radioSetHwFreqKhz(int32_t freqKhz) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int32_t tuned = radioService_.setHwFreqKhz(freqKhz);
+    if (hal_.radio.set_frequency_khz) {
+        hal_.radio.set_frequency_khz(hal_.user_ctx, tuned);
+    }
+    return tuned;
+}
+
+int32_t NokiaOsCore::radioHwFreqKhz() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return radioService_.hwFreqKhz();
+}
+
+int32_t NokiaOsCore::radioStepHwFreq(int32_t deltaSteps) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int32_t tuned = radioService_.stepHwFreq(deltaSteps);
+    if (hal_.radio.set_frequency_khz) {
+        hal_.radio.set_frequency_khz(hal_.user_ctx, tuned);
+    }
+    return tuned;
+}
+
+int32_t NokiaOsCore::radioHwSeek(bool upward) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hal_.radio.seek) {
+        const int32_t found = hal_.radio.seek(hal_.user_ctx, upward);
+        if (found > 0) {
+            return radioService_.setHwFreqKhz(found);
+        }
+    }
+    return radioService_.stepHwFreq(upward ? 1 : -1);
+}
+
+int32_t NokiaOsCore::radioHwSignal() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    int32_t rssi = 0;
+    if (hal_.radio.get_signal_rssi) {
+        rssi = hal_.radio.get_signal_rssi(hal_.user_ctx);
+    }
+    radioService_.setHwSignalRssi(rssi);
+    return radioService_.hwSignalRssi();
+}
+
+std::string NokiaOsCore::radioFormatFreqMhz(int32_t freqKhz) {
+    return NokiaRadioService::formatFreqMhz(freqKhz);
+}
+
 bool NokiaOsCore::radioIsValidStreamUrl(const std::string& url, bool requireHttps) {
     return NokiaRadioService::isValidStreamUrl(url, requireHttps);
 }

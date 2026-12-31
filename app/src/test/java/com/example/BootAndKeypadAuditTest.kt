@@ -276,4 +276,274 @@ class BootAndKeypadAuditTest {
         shadowOf(Looper.getMainLooper()).idleFor(4200L, TimeUnit.MILLISECONDS)
         assertEquals(S40BootState.STANDBY, vm.bootState.value)
     }
+
+    @Test
+    fun radioDirectoryClient_filtersInsecureAndPrioritizesVerifiedStations() {
+        val json = """
+            [
+              {"stationuuid":"1","name":"Unverified","url_resolved":"https://stream.example.com/unverified.mp3","codec":"MP3","bitrate":128,"countrycode":"IN","lastcheckok":0},
+              {"stationuuid":"2","name":"Insecure","url_resolved":"http://stream.example.com/insecure.mp3","codec":"MP3","bitrate":128,"countrycode":"IN","lastcheckok":1},
+              {"stationuuid":"3","name":"Playlist","url_resolved":"https://stream.example.com/list.m3u","codec":"MP3","bitrate":128,"countrycode":"IN","lastcheckok":1},
+              {"stationuuid":"4","name":"Verified Live","url_resolved":"https://stream.example.com/live.aac","codec":"AAC","bitrate":64,"countrycode":"IN","lastcheckok":1}
+            ]
+        """.trimIndent()
+        val parsed = com.example.engine.RadioDirectoryClient.parseStationsJson(json)
+        assertEquals(2, parsed.size)
+        assertEquals("4", parsed[0].id)
+        assertEquals("Verified Live", parsed[0].name)
+        assertEquals("1", parsed[1].id)
+    }
+
+    @Test
+    fun radioCountryPicker_searchAndExactSoftkeysWork() {
+        val all = com.example.engine.RadioDirectoryClient.allCountries()
+        assertTrue(all.size > 150)
+        assertEquals("", all.first().code)
+        val indMatches = com.example.engine.RadioDirectoryClient.filterCountries("ind")
+        assertTrue(indMatches.any { it.code == "IN" })
+        val worldMatches = com.example.engine.RadioDirectoryClient.filterCountries("world")
+        assertTrue(worldMatches.any { it.code == "" })
+
+        assertEquals("Cancel", S40Screen.RadioCountryPicker.leftSoftLabel)
+        assertEquals("Select", S40Screen.RadioCountryPicker.centerSoftLabel)
+        assertEquals("", S40Screen.RadioCountryPicker.rightSoftLabel)
+
+        val vm = S40ViewModel(app)
+        vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        vm.navigateTo(S40Screen.FmRadio)
+        vm.navigateTo(S40Screen.RadioCountryPicker)
+        assertEquals(S40Screen.RadioCountryPicker, vm.currentScreen.value)
+
+        // R softkey does nothing (press & long-press)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertEquals(S40Screen.RadioCountryPicker, vm.currentScreen.value)
+        vm.onKeyLongPress(S40Key.SOFT_RIGHT)
+        assertEquals(S40Screen.RadioCountryPicker, vm.currentScreen.value)
+
+        // Typing filters query and keeps search non-empty
+        vm.setRadioCountrySearch("Jap")
+        assertEquals("Jap", vm.radioCountrySearch.value)
+        assertEquals(1, vm.selectedIndex.value)
+
+        // L softkey cancels back to FmRadio and clears query
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertEquals(S40Screen.FmRadio, vm.currentScreen.value)
+        assertEquals("", vm.radioCountrySearch.value)
+
+        // Selecting a region updates radioRegion and returns to FmRadio
+        vm.navigateTo(S40Screen.RadioCountryPicker)
+        vm.selectRadioRegion("JP", "Japan")
+        assertEquals(S40Screen.FmRadio, vm.currentScreen.value)
+        assertEquals("JP", vm.mediaState.value.radioRegion)
+    }
+
+    @Test
+    fun radioOfflineHwMode_switchesAndStepsFmBandCleanly() {
+        val vm = S40ViewModel(app)
+        vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        vm.navigateTo(S40Screen.FmRadio)
+
+        assertFalse(vm.mediaState.value.radioOfflineMode)
+        assertEquals(NokiaNativeBridge.RADIO_MODE_ONLINE, NokiaNativeBridge.radioTunerMode())
+
+        vm.toggleRadioMode()
+        assertTrue(vm.mediaState.value.radioOfflineMode)
+        assertEquals(NokiaNativeBridge.RADIO_MODE_OFFLINE_HW, NokiaNativeBridge.radioTunerMode())
+
+        NokiaNativeBridge.radioSetHwFreqKhz(108000)
+        vm.refreshRadioHwStatus()
+        assertEquals("108.0 MHz", NokiaNativeBridge.radioFormatFreqMhz(vm.mediaState.value.radioHwFreqKhz))
+        vm.stepRadioStation(+1)
+        assertEquals(87500, vm.mediaState.value.radioHwFreqKhz)
+        vm.stepRadioStation(-1)
+        assertEquals(108000, vm.mediaState.value.radioHwFreqKhz)
+
+        // Switch back to Online
+        vm.toggleRadioMode()
+        assertFalse(vm.mediaState.value.radioOfflineMode)
+        assertEquals(NokiaNativeBridge.RADIO_MODE_ONLINE, NokiaNativeBridge.radioTunerMode())
+    }
+
+    @Test
+    fun alarmRinging_payloadAndSnoozeStopLifecycleWorkCorrectly() {
+        val settings = com.example.engine.S40Settings(time24h = false)
+        val payload = com.example.ui.components.buildCppFbOverlayPayload(
+            settings = settings,
+            nowMillis = 1_700_000_000_000L,
+            operatorName = "Jio",
+            isScreenSaverActive = false,
+            ringingAlarm = com.example.model.AlarmRingingState(
+                alarmId = 42L,
+                label = "Morning",
+                timeHm = "07:30",
+                snoozeCount = 1,
+                isSnoozedRing = true
+            ),
+            keyguardLocked = false,
+            lockedEmergencyBuf = "",
+            inCall = null
+        )
+        assertNotNull(payload)
+        assertEquals("", payload!!.headerTitle)
+        assertEquals("Stop", payload.softLeft)
+        assertEquals("", payload.softCenter)
+        assertEquals("Snooze", payload.softRight)
+        assertEquals("ALARM_RINGING", payload.heroStatus)
+        assertFalse("Alarm screen should adapt to active theme", payload.heroDarkSurface)
+        assertEquals("Morning", payload.heroSub)
+        assertEquals("Snooze 1/3", payload.bodyText)
+
+        val vm = S40ViewModel(app)
+        vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+
+        val sampleAlarm = com.example.data.AlarmEntity(
+            id = 99L,
+            timeHm = "06:45",
+            label = "Wake up",
+            isEnabled = true,
+            repeatDaily = false
+        )
+        vm.triggerAlarmPreviewRinging(sampleAlarm)
+        assertNotNull(vm.ringingAlarm.value)
+        assertEquals("06:45", vm.ringingAlarm.value!!.timeHm)
+
+        // Right softkey = Snooze (clears active ringing overlay cleanly)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertNull(vm.ringingAlarm.value)
+
+        // Re-trigger and Left softkey = Stop (clears active ringing overlay cleanly)
+        vm.triggerAlarmPreviewRinging(sampleAlarm)
+        assertNotNull(vm.ringingAlarm.value)
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertNull(vm.ringingAlarm.value)
+
+        // Configurable snooze time persists and appears in alarm overlay payload
+        vm.setAlarmSnoozeMinutes(15)
+        val deadline = System.currentTimeMillis() + 3000L
+        while (vm.settings.value.alarmSnoozeMinutes != 15 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(30L)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(15, vm.settings.value.alarmSnoozeMinutes)
+        val customSnoozePayload = com.example.ui.components.buildCppFbOverlayPayload(
+            settings = vm.settings.value,
+            nowMillis = 1_700_000_000_000L,
+            operatorName = "Jio",
+            isScreenSaverActive = false,
+            ringingAlarm = com.example.model.AlarmRingingState(
+                alarmId = 99L,
+                label = "Wake up",
+                timeHm = "06:45"
+            ),
+            keyguardLocked = false,
+            lockedEmergencyBuf = "",
+            inCall = null
+        )
+        assertTrue(customSnoozePayload?.bodyText?.contains("15m snooze") == true)
+    }
+
+    @Test
+    fun alarmCustomRepeatDaysAndTimezoneWeekdayMatchingWork() {
+        val onceAlarm = com.example.data.AlarmEntity(
+            id = 1L, timeHm = "06:30", isEnabled = true, repeatDaily = false, repeatDaysMask = 0
+        )
+        assertTrue(onceAlarm.isOnce())
+        assertEquals("Once", onceAlarm.repeatSummary())
+        assertTrue(onceAlarm.matchesCalendarDay(java.util.Calendar.SUNDAY))
+
+        val weekdays = onceAlarm.withRepeatMask(com.example.data.AlarmEntity.MASK_WEEKDAYS)
+        assertFalse(weekdays.isOnce())
+        assertEquals("Mon-Fri", weekdays.repeatSummary())
+        assertTrue(weekdays.matchesCalendarDay(java.util.Calendar.MONDAY))
+        assertTrue(weekdays.matchesCalendarDay(java.util.Calendar.FRIDAY))
+        assertFalse(weekdays.matchesCalendarDay(java.util.Calendar.SATURDAY))
+
+        val monWed = com.example.data.AlarmEntity(id = 2L, repeatDaily = false)
+            .toggleRepeatDay(0) // Mon
+            .toggleRepeatDay(2) // Wed
+        assertEquals("Mon,Wed", monWed.repeatSummary())
+        assertTrue(monWed.hasDay(0))
+        assertFalse(monWed.hasDay(1))
+        assertTrue(monWed.hasDay(2))
+        assertTrue(monWed.matchesCalendarDay(java.util.Calendar.WEDNESDAY))
+        assertFalse(monWed.matchesCalendarDay(java.util.Calendar.THURSDAY))
+    }
+
+    @Test
+    fun powerOffRtcAlarm_wakesFromOffSnoozesAndPromptsSwitchOn() {
+        val vm = S40ViewModel(app)
+        vm.startBootSequence(ignoreCrashOnce = true, forceFastBoot = true)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        assertEquals(S40BootState.STANDBY, vm.bootState.value)
+
+        // Force power off (phone switch off)
+        vm.forceShutdownSequence()
+        assertEquals(S40BootState.OFF, vm.bootState.value)
+
+        // Simulate RTC trigger while powered off
+        val alarm = com.example.data.AlarmEntity(
+            id = 77L,
+            label = "Wake Up",
+            timeHm = "06:00",
+            isEnabled = true,
+            repeatDaily = true,
+            repeatDaysMask = com.example.data.AlarmEntity.MASK_DAILY,
+            vibrate = true
+        )
+        vm.triggerAlarmPreviewRinging(alarm)
+        val ring1 = vm.ringingAlarm.value
+        assertNotNull(ring1)
+        assertTrue(ring1!!.wokenFromPowerOff)
+        assertEquals(S40BootState.OFF, vm.bootState.value)
+
+        // Snooze while OFF -> returns to dark OFF state cleanly without boot prompt
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertNull(vm.ringingAlarm.value)
+        assertFalse(vm.powerOffAlarmBootPrompt.value)
+        assertEquals(S40BootState.OFF, vm.bootState.value)
+
+        // Fast-forward RTC clock past snooze interval -> wakes from OFF again
+        val futureNow = System.currentTimeMillis() + (vm.settings.value.alarmSnoozeMinutes + 1) * 60_000L
+        vm.evaluateRtcAlarmTick(futureNow)
+        val ring2 = vm.ringingAlarm.value
+        assertNotNull(ring2)
+        assertTrue(ring2!!.wokenFromPowerOff)
+        assertTrue(ring2.isSnoozedRing)
+        assertEquals(1, ring2.snoozeCount)
+
+        // Stop while OFF -> shows Nokia "Switch on the phone?" C++ overlay prompt
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertNull(vm.ringingAlarm.value)
+        assertTrue(vm.powerOffAlarmBootPrompt.value)
+        val promptPayload = com.example.ui.components.buildCppFbOverlayPayload(
+            settings = vm.settings.value,
+            nowMillis = futureNow,
+            operatorName = "Jio",
+            isScreenSaverActive = false,
+            ringingAlarm = null,
+            powerOffAlarmBootPrompt = true,
+            keyguardLocked = false,
+            lockedEmergencyBuf = "",
+            inCall = null
+        )
+        assertEquals("Alarm", promptPayload?.headerTitle)
+        assertEquals("Yes", promptPayload?.softLeft)
+        assertEquals("No", promptPayload?.softRight)
+
+        // Choose No -> stays cleanly switched OFF
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertFalse(vm.powerOffAlarmBootPrompt.value)
+        assertEquals(S40BootState.OFF, vm.bootState.value)
+
+        // Ring & Stop again, then choose Yes -> boots cleanly without crash recovery
+        vm.triggerAlarmPreviewRinging(alarm)
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertTrue(vm.powerOffAlarmBootPrompt.value)
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertFalse(vm.powerOffAlarmBootPrompt.value)
+        assertTrue(vm.bootState.value == S40BootState.BOOTING || vm.bootState.value == S40BootState.STANDBY)
+    }
 }

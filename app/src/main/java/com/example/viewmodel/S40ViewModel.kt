@@ -115,13 +115,20 @@ data class MediaUiState(
     val fmPlaying: Boolean = false,
     val fmBuffering: Boolean = false,
     val fmLoudspeaker: Boolean = true,
-    val radioStations: List<NokiaNativeBridge.RadioStation> = emptyList(),
-    val radioStationIndex: Int = 0,
-    val radioPresets: List<NokiaNativeBridge.RadioStation> = emptyList(),
-    val radioLoadingStations: Boolean = false,
-    val radioRegion: String = "IN",
-    val radioError: String? = null,
-    val recordingVoice: Boolean = false,
+        val radioStations: List<NokiaNativeBridge.RadioStation> = emptyList(),
+        val radioStationIndex: Int = 0,
+        val radioPresets: List<NokiaNativeBridge.RadioStation> = emptyList(),
+        val radioLoadingStations: Boolean = false,
+        val radioRegion: String = "IN",
+        val radioError: String? = null,
+        val radioOfflineMode: Boolean = false,
+        val radioHwSupported: Boolean = false,
+        val radioHwDriverName: String = "",
+        val radioHwFreqKhz: Int = 98300,
+        val radioHwPlaying: Boolean = false,
+        val radioHwSignal: Int = 0,
+        val radioHeadsetPlugged: Boolean = false,
+        val recordingVoice: Boolean = false,
     val recordingSeconds: Int = 0,
     val cameraFlash: Boolean = false,
     val cameraFrontLens: Boolean = false,
@@ -152,7 +159,9 @@ data class MediaUiState(
     val videoPositionMs: Int = 0,
     val videoDurationMs: Int = 0,
     val videoVolumePercent: Int = 80,
-    val videoMuted: Boolean = false
+    val videoMuted: Boolean = false,
+    val videoFullscreen: Boolean = false,
+    val videoFillMode: Boolean = false
 )
 
 data class SlideshowState(
@@ -415,6 +424,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _ringingAlarm = MutableStateFlow<AlarmRingingState?>(null)
     val ringingAlarm: StateFlow<AlarmRingingState?> = _ringingAlarm.asStateFlow()
 
+    private val _powerOffAlarmBootPrompt = MutableStateFlow(false)
+    val powerOffAlarmBootPrompt: StateFlow<Boolean> = _powerOffAlarmBootPrompt.asStateFlow()
+    private var powerOffPromptShownAtMs: Long = 0L
+
+    private data class PendingAlarmSnooze(
+        val alarmId: Long,
+        val label: String,
+        val timeHm: String,
+        val ringtone: String,
+        val vibrate: Boolean = true,
+        val triggerAtMs: Long,
+        val snoozeCount: Int,
+        val isPreview: Boolean = false,
+        val wokenFromPowerOff: Boolean = false
+    )
+    private var pendingSnoozedAlarm: PendingAlarmSnooze? = null
+    private var alarmRingStartedAtMs: Long = 0L
+
     private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
     val nowMillis: StateFlow<Long> = _nowMillis.asStateFlow()
 
@@ -528,6 +555,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _contactSearch = MutableStateFlow("")
     val contactSearch: StateFlow<String> = _contactSearch.asStateFlow()
+
+    private val _radioCountrySearch = MutableStateFlow("")
+    val radioCountrySearch: StateFlow<String> = _radioCountrySearch.asStateFlow()
 
     private val _contactEditDraft = MutableStateFlow(ContactEditDraft())
     val contactEditDraft: StateFlow<ContactEditDraft> = _contactEditDraft.asStateFlow()
@@ -705,26 +735,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                 }
 
-                // Live Alarm trigger check
-                if (_bootState.value == S40BootState.STANDBY && _ringingAlarm.value == null) {
-                    val tz = runCatching { java.util.TimeZone.getTimeZone(st.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
-                    val hm = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = tz }.format(Date(effectiveNow))
-                    if (hm != lastTriggeredAlarmMinute) {
-                        val hit = alarms.value.firstOrNull { it.isEnabled && it.timeHm == hm }
-                        if (hit != null) {
-                            lastTriggeredAlarmMinute = hm
-                            _isScreenSaverActive.value = false
-                            _ringingAlarm.value = AlarmRingingState(hit.id, hit.label, hit.timeHm)
-                            soundEngine.playRingtone(
-                                name = hit.ringtone,
-                                volumeLevel = st.effectiveRingVolume.coerceAtLeast(3),
-                                loop = true,
-                                vibrateOn = st.effectiveVibrate && !st.batterySaver,
-                                ringingType = st.effectiveRingingType
-                            )
-                        }
-                    }
-                }
+                // Live Nokia OS RTC Alarm trigger, auto-snooze timeout (60s), and switch-off wake-up check
+                evaluateRtcAlarmTick(effectiveNow)
 
                 // Auto Keyguard & Screen timeout (Always-on display / Screen off) idle trigger
                 val idleMs = System.currentTimeMillis() - lastInteractionMillis
@@ -793,6 +805,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         callSessionJob?.cancel()
         pinVerifiedForSession = false
         _stkPath.value = emptyList()
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        _ringingAlarm.value?.let { active ->
+            if (active.wokenFromPowerOff) {
+                _ringingAlarm.value = active.copy(wokenFromPowerOff = false)
+            }
+        }
         _isScreenSaverActive.value = false
         lastInteractionMillis = System.currentTimeMillis()
         _backstack.value = listOf(S40Screen.Standby)
@@ -1518,11 +1537,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         callSessionJob?.cancel()
         _inCall.value = null
         _ringingAlarm.value = null
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        pendingSnoozedAlarm = null
+        alarmRingStartedAtMs = 0L
         _activeEmergencyAlert.value = null
         _isScreenSaverActive.value = false
         _keyguardLocked.value = false
         _lockedEmergencyBuffer.value = ""
         soundEngine.stopMelody()
+        com.example.engine.HardwareFmTuner.close()
         closeCameraSession()
         setFlashlight(enabled = false, silent = true)
         BootCrashManager.markCleanShutdown(getApplication())
@@ -1552,6 +1576,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         _inCall.value = null
         _ringingAlarm.value = null
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        pendingSnoozedAlarm = null
+        alarmRingStartedAtMs = 0L
         _activeEmergencyAlert.value = null
         _isScreenSaverActive.value = false
         _keyguardLocked.value = false
@@ -1585,6 +1613,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         _inCall.value = null
         _ringingAlarm.value = null
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        pendingSnoozedAlarm = null
+        alarmRingStartedAtMs = 0L
         _activeEmergencyAlert.value = null
         _installOverlay.value = null
         _progressOverlay.value = null
@@ -1601,6 +1633,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _keyguardLocked.value = false
         _lockedEmergencyBuffer.value = ""
         soundEngine.stopMelody()
+        com.example.engine.HardwareFmTuner.close()
         closeCameraSession()
         setFlashlight(enabled = false, silent = true)
         NokiaNativeBridge.uiCloseContextMenu()
@@ -1617,6 +1650,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_bootState.value != S40BootState.STANDBY) return
         wakeScreen()
         _ringingAlarm.value = null
+        pendingSnoozedAlarm = null
+        alarmRingStartedAtMs = 0L
         soundEngine.stopMelody()
         _dialog.value = null
         _symbolPicker.value = null
@@ -1782,6 +1817,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             resetViewer()
         } else if (screen is S40Screen.SimServices) {
             _stkPath.value = emptyList()
+        } else if (screen is S40Screen.FmRadio) {
+            refreshRadioHwStatus()
+            if (!_mediaState.value.radioOfflineMode) {
+                ensureRadioStationsLoaded()
+            }
+        } else if (screen is S40Screen.RadioCountryPicker) {
+            _radioCountrySearch.value = ""
+            val countries = com.example.engine.RadioDirectoryClient.allCountries()
+            val curCode = _mediaState.value.radioRegion
+            val matchIdx = countries.indexOfFirst { it.code.equals(curCode, ignoreCase = true) }
+            val initIdx = if (matchIdx >= 0) matchIdx + 1 else 1.coerceAtMost(countries.size)
+            _selectedIndex.value = initIdx
+            NokiaNativeBridge.uiSetSelectedIndex(initIdx)
+            if (_selectionHistory.isNotEmpty()) _selectionHistory[_selectionHistory.lastIndex] = initIdx
         } else if (screen is S40Screen.ProfileEdit) {
             val prof = S40ProfileId.fromId(screen.profileId)
             _profileDraft.value = prof to settings.value.profileConfig(prof)
@@ -1819,6 +1868,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             } else {
                 j2meRuntime.destroyApp()
             }
+        }
+        if (_mediaState.value.videoFullscreen) {
+            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
         }
     }
 
@@ -1900,6 +1952,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
         val cur = currentScreen.value
+        if (cur is S40Screen.VideoPlayer && _mediaState.value.videoFullscreen) {
+            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
+            return
+        }
         if (cur is S40Screen.Standby && _standbyFocusIdx.value >= 0) {
             _standbyFocusIdx.value = -1
             return
@@ -1957,6 +2013,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.add(0)
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
+        if (_mediaState.value.videoFullscreen) {
+            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
+        }
         NokiaNativeBridge.uiPopToStandby()
     }
 
@@ -1984,6 +2043,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         S40Screen.Calculator -> "calculator"
         S40Screen.ApplicationsHome -> "applications_home"
         S40Screen.AlarmClock -> "alarm_clock"
+        is S40Screen.AlarmRepeatDays -> "alarm_repeat_days"
         S40Screen.CameraApp -> "camera_app"
         S40Screen.WebHome -> "web_home"
         S40Screen.SimServices -> "sim_services"
@@ -2060,6 +2120,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         S40Screen.MusicPlayer -> "music_player"
         S40Screen.EqualizerSettings -> "equalizer_settings"
         S40Screen.FmRadio -> "fm_radio"
+        S40Screen.RadioCountryPicker -> "radio_country_picker"
         S40Screen.VoiceRecorder -> "voice_recorder"
         // Phase 3: Organiser
         S40Screen.ToDoList -> "to_do_list"
@@ -2567,8 +2628,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             vibrateHint = st.hapticFeedback && !st.batterySaver
         )
 
-        // Boot/Off handling
+        // Boot/Off handling (supports background Nokia OS RTC alarm wake-up & Switch-on confirmation!)
         if (_bootState.value == S40BootState.OFF) {
+            if (_powerOffAlarmBootPrompt.value) {
+                when (key) {
+                    S40Key.SOFT_LEFT, S40Key.SELECT -> respondPowerOffAlarmBootPrompt(switchOn = true)
+                    S40Key.SOFT_RIGHT, S40Key.END_POWER -> respondPowerOffAlarmBootPrompt(switchOn = false)
+                    else -> Unit
+                }
+                return
+            }
+            if (_ringingAlarm.value != null) {
+                when (key) {
+                    S40Key.SOFT_LEFT, S40Key.END_POWER -> stopRingingAlarm()
+                    S40Key.SOFT_RIGHT, S40Key.SELECT -> snoozeRingingAlarm(settings.value.alarmSnoozeMinutes)
+                    else -> Unit
+                }
+                return
+            }
             when (key) {
                 S40Key.STAR -> startBootSequence(forceRecovery = true)
                 S40Key.END_POWER -> startBootSequence()
@@ -2593,9 +2670,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Alarm ringing overlay
+        // Alarm ringing overlay: Left softkey / End key = Stop, Right softkey / Center OK = Snooze
         if (_ringingAlarm.value != null) {
-            stopRingingAlarm()
+            when (key) {
+                S40Key.SOFT_LEFT, S40Key.END_POWER -> stopRingingAlarm()
+                S40Key.SOFT_RIGHT, S40Key.SELECT -> snoozeRingingAlarm(settings.value.alarmSnoozeMinutes)
+                else -> Unit
+            }
             return
         }
 
@@ -3469,6 +3550,54 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
         }
 
+        // Full-screen Radio Country / Region picker: keypad filter, L=Cancel, R=(no-op), OK=Select
+        if (screen is S40Screen.RadioCountryPicker) {
+            when (key) {
+                S40Key.SOFT_RIGHT -> {
+                    // Right softkey explicitly does nothing on RadioCountryPicker
+                    return
+                }
+                S40Key.SOFT_LEFT -> {
+                    lastTapKey = null
+                    _radioCountrySearch.value = ""
+                    navigateBack()
+                    return
+                }
+                S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
+                    val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
+                    val nextQuery = applyMultiTap(_radioCountrySearch.value, key, mode)
+                    _radioCountrySearch.value = nextQuery
+                    val matches = com.example.engine.RadioDirectoryClient.filterCountries(nextQuery)
+                    val targetIdx = if (matches.isNotEmpty()) 1 else 0
+                    _selectedIndex.value = targetIdx
+                    NokiaNativeBridge.uiSetSelectedIndex(targetIdx)
+                    return
+                }
+                S40Key.HASH -> {
+                    lastTapKey = null
+                    val next = when (_inputMode.value) {
+                        TextInputMode.ABC_TITLE -> TextInputMode.ABC_LOWER
+                        TextInputMode.ABC_LOWER -> TextInputMode.ABC_UPPER
+                        TextInputMode.ABC_UPPER -> TextInputMode.NUMERIC
+                        else -> TextInputMode.ABC_TITLE
+                    }
+                    _inputMode.value = next
+                    return
+                }
+                S40Key.STAR -> {
+                    lastTapKey = null
+                    if (_radioCountrySearch.value.isNotEmpty()) {
+                        _radioCountrySearch.value = ""
+                        _selectedIndex.value = 1
+                        NokiaNativeBridge.uiSetSelectedIndex(1)
+                    }
+                    return
+                }
+                else -> Unit
+            }
+        }
+
         // Keypad-only Contact Add / Edit form
         if (screen is S40Screen.ContactEdit) {
             handleContactEditKey(key)
@@ -3496,6 +3625,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
         // Real Video Player keypad controls (mapped by C++20 NokiaMediaPlayerService)
         if (screen is S40Screen.VideoPlayer) {
+            if (key == S40Key.NUM_0) {
+                toggleVideoFullscreen()
+                return
+            }
+            if (key == S40Key.NUM_5) {
+                activeScreenPrimaryAction?.invoke(false)
+                return
+            }
             when (NokiaNativeBridge.mediaHandleVideoKey(key, isLongPress = false, isRepeat = false)) {
                 NokiaNativeBridge.MediaKeyAction.TOGGLE_PLAY_PAUSE -> activeScreenPrimaryAction?.invoke(false)
                 NokiaNativeBridge.MediaKeyAction.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
@@ -3686,6 +3823,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (!isRepeat) {
             soundEngine.vibrate(45L, st.hapticFeedback && !st.batterySaver)
         }
+        if (_bootState.value == S40BootState.OFF) {
+            if (_powerOffAlarmBootPrompt.value) {
+                if (!isRepeat) {
+                    when (key) {
+                        S40Key.SOFT_LEFT, S40Key.SELECT -> respondPowerOffAlarmBootPrompt(switchOn = true)
+                        S40Key.SOFT_RIGHT, S40Key.END_POWER -> respondPowerOffAlarmBootPrompt(switchOn = false)
+                        else -> Unit
+                    }
+                }
+                return
+            }
+            if (_ringingAlarm.value != null) {
+                if (!isRepeat) {
+                    when (key) {
+                        S40Key.SOFT_LEFT, S40Key.END_POWER -> stopRingingAlarm()
+                        S40Key.SOFT_RIGHT, S40Key.SELECT -> snoozeRingingAlarm(settings.value.alarmSnoozeMinutes)
+                        else -> Unit
+                    }
+                }
+                return
+            }
+        }
         if (key == S40Key.END_POWER) {
             if (_bootState.value == S40BootState.OFF) {
                 if (!isRepeat) {
@@ -3725,8 +3884,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
         }
         if (_bootState.value != S40BootState.STANDBY) return
+        if (_ringingAlarm.value != null) {
+            when (key) {
+                S40Key.SOFT_LEFT -> stopRingingAlarm()
+                S40Key.SOFT_RIGHT, S40Key.SELECT -> snoozeRingingAlarm(settings.value.alarmSnoozeMinutes)
+                else -> Unit
+            }
+            return
+        }
 
         val screen = currentScreen.value
+        if (screen is S40Screen.RadioCountryPicker) {
+            when (key) {
+                S40Key.SOFT_RIGHT -> return
+                S40Key.STAR -> {
+                    _radioCountrySearch.value = ""
+                    _selectedIndex.value = 1
+                    NokiaNativeBridge.uiSetSelectedIndex(1)
+                }
+                else -> Unit
+            }
+            return
+        }
         if (screen is S40Screen.Standby) {
             when (key) {
                 S40Key.NUM_0 -> {
@@ -7596,6 +7775,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun stopMusic() {
+        radioAutoPlayPending = false
+        radioPlayAttemptToken.incrementAndGet()
         soundEngine.stopMelody()
         NokiaNativeBridge.musicStop()
         NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
@@ -7672,6 +7853,22 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast(if (next) "Muted" else "Unmuted", 700L)
     }
 
+    fun setVideoFullscreen(fullscreen: Boolean) {
+        if (_mediaState.value.videoFullscreen == fullscreen) return
+        _mediaState.value = _mediaState.value.copy(videoFullscreen = fullscreen)
+    }
+
+    fun toggleVideoFullscreen() {
+        val next = !_mediaState.value.videoFullscreen
+        _mediaState.value = _mediaState.value.copy(videoFullscreen = next)
+    }
+
+    fun toggleVideoFillMode() {
+        val next = !_mediaState.value.videoFillMode
+        _mediaState.value = _mediaState.value.copy(videoFillMode = next)
+        showToast(if (next) "Fill screen" else "Original ratio", 800L)
+    }
+
     fun updateVideoPlaybackState(playing: Boolean, positionMs: Int, durationMs: Int) {
         val cur = _mediaState.value
         if (cur.videoPlaying == playing && cur.videoPositionMs == positionMs && cur.videoDurationMs == durationMs) return
@@ -7701,6 +7898,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _mediaState.value = _mediaState.value.copy(stereoWidening = next)
         showToast("Stereo widening ${if (next) "ON" else "OFF"}")
     }
+    private var radioAutoPlayPending: Boolean = false
+    private val radioPlayAttemptToken = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun currentRadioStation(): NokiaNativeBridge.RadioStation? {
         val m = _mediaState.value
         return m.radioStations.getOrNull(m.radioStationIndex)
@@ -7714,13 +7914,124 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 _mediaState.value = _mediaState.value.copy(radioPresets = saved)
             }
         }
-        if (m.radioStations.isEmpty() && !m.radioLoadingStations) {
+        if (!m.radioOfflineMode && m.radioStations.isEmpty() && !m.radioLoadingStations) {
             loadLiveRadioStations(countryCode = m.radioRegion, query = "")
         }
     }
 
+    fun setRadioCountrySearch(query: String) {
+        _radioCountrySearch.value = query
+        val matches = com.example.engine.RadioDirectoryClient.filterCountries(query)
+        val idx = if (matches.isNotEmpty()) 1 else 0
+        _selectedIndex.value = idx
+        NokiaNativeBridge.uiSetSelectedIndex(idx)
+    }
+
+    fun selectRadioRegion(code: String, name: String) {
+        val norm = code.trim().uppercase(Locale.US)
+        _radioCountrySearch.value = ""
+        val cur = _mediaState.value
+        if (cur.fmPlaying || cur.fmBuffering) {
+            radioAutoPlayPending = false
+            radioPlayAttemptToken.incrementAndGet()
+            soundEngine.stopMelody()
+            NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
+        }
+        _mediaState.value = _mediaState.value.copy(
+            radioRegion = norm,
+            fmPlaying = false,
+            fmBuffering = false,
+            radioError = null
+        )
+        navigateBack()
+        if (!_mediaState.value.radioOfflineMode) {
+            loadLiveRadioStations(countryCode = norm, query = "")
+        }
+        showToast("Region: ${name.take(22)}", 1000L)
+    }
+
+    fun refreshRadioHwStatus() {
+        val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
+        val headset = soundEngine.hasHeadsetConnected()
+        _mediaState.value = _mediaState.value.copy(
+            radioHwSupported = cap.available,
+            radioHwDriverName = cap.driverLabel,
+            radioHwFreqKhz = NokiaNativeBridge.radioHwFreqKhz(),
+            radioHwSignal = NokiaNativeBridge.radioHwSignal(),
+            radioHeadsetPlugged = headset
+        )
+    }
+
+    fun setRadioMode(offlineHw: Boolean) {
+        radioAutoPlayPending = false
+        radioPlayAttemptToken.incrementAndGet()
+        soundEngine.stopMelody()
+        if (!offlineHw) {
+            com.example.engine.HardwareFmTuner.close()
+        }
+        NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
+        NokiaNativeBridge.radioSetTunerMode(
+            if (offlineHw) NokiaNativeBridge.RADIO_MODE_OFFLINE_HW else NokiaNativeBridge.RADIO_MODE_ONLINE
+        )
+        val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
+        val headset = soundEngine.hasHeadsetConnected()
+        _mediaState.value = _mediaState.value.copy(
+            radioOfflineMode = offlineHw,
+            fmPlaying = false,
+            fmBuffering = false,
+            radioHwPlaying = false,
+            radioError = null,
+            radioHwSupported = cap.available,
+            radioHwDriverName = cap.driverLabel,
+            radioHwFreqKhz = NokiaNativeBridge.radioHwFreqKhz(),
+            radioHwSignal = NokiaNativeBridge.radioHwSignal(),
+            radioHeadsetPlugged = headset
+        )
+        if (!offlineHw) {
+            ensureRadioStationsLoaded()
+            showToast("Online Radio", 1000L)
+        } else {
+            showToast("Offline FM: ${cap.driverLabel}", 1200L)
+        }
+    }
+
+    fun toggleRadioMode() {
+        setRadioMode(!_mediaState.value.radioOfflineMode)
+    }
+
+    fun seekHwRadio(upward: Boolean) {
+        val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
+        val headset = soundEngine.hasHeadsetConnected()
+        if (!cap.available) {
+            _mediaState.value = _mediaState.value.copy(
+                radioHwSupported = false,
+                radioHwDriverName = cap.driverLabel,
+                radioHeadsetPlugged = headset,
+                radioError = "No FM hardware chip"
+            )
+            showToast("No FM hardware chip", 1400L)
+            return
+        }
+        val newFreq = com.example.engine.HardwareFmTuner.seek(upward)
+        val sig = NokiaNativeBridge.radioHwSignal()
+        _mediaState.value = _mediaState.value.copy(
+            radioHwSupported = true,
+            radioHwDriverName = cap.driverLabel,
+            radioHeadsetPlugged = headset,
+            radioHwFreqKhz = newFreq,
+            radioHwSignal = sig,
+            radioError = null
+        )
+        showToast(NokiaNativeBridge.radioFormatFreqMhz(newFreq), 800L)
+    }
+
     fun refreshRadioStations() {
-        loadLiveRadioStations(countryCode = _mediaState.value.radioRegion, query = "")
+        if (_mediaState.value.radioOfflineMode) {
+            refreshRadioHwStatus()
+            showToast(_mediaState.value.radioHwDriverName.ifBlank { "No FM chip" }, 1000L)
+        } else {
+            loadLiveRadioStations(countryCode = _mediaState.value.radioRegion, query = "")
+        }
     }
 
     fun loadLiveRadioStations(countryCode: String = "IN", query: String = "") {
@@ -7739,17 +8050,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             if (result.stations.isNotEmpty()) {
                 NokiaNativeBridge.radioSetStations(result.stations)
                 val syncedIdx = NokiaNativeBridge.radioCurrentIndex().coerceIn(0, result.stations.lastIndex)
+                val shouldAutoPlay = radioAutoPlayPending
+                radioAutoPlayPending = false
                 _mediaState.value = _mediaState.value.copy(
                     radioStations = result.stations,
                     radioStationIndex = syncedIdx,
                     radioLoadingStations = false,
+                    fmBuffering = if (shouldAutoPlay) true else _mediaState.value.fmBuffering,
                     radioError = null
                 )
+                if (shouldAutoPlay) {
+                    startCurrentRadioStation()
+                }
             } else {
+                radioAutoPlayPending = false
                 val msg = result.error ?: "No live stations found"
                 NokiaNativeBridge.radioSetLastError(msg)
                 _mediaState.value = _mediaState.value.copy(
                     radioLoadingStations = false,
+                    fmPlaying = false,
+                    fmBuffering = false,
                     radioError = msg
                 )
                 showToast(msg, 1800L)
@@ -7757,11 +8077,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    fun startCurrentRadioStation() {
+    fun startCurrentRadioStation(autoFallbackRemaining: Int = 3) {
         val station = currentRadioStation()
         if (station == null) {
+            radioAutoPlayPending = true
+            _mediaState.value = _mediaState.value.copy(
+                fmPlaying = false,
+                fmBuffering = true,
+                radioError = null
+            )
             showToast("Loading live stations...", 1200L)
-            loadLiveRadioStations(countryCode = _mediaState.value.radioRegion, query = "")
+            ensureRadioStationsLoaded()
             return
         }
         if (!NokiaNativeBridge.radioIsValidStreamUrl(station.streamUrl, requireHttps = true)) {
@@ -7771,6 +8097,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast(msg)
             return
         }
+        radioAutoPlayPending = false
+        val attemptToken = radioPlayAttemptToken.incrementAndGet()
         val silent = settings.value.isSilent
         val volPct = _mediaState.value.musicVolumePercent.coerceIn(0, 100)
         NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_BUFFERING)
@@ -7787,28 +8115,127 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             volumePercent = volPct,
             silent = silent,
             onBuffering = {
+                if (radioPlayAttemptToken.get() != attemptToken) return@playRadioStream
                 NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_BUFFERING)
                 _mediaState.value = _mediaState.value.copy(fmPlaying = true, fmBuffering = true, radioError = null)
             },
             onPlaying = {
+                if (radioPlayAttemptToken.get() != attemptToken) return@playRadioStream
                 NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_PLAYING)
                 _mediaState.value = _mediaState.value.copy(fmPlaying = true, fmBuffering = false, radioError = null)
             },
             onError = { reason ->
-                NokiaNativeBridge.radioSetLastError(reason)
-                _mediaState.value = _mediaState.value.copy(
-                    fmPlaying = false,
-                    fmBuffering = false,
-                    radioError = reason
-                )
-                showToast(reason, 2000L)
+                viewModelScope.launch {
+                    if (radioPlayAttemptToken.get() != attemptToken) return@launch
+                    val curState = _mediaState.value
+                    if (autoFallbackRemaining > 0 && curState.radioStations.size > 1) {
+                        val nextIdx = NokiaNativeBridge.radioStepStation(+1).coerceIn(0, curState.radioStations.lastIndex)
+                        if (nextIdx != curState.radioStationIndex) {
+                            val nextStation = curState.radioStations[nextIdx]
+                            _mediaState.value = curState.copy(
+                                radioStationIndex = nextIdx,
+                                fmPlaying = true,
+                                fmBuffering = true,
+                                radioError = null
+                            )
+                            showToast("Tuning ${nextStation.name}...", 1000L)
+                            startCurrentRadioStation(autoFallbackRemaining - 1)
+                            return@launch
+                        }
+                    }
+                    NokiaNativeBridge.radioSetLastError(reason)
+                    _mediaState.value = _mediaState.value.copy(
+                        fmPlaying = false,
+                        fmBuffering = false,
+                        radioError = reason
+                    )
+                    showToast(reason, 2000L)
+                }
             }
         )
     }
 
+    fun selectRadioStationAt(index: Int, autoPlay: Boolean = true) {
+        val m = _mediaState.value
+        if (m.radioStations.isEmpty()) {
+            radioAutoPlayPending = autoPlay
+            ensureRadioStationsLoaded()
+            return
+        }
+        val target = NokiaNativeBridge.radioSelectStation(index).coerceIn(0, m.radioStations.lastIndex)
+        _mediaState.value = m.copy(radioStationIndex = target, radioError = null)
+        if (autoPlay || m.fmPlaying || m.fmBuffering) {
+            startCurrentRadioStation()
+        } else {
+            showToast(m.radioStations[target].name, 900L)
+        }
+    }
+
     fun toggleFmRadio() {
         val m = _mediaState.value
-        if (m.fmPlaying || m.fmBuffering) {
+        if (m.radioOfflineMode) {
+            if (m.radioHwPlaying) {
+                com.example.engine.HardwareFmTuner.close()
+                NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
+                _mediaState.value = m.copy(radioHwPlaying = false, fmPlaying = false, fmBuffering = false, radioError = null)
+                return
+            }
+            val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
+            val headset = soundEngine.hasHeadsetConnected()
+            if (!cap.available) {
+                _mediaState.value = m.copy(
+                    radioHwSupported = false,
+                    radioHwDriverName = cap.driverLabel,
+                    radioHeadsetPlugged = headset,
+                    radioHwPlaying = false,
+                    fmPlaying = false,
+                    radioError = "No FM hardware chip"
+                )
+                showToast("No FM hardware chip", 1500L)
+                return
+            }
+            if (!headset) {
+                _mediaState.value = m.copy(
+                    radioHwSupported = true,
+                    radioHwDriverName = cap.driverLabel,
+                    radioHeadsetPlugged = false,
+                    radioHwPlaying = false,
+                    fmPlaying = false,
+                    radioError = "Plug wired headset antenna"
+                )
+                showToast("Plug wired headset antenna", 1500L)
+                return
+            }
+            val opened = com.example.engine.HardwareFmTuner.openAndTune(getApplication(), m.radioHwFreqKhz)
+            if (opened) {
+                NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_PLAYING)
+                _mediaState.value = m.copy(
+                    radioHwSupported = true,
+                    radioHwDriverName = cap.driverLabel,
+                    radioHeadsetPlugged = true,
+                    radioHwPlaying = true,
+                    fmPlaying = true,
+                    fmBuffering = false,
+                    radioHwSignal = NokiaNativeBridge.radioHwSignal().coerceAtLeast(3),
+                    radioError = null
+                )
+            } else {
+                NokiaNativeBridge.radioSetLastError("HW FM init failed")
+                _mediaState.value = m.copy(
+                    radioHwSupported = cap.available,
+                    radioHwDriverName = cap.driverLabel,
+                    radioHeadsetPlugged = headset,
+                    radioHwPlaying = false,
+                    fmPlaying = false,
+                    radioError = "HW FM init failed"
+                )
+                showToast("HW FM init failed", 1500L)
+            }
+            return
+        }
+        if (m.fmPlaying || m.fmBuffering || radioAutoPlayPending) {
+            radioAutoPlayPending = false
+            radioPlayAttemptToken.incrementAndGet()
             soundEngine.stopMelody()
             NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
             _mediaState.value = m.copy(fmPlaying = false, fmBuffering = false, radioError = null)
@@ -7819,6 +8246,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun stepRadioStation(delta: Int) {
         val m = _mediaState.value
+        if (m.radioOfflineMode) {
+            val nextFreq = NokiaNativeBridge.radioStepHwFreq(delta)
+            if (m.radioHwPlaying) {
+                com.example.engine.HardwareFmTuner.tuneFrequency(nextFreq)
+            }
+            _mediaState.value = m.copy(
+                radioHwFreqKhz = nextFreq,
+                radioHwSignal = NokiaNativeBridge.radioHwSignal(),
+                radioError = null
+            )
+            showToast(NokiaNativeBridge.radioFormatFreqMhz(nextFreq), 700L)
+            return
+        }
         if (m.radioStations.isEmpty()) {
             ensureRadioStationsLoaded()
             return
@@ -7826,7 +8266,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val next = NokiaNativeBridge.radioStepStation(delta).coerceIn(0, m.radioStations.lastIndex)
         _mediaState.value = m.copy(radioStationIndex = next, radioError = null)
         if (m.fmPlaying || m.fmBuffering) {
-            startCurrentRadioStation()
+            startCurrentRadioStation(autoFallbackRemaining = 1)
         } else {
             showToast(m.radioStations[next].name, 900L)
         }
@@ -7849,8 +8289,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast(if (exists) "Preset removed" else "Saved ${cur.name}")
     }
 
-    fun selectRadioPreset(index: Int) {
+    fun selectRadioPreset(index: Int, autoPlay: Boolean = false) {
         val m = _mediaState.value
+        if (m.radioOfflineMode) {
+            val hwPresets = intArrayOf(91100, 93500, 95000, 98300, 104000)
+            val targetFreq = hwPresets.getOrElse(index) { return }
+            val snapped = NokiaNativeBridge.radioSetHwFreqKhz(targetFreq)
+            if (m.radioHwPlaying) com.example.engine.HardwareFmTuner.tuneFrequency(snapped)
+            _mediaState.value = m.copy(radioHwFreqKhz = snapped, radioError = null)
+            showToast(NokiaNativeBridge.radioFormatFreqMhz(snapped), 800L)
+            return
+        }
         val preset = m.radioPresets.getOrNull(index) ?: run {
             showToast("No station saved on key ${index + 1}", 900L)
             return
@@ -7865,7 +8314,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             radioStationIndex = targetIdx,
             radioError = null
         )
-        if (m.fmPlaying || m.fmBuffering) {
+        if (autoPlay || m.fmPlaying || m.fmBuffering) {
             startCurrentRadioStation()
         } else {
             showToast("Preset ${index + 1}: ${preset.name}", 900L)
@@ -7876,7 +8325,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val next = !_mediaState.value.fmLoudspeaker
         NokiaNativeBridge.radioSetLoudspeaker(next)
         _mediaState.value = _mediaState.value.copy(fmLoudspeaker = next)
-        showToast(if (next) "Loudspeaker on" else "Headset audio")
+        val headsetAttached = soundEngine.hasHeadsetConnected()
+        val msg = when {
+            next -> "Loudspeaker on"
+            headsetAttached -> "Headset audio"
+            else -> "Headset mode (no headset plugged)"
+        }
+        showToast(msg)
     }
     fun toggleFlashlight() {
         val enabled = NokiaNativeBridge.toggleTorch()
@@ -8404,12 +8859,240 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     // Organizer actions
-    fun saveAlarm(alarm: AlarmEntity) = viewModelScope.launch { repository.saveAlarm(alarm) }
-    fun deleteAlarm(alarm: AlarmEntity) = viewModelScope.launch { repository.deleteAlarm(alarm) }
-    fun stopRingingAlarm() {
+    fun saveAlarm(alarm: AlarmEntity) = viewModelScope.launch {
+        if (!alarm.isEnabled && pendingSnoozedAlarm?.alarmId == alarm.id) {
+            pendingSnoozedAlarm = null
+        }
+        val prev = alarms.value.find { it.id == alarm.id }
+        if (prev == null || prev.timeHm != alarm.timeHm || (!prev.isEnabled && alarm.isEnabled)) {
+            if (alarm.timeHm != lastTriggeredAlarmMinute) {
+                // New or edited alarm time won't be blocked by previous minute trigger
+            } else if (prev?.timeHm != alarm.timeHm) {
+                lastTriggeredAlarmMinute = ""
+            }
+        }
+        repository.saveAlarm(alarm)
+    }
+
+    fun deleteAlarm(alarm: AlarmEntity) = viewModelScope.launch {
+        if (pendingSnoozedAlarm?.alarmId == alarm.id) pendingSnoozedAlarm = null
+        if (_ringingAlarm.value?.alarmId == alarm.id) {
+            soundEngine.stopMelody()
+            _ringingAlarm.value = null
+            alarmRingStartedAtMs = 0L
+        }
+        repository.deleteAlarm(alarm)
+    }
+
+    fun toggleAlarmRepeatDay(alarmId: Long, dayIndexMon0: Int) = viewModelScope.launch {
+        val current = alarms.value.find { it.id == alarmId } ?: return@launch
+        repository.saveAlarm(current.toggleRepeatDay(dayIndexMon0))
+    }
+
+    fun setAlarmRepeatMask(alarmId: Long, mask: Int) = viewModelScope.launch {
+        val current = alarms.value.find { it.id == alarmId } ?: return@launch
+        repository.saveAlarm(current.withRepeatMask(mask))
+    }
+
+    fun respondPowerOffAlarmBootPrompt(switchOn: Boolean) {
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        if (switchOn) {
+            startBootSequence(ignoreCrashOnce = true)
+        }
+    }
+
+    internal fun evaluateRtcAlarmTick(effectiveNow: Long) {
+        val boot = _bootState.value
+        if (boot != S40BootState.STANDBY && boot != S40BootState.OFF) return
+        val st = settings.value
+        val activeRing = _ringingAlarm.value
+        if (activeRing != null) {
+            if (alarmRingStartedAtMs > 0L && (effectiveNow - alarmRingStartedAtMs) >= ALARM_RING_DURATION_MS) {
+                if (activeRing.snoozeCount < ALARM_MAX_AUTO_SNOOZES) {
+                    snoozeRingingAlarm(st.alarmSnoozeMinutes, effectiveNowOverride = effectiveNow)
+                } else {
+                    stopRingingAlarm(autoTimeout = true)
+                }
+            }
+            return
+        }
+
+        if (_powerOffAlarmBootPrompt.value) {
+            if (boot == S40BootState.STANDBY) {
+                _powerOffAlarmBootPrompt.value = false
+                powerOffPromptShownAtMs = 0L
+            } else if (powerOffPromptShownAtMs > 0L && (effectiveNow - powerOffPromptShownAtMs) >= 45_000L) {
+                _powerOffAlarmBootPrompt.value = false
+                powerOffPromptShownAtMs = 0L
+            }
+            return
+        }
+
+        val snoozed = pendingSnoozedAlarm
+        if (snoozed != null && effectiveNow >= snoozed.triggerAtMs) {
+            pendingSnoozedAlarm = null
+            val matchedAlarm = alarms.value.find { it.id == snoozed.alarmId }
+            if (matchedAlarm == null || matchedAlarm.isEnabled) {
+                startAlarmRinging(
+                    alarmId = snoozed.alarmId,
+                    label = matchedAlarm?.label ?: snoozed.label,
+                    timeHm = matchedAlarm?.timeHm ?: snoozed.timeHm,
+                    ringtone = matchedAlarm?.ringtone ?: snoozed.ringtone,
+                    vibrate = matchedAlarm?.vibrate ?: snoozed.vibrate,
+                    effectiveNow = effectiveNow,
+                    snoozeCount = snoozed.snoozeCount,
+                    isSnoozedRing = true,
+                    isPreview = snoozed.isPreview,
+                    wokenFromPowerOff = snoozed.wokenFromPowerOff || (boot == S40BootState.OFF)
+                )
+            }
+            return
+        }
+
+        val tz = runCatching { java.util.TimeZone.getTimeZone(st.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = effectiveNow }
+        val hm = String.format(
+            Locale.US,
+            "%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        )
+        val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        if (hm != lastTriggeredAlarmMinute) {
+            val hit = alarms.value.firstOrNull {
+                it.isEnabled && it.timeHm == hm && it.matchesCalendarDay(calDow)
+            }
+            if (hit != null) {
+                lastTriggeredAlarmMinute = hm
+                startAlarmRinging(
+                    alarmId = hit.id,
+                    label = hit.label,
+                    timeHm = hit.timeHm,
+                    ringtone = hit.ringtone,
+                    vibrate = hit.vibrate,
+                    effectiveNow = effectiveNow,
+                    snoozeCount = 0,
+                    isSnoozedRing = false,
+                    wokenFromPowerOff = (boot == S40BootState.OFF)
+                )
+            }
+        }
+    }
+
+    private fun startAlarmRinging(
+        alarmId: Long,
+        label: String,
+        timeHm: String,
+        ringtone: String,
+        vibrate: Boolean = true,
+        effectiveNow: Long,
+        snoozeCount: Int,
+        isSnoozedRing: Boolean,
+        isPreview: Boolean = false,
+        wokenFromPowerOff: Boolean = false
+    ) {
+        val st = settings.value
+        _powerOffAlarmBootPrompt.value = false
+        powerOffPromptShownAtMs = 0L
+        _isScreenSaverActive.value = false
+        alarmRingStartedAtMs = effectiveNow
+        _ringingAlarm.value = AlarmRingingState(
+            alarmId = alarmId,
+            label = label,
+            timeHm = timeHm,
+            snoozeCount = snoozeCount,
+            isSnoozedRing = isSnoozedRing,
+            isPreview = isPreview,
+            wokenFromPowerOff = wokenFromPowerOff
+        )
+        soundEngine.playRingtone(
+            name = ringtone,
+            volumeLevel = st.effectiveRingVolume.coerceAtLeast(3),
+            loop = true,
+            vibrateOn = vibrate && st.effectiveVibrate && !st.batterySaver,
+            ringingType = if (st.effectiveRingingType == "Silent") "Ringing" else st.effectiveRingingType
+        )
+    }
+
+    fun triggerAlarmPreviewRinging(alarm: AlarmEntity) {
+        val st = settings.value
+        val effectiveNow = System.currentTimeMillis() + if (st.autoTimeUpdate) 0L else st.clockOffsetMinutes * 60_000L
+        startAlarmRinging(
+            alarmId = alarm.id,
+            label = alarm.label,
+            timeHm = alarm.timeHm,
+            ringtone = alarm.ringtone,
+            vibrate = alarm.vibrate,
+            effectiveNow = effectiveNow,
+            snoozeCount = 0,
+            isSnoozedRing = false,
+            isPreview = true,
+            wokenFromPowerOff = (_bootState.value == S40BootState.OFF)
+        )
+    }
+
+    fun setAlarmSnoozeMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 60)
+        setSetting("alarm_snooze_min", clamped.toString())
+        showToast("Snooze time: $clamped min", 1200L)
+    }
+
+    fun snoozeRingingAlarm(
+        minutes: Int = settings.value.alarmSnoozeMinutes,
+        effectiveNowOverride: Long? = null
+    ) {
         soundEngine.stopMelody()
+        val active = _ringingAlarm.value ?: return
         _ringingAlarm.value = null
-        showToast("Alarm dismissed")
+        alarmRingStartedAtMs = 0L
+        val st = settings.value
+        val effectiveNow = effectiveNowOverride
+            ?: (System.currentTimeMillis() + if (st.autoTimeUpdate) 0L else st.clockOffsetMinutes * 60_000L)
+        val snoozeMin = minutes.coerceIn(1, 60)
+        val alarm = alarms.value.find { it.id == active.alarmId }
+        pendingSnoozedAlarm = PendingAlarmSnooze(
+            alarmId = active.alarmId,
+            label = active.label,
+            timeHm = active.timeHm,
+            ringtone = alarm?.ringtone ?: "Nokia Tune",
+            vibrate = alarm?.vibrate ?: true,
+            triggerAtMs = effectiveNow + snoozeMin * 60_000L,
+            snoozeCount = active.snoozeCount + 1,
+            isPreview = active.isPreview,
+            wokenFromPowerOff = active.wokenFromPowerOff || (_bootState.value == S40BootState.OFF)
+        )
+        if (_bootState.value == S40BootState.STANDBY) {
+            showToast("Snoozed $snoozeMin min", 1500L)
+        }
+    }
+
+    fun stopRingingAlarm(autoTimeout: Boolean = false) {
+        soundEngine.stopMelody()
+        val active = _ringingAlarm.value
+        _ringingAlarm.value = null
+        alarmRingStartedAtMs = 0L
+        if (active != null && pendingSnoozedAlarm?.alarmId == active.alarmId) {
+            pendingSnoozedAlarm = null
+        }
+        if (active != null && !active.isPreview) {
+            val matched = alarms.value.find { it.id == active.alarmId }
+            if (matched != null && matched.isEnabled && matched.isOnce()) {
+                viewModelScope.launch {
+                    repository.saveAlarm(matched.copy(isEnabled = false))
+                }
+            }
+        }
+        if (_bootState.value == S40BootState.OFF) {
+            if (!autoTimeout && active?.wokenFromPowerOff == true) {
+                val st = settings.value
+                powerOffPromptShownAtMs = System.currentTimeMillis() +
+                    if (st.autoTimeUpdate) 0L else st.clockOffsetMinutes * 60_000L
+                _powerOffAlarmBootPrompt.value = true
+            }
+        } else {
+            showToast(if (autoTimeout) "Alarm stopped (timeout)" else "Alarm stopped", 1200L)
+        }
     }
     fun saveCalendarEvent(event: CalendarEventEntity) = viewModelScope.launch {
         repository.saveCalendarEvent(event)
@@ -9524,6 +10207,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             usbReceiverRegistered = false
         }
         soundEngine.stopMelody()
+        com.example.engine.HardwareFmTuner.close()
         closeCameraSession()
         if (_torchEnabled.value) {
             setFlashlight(enabled = false, silent = true)
@@ -9531,6 +10215,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     companion object {
+        private const val ALARM_RING_DURATION_MS = 60_000L
+        private const val ALARM_MAX_AUTO_SNOOZES = 3
+
         fun formatDuration(totalSec: Int): String {
             val m = totalSec / 60
             val s = totalSec % 60

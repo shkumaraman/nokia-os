@@ -1626,6 +1626,102 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeRadioIsLoudspeaker(
     return osCore().radioIsLoudspeaker() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioSetTunerMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint modeId
+) {
+    const auto mode = (modeId == 1)
+        ? nokia::RadioTunerMode::OFFLINE_HW
+        : nokia::RadioTunerMode::ONLINE;
+    osCore().radioSetTunerMode(mode);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioTunerMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().radioTunerMode());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwAvailable(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().radioIsHwAvailable() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwOpen(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().radioHwOpen() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwClose(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().radioHwClose();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioSetHwFreqKhz(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint freqKhz
+) {
+    return static_cast<jint>(osCore().radioSetHwFreqKhz(static_cast<int32_t>(freqKhz)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwFreqKhz(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().radioHwFreqKhz());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioStepHwFreq(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint deltaSteps
+) {
+    return static_cast<jint>(osCore().radioStepHwFreq(static_cast<int32_t>(deltaSteps)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwSeek(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean upward
+) {
+    return static_cast<jint>(osCore().radioHwSeek(upward == JNI_TRUE));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioHwSignal(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().radioHwSignal());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeRadioFormatFreqMhz(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint freqKhz
+) {
+    return toJString(env, nokia::NokiaOsCore::radioFormatFreqMhz(static_cast<int32_t>(freqKhz)));
+}
+
 JNIEXPORT jdouble JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeCalcEvaluateBinary(
     JNIEnv* env,
@@ -1690,6 +1786,16 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeThemeResolveId(
     jstring rawId
 ) {
     const std::string out = nokia::NokiaOsCore::themeResolveId(fromJString(env, rawId));
+    return toJString(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeThemeResolveWallpaperId(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawId
+) {
+    const std::string out = nokia::NokiaOsCore::themeResolveWallpaperId(fromJString(env, rawId));
     return toJString(env, out);
 }
 
@@ -3234,7 +3340,8 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     jintArray extraInts,
     jobject j2meBitmap,
     jintArray rowIcons,
-    jintArray rowBarPercents
+    jintArray rowBarPercents,
+    jobject wallpaperBitmap
 ) {
     if (bitmap == nullptr) return JNI_FALSE;
     AndroidBitmapInfo info{};
@@ -3337,6 +3444,24 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
         }
     }
 
+    bool wpLocked = false;
+    if (wallpaperBitmap != nullptr) {
+        AndroidBitmapInfo wInfo{};
+        void* wPixels = nullptr;
+        if (AndroidBitmap_getInfo(env, wallpaperBitmap, &wInfo) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            wInfo.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+            wInfo.width > 0 &&
+            wInfo.height > 0 &&
+            AndroidBitmap_lockPixels(env, wallpaperBitmap, &wPixels) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            wPixels != nullptr) {
+            wpLocked = true;
+            state.wallpaperPixels = static_cast<const uint32_t*>(wPixels);
+            state.wallpaperStridePx = static_cast<int32_t>(wInfo.stride / 4U);
+            state.wallpaperWidth = static_cast<int32_t>(wInfo.width);
+            state.wallpaperHeight = static_cast<int32_t>(wInfo.height);
+        }
+    }
+
     const int32_t stridePx = static_cast<int32_t>(info.stride / 4U);
     state.isRtl = nokia::NokiaOsCore::settingsIsRtlLanguage(osCore().settingsState().languageCode);
     const bool ok = osCore().uiRenderFramebuffer(
@@ -3346,6 +3471,9 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
         static_cast<int32_t>(info.height),
         state
     );
+    if (wpLocked) {
+        AndroidBitmap_unlockPixels(env, wallpaperBitmap);
+    }
     if (j2meLocked) {
         AndroidBitmap_unlockPixels(env, j2meBitmap);
     }

@@ -67,6 +67,30 @@ void drawNokiaRowIcon(
     bool focused
 ) noexcept;
 
+enum class NokiaHeroArt : int32_t {
+    NONE = 0,
+    RADIO = 1,
+    MUSIC = 2,
+    MICROPHONE = 3,
+    STOPWATCH = 4,
+    TIMER = 5,
+    ALARM = 6
+};
+
+void drawNokiaHeroArt(
+    uint32_t* pixels,
+    int32_t stridePx,
+    int32_t bufW,
+    int32_t bufH,
+    float cx,
+    float cy,
+    float size,
+    NokiaHeroArt kind,
+    bool active,
+    bool darkSurface,
+    uint32_t accentArgb
+) noexcept;
+
 } // namespace nokia
 
 #endif // NOKIA_FB_ICONS_HPP

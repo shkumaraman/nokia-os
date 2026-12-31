@@ -233,6 +233,10 @@ enum class S40ThemePreset(
 
 enum class S40Wallpaper(val id: String, val displayName: String, val drawableRes: Int) {
     NOKIA_BLUE("nokia_blue", "Blue Silk Wave", R.drawable.wallpaper_nokia_blue_1798476218116),
+    COZY_DOLL("cozy_doll", "Cozy Doll", R.drawable.img_wall_cozy_doll_1798732980673),
+    GREEN_VALLEY("green_valley", "Emerald Valley", R.drawable.img_wall_green_valley_1798732979978),
+    SAKURA_ART("sakura_art", "Sakura Twilight", R.drawable.img_wall_sakura_art_1798732981687),
+    OCEAN_AURORA("ocean_aurora", "Ocean Aurora", R.drawable.img_wall_ocean_aurora_1798732981407),
     XPRESS_RED("xpress_red", "Red Soundwave", R.drawable.wallpaper_xpress_red_1798476216916),
     EMERALD_SILK("emerald_silk", "Emerald Silk", R.drawable.wallpaper_emerald_silk_1798476232432),
     GRAPHITE_SILVER("graphite_silver", "Brushed Titanium", R.drawable.wallpaper_graphite_silver_1798476234235),
@@ -240,7 +244,7 @@ enum class S40Wallpaper(val id: String, val displayName: String, val drawableRes
 
     companion object {
         fun fromId(id: String): S40Wallpaper {
-            val resolved = NokiaNativeBridge.themeResolveId(id)
+            val resolved = NokiaNativeBridge.themeResolveWallpaper(id)
             return entries.find { it.id == resolved } ?: NOKIA_BLUE
         }
     }

@@ -74,6 +74,12 @@ struct NokiaFbRenderState {
     int32_t j2meTargetH = 160;
     int32_t j2meTick = 0;
     int32_t displayDpi = 240;
+
+    // Standby wallpaper RGBA_8888 pixel buffer (optional)
+    const uint32_t* wallpaperPixels = nullptr;
+    int32_t wallpaperStridePx = 0;
+    int32_t wallpaperWidth = 0;
+    int32_t wallpaperHeight = 0;
 };
 
 /**

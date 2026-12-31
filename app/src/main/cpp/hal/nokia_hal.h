@@ -218,6 +218,18 @@ typedef struct NokiaHalMailOps {
     bool (*is_smtp_configured)(void* ctx);
 } NokiaHalMailOps;
 
+/* 11. Hardware FM radio tuner HAL (V4L2 /dev/radio0 on Linux / BroadcastRadio on Android) */
+typedef struct NokiaHalRadioOps {
+    bool (*is_available)(void* ctx);
+    bool (*open)(void* ctx);
+    void (*close)(void* ctx);
+    bool (*set_frequency_khz)(void* ctx, int32_t freq_khz);
+    int32_t (*get_frequency_khz)(void* ctx);
+    int32_t (*seek)(void* ctx, bool upward);
+    int32_t (*get_signal_rssi)(void* ctx);
+    bool (*set_muted)(void* ctx, bool muted);
+} NokiaHalRadioOps;
+
 /* Unified platform HAL device bundle injected into NokiaOsCore */
 typedef struct NokiaHalDevice {
     const char* backend_name;
@@ -232,6 +244,7 @@ typedef struct NokiaHalDevice {
     NokiaHalMediaOps media;
     NokiaHalCameraOps camera;
     NokiaHalMailOps mail;
+    NokiaHalRadioOps radio;
 } NokiaHalDevice;
 
 /* Pure C11 lock-free keypad ring-buffer helpers (hardware-agnostic) */

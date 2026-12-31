@@ -156,6 +156,58 @@ bool NokiaRadioService::isLoudspeaker() const noexcept {
     return loudspeaker_;
 }
 
+void NokiaRadioService::setTunerMode(RadioTunerMode mode) {
+    tunerMode_ = mode;
+}
+
+RadioTunerMode NokiaRadioService::tunerMode() const noexcept {
+    return tunerMode_;
+}
+
+int32_t NokiaRadioService::setHwFreqKhz(int32_t freqKhz) {
+    const int32_t clamped = std::clamp(freqKhz, kMinFmFreqKhz, kMaxFmFreqKhz);
+    // Snap cleanly to 100 kHz S40 FM channel grid
+    const int32_t steps = (clamped - kMinFmFreqKhz + (kFmStepKhz / 2)) / kFmStepKhz;
+    hwFreqKhz_ = std::clamp(kMinFmFreqKhz + steps * kFmStepKhz, kMinFmFreqKhz, kMaxFmFreqKhz);
+    return hwFreqKhz_;
+}
+
+int32_t NokiaRadioService::hwFreqKhz() const noexcept {
+    return hwFreqKhz_;
+}
+
+int32_t NokiaRadioService::stepHwFreq(int32_t deltaSteps) {
+    const int32_t totalSteps = ((kMaxFmFreqKhz - kMinFmFreqKhz) / kFmStepKhz) + 1;
+    const int32_t curStep = (hwFreqKhz_ - kMinFmFreqKhz) / kFmStepKhz;
+    int32_t nextStep = (curStep + deltaSteps) % totalSteps;
+    if (nextStep < 0) nextStep += totalSteps;
+    hwFreqKhz_ = kMinFmFreqKhz + nextStep * kFmStepKhz;
+    return hwFreqKhz_;
+}
+
+void NokiaRadioService::setHwPlaying(bool playing) {
+    hwPlaying_ = playing;
+}
+
+bool NokiaRadioService::isHwPlaying() const noexcept {
+    return hwPlaying_;
+}
+
+void NokiaRadioService::setHwSignalRssi(int32_t rssi) {
+    hwSignalRssi_ = std::clamp(rssi, 0, 100);
+}
+
+int32_t NokiaRadioService::hwSignalRssi() const noexcept {
+    return hwSignalRssi_;
+}
+
+std::string NokiaRadioService::formatFreqMhz(int32_t freqKhz) {
+    const int32_t clamped = std::clamp(freqKhz, kMinFmFreqKhz, kMaxFmFreqKhz);
+    const int32_t mhz = clamped / 1000;
+    const int32_t tenth = (clamped % 1000) / 100;
+    return std::to_string(mhz) + "." + std::to_string(tenth) + " MHz";
+}
+
 bool NokiaRadioService::isValidStreamUrl(const std::string& url, bool requireHttps) {
     const std::string trimmed = trimAscii(url);
     if (trimmed.size() < 10 || trimmed.size() > 1024) return false;
