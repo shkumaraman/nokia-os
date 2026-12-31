@@ -252,6 +252,38 @@ class MidpGraphics(private val target: Bitmap) {
         canvas.drawPath(path, paint)
     }
 
+    fun fillPolygon(xPoints: IntArray, xOffset: Int, yPoints: IntArray, yOffset: Int, nPoints: Int, argbColor: Int) = withState {
+        if (nPoints < 3) return@withState
+        val saved = paint.color
+        paint.color = argbColor
+        paint.style = Paint.Style.FILL
+        val path = Path()
+        for (i in 0 until nPoints) {
+            val xi = xPoints.getOrNull(xOffset + i)?.toFloat() ?: break
+            val yi = yPoints.getOrNull(yOffset + i)?.toFloat() ?: break
+            if (i == 0) path.moveTo(xi, yi) else path.lineTo(xi, yi)
+        }
+        path.close()
+        canvas.drawPath(path, paint)
+        paint.color = saved
+    }
+
+    fun drawPolygon(xPoints: IntArray, xOffset: Int, yPoints: IntArray, yOffset: Int, nPoints: Int, argbColor: Int) = withState {
+        if (nPoints < 2) return@withState
+        val saved = paint.color
+        paint.color = argbColor
+        paint.style = Paint.Style.STROKE
+        val path = Path()
+        for (i in 0 until nPoints) {
+            val xi = xPoints.getOrNull(xOffset + i)?.toFloat() ?: break
+            val yi = yPoints.getOrNull(yOffset + i)?.toFloat() ?: break
+            if (i == 0) path.moveTo(xi, yi) else path.lineTo(xi, yi)
+        }
+        path.close()
+        canvas.drawPath(path, paint)
+        paint.color = saved
+    }
+
     fun drawString(str: String, x: Int, y: Int, anchor: Int) = withState {
         paint.style = Paint.Style.FILL
         val w = paint.measureText(str)

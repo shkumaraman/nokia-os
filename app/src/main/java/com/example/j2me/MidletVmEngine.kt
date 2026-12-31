@@ -2,8 +2,6 @@ package com.example.j2me
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.util.Base64
 import com.example.model.S40Key
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,8 +28,19 @@ data class MidletUiSnapshot(
     val rightCommandLabel: String = "",
     val frameSeq: Long = 0L,
     val statusText: String = "",
-    val errorText: String? = null
-)
+    val errorText: String? = null,
+    val isLoading: Boolean = false,
+    val lcduiTitle: String = "",
+    val lcduiBody: String = "",
+    val lcduiItems: List<String> = emptyList(),
+    val lcduiSelectedIndex: Int = 0,
+    val totalStepsExecuted: Long = 0L,
+    val unsupportedApis: List<String> = emptyList()
+) {
+    val isLcduiScreen: Boolean
+        get() = running && !isLoading && errorText == null &&
+            (lcduiItems.isNotEmpty() || lcduiBody.isNotBlank() || lcduiTitle.isNotBlank())
+}
 
 /**
  * J2ME MIDP 2.0 / CLDC 1.1 Virtual Machine runner powered by Nokia C++20 OS ([NativeJvmEngine]).
@@ -151,7 +160,8 @@ class MidletVmEngine(
                     appName = jarLoader.mainMidletName,
                     width = backBuffer.width,
                     height = backBuffer.height,
-                    statusText = "Starting ${jarLoader.mainMidletName}"
+                    statusText = "Starting ${jarLoader.mainMidletName}",
+                    isLoading = true
                 )
 
                 val instance: JvmObject
@@ -168,10 +178,12 @@ class MidletVmEngine(
                     repaintPending.set(false)
                     renderCurrentDisplayable()
                 } else {
-                    renderLoadingFrame(jarLoader.mainMidletName)
+                    publishLoadingState(jarLoader.mainMidletName)
                 }
                 _uiState.value = _uiState.value.copy(
-                    statusText = "${jarLoader.mainMidletName} • ${backBuffer.width}×${backBuffer.height}"
+                    statusText = "${jarLoader.mainMidletName} • ${backBuffer.width}×${backBuffer.height}",
+                    totalStepsExecuted = vm.totalStepsExecuted,
+                    unsupportedApis = snapshotUnsupportedApis()
                 )
 
                 // Cooperative 30fps event & paint loop on the VM thread
@@ -234,7 +246,7 @@ class MidletVmEngine(
     }
 
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
+        val wasRunning = running.compareAndSet(true, false)
         paused.set(false)
         pauseLock.withLock {
             pauseCondition.signalAll()
@@ -243,6 +255,10 @@ class MidletVmEngine(
         midletObj = null
         val vm = interpreter
         interpreter = null
+        if (!wasRunning) {
+            runCatching { vm?.close() }
+            return
+        }
         synchronized(workerThreads) {
             workerThreads.forEach { it.interrupt() }
             workerThreads.clear()
@@ -332,17 +348,29 @@ class MidletVmEngine(
         }
     }
 
+    fun selectLcduiItem(index: Int) {
+        if (!running.get() || paused.get()) return
+        val d = bridge?.currentDisplayable ?: return
+        if (loader?.isSubclassOf(d.className, "javax/microedition/lcdui/Canvas") == true) return
+        @Suppress("UNCHECKED_CAST")
+        val items = d.fields["__items__"] as? List<String> ?: return
+        if (items.isEmpty()) return
+        val clamped = index.coerceIn(0, items.lastIndex)
+        d.fields["__selected__"] = clamped
+        publishLcduiState(d)
+    }
+
     private fun handleLcduiScreenKey(d: JvmObject, key: S40Key) {
         @Suppress("UNCHECKED_CAST")
         val items = d.fields["__items__"] as? List<String>
         when (key) {
             S40Key.DPAD_UP -> if (!items.isNullOrEmpty()) {
                 d.fields["__selected__"] = (d.getInt("__selected__", 0) - 1 + items.size) % items.size
-                repaintPending.set(true)
+                publishLcduiState(d)
             }
             S40Key.DPAD_DOWN -> if (!items.isNullOrEmpty()) {
                 d.fields["__selected__"] = (d.getInt("__selected__", 0) + 1) % items.size
-                repaintPending.set(true)
+                publishLcduiState(d)
             }
             S40Key.SELECT, S40Key.SOFT_LEFT -> triggerSoftkeyCommand(d, isRight = false)
             S40Key.SOFT_RIGHT -> triggerSoftkeyCommand(d, isRight = true)
@@ -410,90 +438,74 @@ class MidletVmEngine(
                 reportVmError("paint(): ${t.message ?: t.javaClass.simpleName}")
             }
         } else {
-            renderLcduiScreen(d)
+            publishLcduiState(d)
         }
     }
 
-    private fun renderLoadingFrame(appName: String) {
-        synchronized(renderLock) {
-            val canvas = Canvas(backBuffer)
-            canvas.drawColor(0xFF0E141D.toInt())
-            val barPaint = Paint().apply { color = themeHeaderColor }
-            canvas.drawRect(0f, 0f, backBuffer.width.toFloat(), 24f, barPaint)
-            val titlePaint = Paint().apply {
-                color = 0xFFFFFFFF.toInt()
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                isAntiAlias = true
-            }
-            canvas.drawText(appName.take(22), 8f, 16f, titlePaint)
-            val p = Paint().apply {
-                color = themeAccentColor
-                textSize = 11f
-                typeface = Typeface.MONOSPACE
-                isAntiAlias = true
-            }
-            canvas.drawText("LOADING", 8f, backBuffer.height / 2f, p)
-            publishBitmapCopyLocked(backBuffer)
-        }
+    private fun publishLoadingState(appName: String) {
+        _frameBitmap.value = null
+        _uiState.value = _uiState.value.copy(
+            appName = appName,
+            isLoading = true,
+            lcduiTitle = "",
+            lcduiBody = "",
+            lcduiItems = emptyList(),
+            lcduiSelectedIndex = 0,
+            statusText = "Starting $appName",
+            totalStepsExecuted = interpreter?.totalStepsExecuted ?: 0L,
+            unsupportedApis = snapshotUnsupportedApis()
+        )
     }
 
-    private fun renderLcduiScreen(d: JvmObject) {
-        synchronized(renderLock) {
-            val canvas = Canvas(backBuffer)
-            canvas.drawColor(0xFFF3F6FB.toInt())
-            val title = (d.fields["__title__"] as? String).orEmpty().ifBlank { _uiState.value.appName }
-            val barPaint = Paint().apply { color = themeHeaderColor }
-            canvas.drawRect(0f, 0f, backBuffer.width.toFloat(), 24f, barPaint)
-            val titlePaint = Paint().apply {
-                color = 0xFFFFFFFF.toInt()
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                isAntiAlias = true
-            }
-            canvas.drawText(title, 8f, 17f, titlePaint)
+    private fun publishLcduiState(d: JvmObject) {
+        val title = (d.fields["__title__"] as? String).orEmpty().ifBlank { _uiState.value.appName }
+        val body = (d.fields["__text__"] as? String).orEmpty()
+        @Suppress("UNCHECKED_CAST")
+        val items = (d.fields["__items__"] as? List<String>)?.toList().orEmpty()
+        val sel = if (items.isEmpty()) 0 else d.getInt("__selected__", 0).coerceIn(0, items.lastIndex)
+        _frameBitmap.value = null
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            lcduiTitle = title,
+            lcduiBody = body,
+            lcduiItems = items,
+            lcduiSelectedIndex = sel,
+            frameSeq = frameSeq.incrementAndGet().toLong(),
+            totalStepsExecuted = interpreter?.totalStepsExecuted ?: 0L,
+            unsupportedApis = snapshotUnsupportedApis()
+        )
+    }
 
-            val textPaint = Paint().apply {
-                color = 0xFF1E293B.toInt()
-                textSize = 12f
-                isAntiAlias = true
-            }
-            var y = 44f
-            val body = d.fields["__text__"] as? String
-            if (!body.isNullOrBlank()) {
-                canvas.drawText(body, 8f, y, textPaint)
-                y += 20f
-            }
-            @Suppress("UNCHECKED_CAST")
-            val items = d.fields["__items__"] as? List<String>
-            val sel = d.getInt("__selected__", 0)
-            val selPaint = Paint().apply { color = themeAccentColor }
-            items?.forEachIndexed { idx, label ->
-                if (idx == sel) {
-                    canvas.drawRect(4f, y - 14f, backBuffer.width - 4f, y + 6f, selPaint)
-                    textPaint.color = 0xFFFFFFFF.toInt()
-                } else {
-                    textPaint.color = 0xFF1E293B.toInt()
-                }
-                canvas.drawText(label, 10f, y, textPaint)
-                y += 22f
-            }
-            publishBitmapCopyLocked(backBuffer)
-        }
+    private fun snapshotUnsupportedApis(): List<String> {
+        val set = bridge?.unsupportedCalls ?: return emptyList()
+        return synchronized(set) { set.toList() }
     }
 
     private fun reportVmError(message: String) {
-        running.set(false)
+        if (!running.compareAndSet(true, false) && _uiState.value.errorText != null) return
         paused.set(false)
         pauseLock.withLock {
             pauseCondition.signalAll()
         }
+        val steps = interpreter?.totalStepsExecuted ?: 0L
+        val apis = snapshotUnsupportedApis()
+        eventQueue.clear()
+        val current = Thread.currentThread()
+        synchronized(workerThreads) {
+            workerThreads.forEach { if (it !== current) it.interrupt() }
+            workerThreads.clear()
+        }
+        executor?.shutdownNow()
+        executor = null
         _frameBitmap.value = null
         _uiState.value = _uiState.value.copy(
             running = false,
             paused = false,
+            isLoading = false,
             errorText = message,
-            statusText = "VM error"
+            statusText = "VM error",
+            totalStepsExecuted = steps,
+            unsupportedApis = apis
         )
     }
 
@@ -511,7 +523,16 @@ class MidletVmEngine(
         if (src.isRecycled) return
         val copy = src.copy(Bitmap.Config.ARGB_8888, false)
         _frameBitmap.value = copy
-        _uiState.value = _uiState.value.copy(frameSeq = frameSeq.incrementAndGet().toLong())
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            lcduiTitle = "",
+            lcduiBody = "",
+            lcduiItems = emptyList(),
+            lcduiSelectedIndex = 0,
+            frameSeq = frameSeq.incrementAndGet().toLong(),
+            totalStepsExecuted = interpreter?.totalStepsExecuted ?: 0L,
+            unsupportedApis = snapshotUnsupportedApis()
+        )
     }
 
     private fun spawnWorkerThread(threadObj: JvmObject) {

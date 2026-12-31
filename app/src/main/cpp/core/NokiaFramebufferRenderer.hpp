@@ -30,6 +30,7 @@ struct NokiaFbRenderState {
     bool silent = false;
     bool torchOn = false;
     int32_t unreadCount = 0;
+    bool isRtl = false;
 
     // Dynamic screen override (allows rendering live OS screens directly in C++20)
     int32_t mode = 0; // 0 = engine default, 1 = list, 2 = doc, 3 = hero/card, 4 = calculator, 5 = calendar grid, 6 = screen-off / always-on display, 7 = J2ME / Native HAL canvas

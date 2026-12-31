@@ -1,4 +1,6 @@
 #include "NokiaJvmInterpreter.hpp"
+#include "NokiaGpuEngine.hpp"
+#include "NokiaJvmGlesBinding.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -46,6 +48,19 @@ JvmValue NokiaJvmInterpreter::resolveLdcEntry(const JvmClassFile& cf, size_t ind
         }
         default: return JvmValue::nullRef();
     }
+}
+
+void NokiaJvmInterpreter::setGpuEngine(std::shared_ptr<NokiaGpuEngine> engine) {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    gpuEngine_ = std::move(engine);
+}
+
+std::shared_ptr<NokiaGpuEngine> NokiaJvmInterpreter::ensureGpuEngine() {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    if (!gpuEngine_) {
+        gpuEngine_ = std::make_shared<NokiaGpuEngine>();
+    }
+    return gpuEngine_;
 }
 
 namespace {
@@ -207,25 +222,88 @@ JvmExecResult NokiaJvmInterpreter::ensureClassInitializedInternal(
     return res;
 }
 
-void NokiaJvmInterpreter::initInstanceFields(JvmObjectInstance& obj, const std::string& className) {
-    std::vector<const JvmClassFile*> chain;
-    std::unordered_set<std::string> visited;
-    std::string cur = normalizeClassName(className);
-    while (!cur.empty() && visited.insert(cur).second) {
-        const JvmClassFile* cf = host_.loadClass(cur);
-        if (!cf) break;
-        chain.push_back(cf);
-        cur = cf->superName;
+NokiaJvmInterpreter::CachedMemberRef NokiaJvmInterpreter::getCachedMemberRef(
+    const JvmClassFile& cf,
+    uint16_t cpIndex
+) {
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        auto itCls = memberRefCache_.find(&cf);
+        if (itCls != memberRefCache_.end()) {
+            auto itRef = itCls->second.find(cpIndex);
+            if (itRef != itCls->second.end()) {
+                return itRef->second;
+            }
+        }
     }
-    std::lock_guard<std::mutex> lock(objectFieldsMutex_);
-    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        for (const auto& f : (*it)->fields) {
-            if (!f.isStatic()) {
-                const std::string key = f.name + ":" + f.descriptor;
-                if (obj.fields.find(key) == obj.fields.end()) {
-                    obj.fields[key] = defaultValueForDescriptor(f.descriptor);
+    CachedMemberRef cached;
+    JvmMemberRef ref;
+    if (cf.getMemberRef(cpIndex, ref)) {
+        cached.valid = true;
+        cached.owner = ref.owner;
+        cached.normalizedOwner = normalizeClassName(ref.owner);
+        cached.name = ref.name;
+        cached.descriptor = ref.descriptor;
+        cached.fieldKey = ref.name + ":" + ref.descriptor;
+        if (!ref.descriptor.empty() && ref.descriptor[0] == '(') {
+            cached.argc = NokiaJvmCore::countMethodArgs(ref.descriptor);
+            cached.returnType = NokiaJvmCore::methodReturnType(ref.descriptor);
+            cached.isVoid = (cached.returnType == "V");
+        }
+    }
+    std::lock_guard<std::mutex> lock(cacheMutex_);
+    return memberRefCache_[&cf].emplace(cpIndex, std::move(cached)).first->second;
+}
+
+const std::vector<std::string>& NokiaJvmInterpreter::getCachedArgTypes(
+    const std::string& descriptor
+) {
+    std::lock_guard<std::mutex> lock(cacheMutex_);
+    auto it = argTypesCache_.find(descriptor);
+    if (it != argTypesCache_.end()) return it->second;
+    return argTypesCache_.emplace(descriptor, NokiaJvmCore::methodArgTypes(descriptor)).first->second;
+}
+
+void NokiaJvmInterpreter::initInstanceFields(JvmObjectInstance& obj, const std::string& className) {
+    const std::string norm = normalizeClassName(className);
+    std::vector<std::pair<std::string, JvmValue>> tmpl;
+    bool hit = false;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        auto it = fieldTemplateCache_.find(norm);
+        if (it != fieldTemplateCache_.end()) {
+            tmpl = it->second;
+            hit = true;
+        }
+    }
+    if (!hit) {
+        std::vector<const JvmClassFile*> chain;
+        std::unordered_set<std::string> visited;
+        std::string cur = norm;
+        while (!cur.empty() && visited.insert(cur).second) {
+            const JvmClassFile* cf = host_.loadClass(cur);
+            if (!cf) break;
+            chain.push_back(cf);
+            cur = cf->superName;
+        }
+        std::unordered_set<std::string> seenKeys;
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            for (const auto& f : (*it)->fields) {
+                if (!f.isStatic()) {
+                    const std::string key = f.name + ":" + f.descriptor;
+                    if (seenKeys.insert(key).second) {
+                        tmpl.emplace_back(key, defaultValueForDescriptor(f.descriptor));
+                    }
                 }
             }
+        }
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        fieldTemplateCache_.emplace(norm, tmpl);
+    }
+    std::lock_guard<std::mutex> lock(objectFieldsMutex_);
+    for (const auto& [k, v] : tmpl) {
+        if (obj.fields.find(k) == obj.fields.end()) {
+            obj.fields.emplace(k, v);
         }
     }
 }
@@ -245,19 +323,37 @@ const JvmClassFile* NokiaJvmInterpreter::findMethodInHierarchy(
     const JvmMethodInfo*& outMethod
 ) {
     outMethod = nullptr;
-    std::string cur = normalizeClassName(startClass);
+    const std::string normStart = normalizeClassName(startClass);
+    const std::string cacheKey = normStart + "#" + name + descriptor;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        auto it = methodCache_.find(cacheKey);
+        if (it != methodCache_.end()) {
+            outMethod = it->second.method;
+            return it->second.ownerClass;
+        }
+    }
+    std::string cur = normStart;
     std::unordered_set<std::string> visited;
+    const JvmClassFile* foundOwner = nullptr;
+    const JvmMethodInfo* foundMethod = nullptr;
     while (!cur.empty() && visited.insert(cur).second) {
         const JvmClassFile* cf = host_.loadClass(cur);
-        if (!cf) return nullptr;
+        if (!cf) break;
         const JvmMethodInfo* m = cf->findMethod(name, descriptor);
         if (m && !m->isAbstract()) {
-            outMethod = m;
-            return cf;
+            foundOwner = cf;
+            foundMethod = m;
+            break;
         }
         cur = cf->superName;
     }
-    return nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex_);
+        methodCache_.emplace(cacheKey, CachedMethodEntry{foundOwner, foundMethod});
+    }
+    outMethod = foundMethod;
+    return foundOwner;
 }
 
 JvmExecResult NokiaJvmInterpreter::invokeStatic(
@@ -309,6 +405,13 @@ JvmExecResult NokiaJvmInterpreter::dispatchMethod(
         (!isStatic && !isSpecial && receiver.kind == JvmValueKind::OBJECT && receiver.objVal)
             ? receiver.objVal->className
             : normalizeClassName(owner);
+
+    if (isStatic && targetOwner == kNokiaGles30Class) {
+        JvmExecResult glOut;
+        if (tryInvokeGles30Method(*ensureGpuEngine(), targetOwner, name, descriptor, args, glOut)) {
+            return glOut;
+        }
+    }
 
     if (isStatic) {
         auto initRes = ensureClassInitializedInternal(owner, budget);
@@ -449,7 +552,7 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
     if (!method.isStatic() && localIdx < locals.size()) {
         locals[localIdx++] = receiver;
     }
-    const auto argTypes = NokiaJvmCore::methodArgTypes(method.descriptor);
+    const auto& argTypes = getCachedArgTypes(method.descriptor);
     for (size_t i = 0; i < args.size() && localIdx < locals.size(); ++i) {
         locals[localIdx++] = args[i];
         const char ch = (i < argTypes.size() && !argTypes[i].empty()) ? argTypes[i][0] : 'I';
@@ -462,6 +565,18 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
     std::vector<JvmValue> stack(stackCap);
     size_t sp = 0u;
     size_t pc = 0u;
+    uint64_t pendingSteps = 0ULL;
+
+    auto flushSteps = [&]() noexcept {
+        if (pendingSteps != 0ULL) {
+            totalStepsExecuted_.fetch_add(pendingSteps, std::memory_order_relaxed);
+            pendingSteps = 0ULL;
+        }
+    };
+    struct ScopedStepFlush {
+        decltype(flushSteps)& fn;
+        ~ScopedStepFlush() noexcept { fn(); }
+    } stepFlusher{flushSteps};
 
     auto push = [&](JvmValue v) {
         if (sp < stack.size()) stack[sp++] = std::move(v);
@@ -498,7 +613,9 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
             lim.errorMessage = "Step budget exceeded in " + cf.name + "." + method.name;
             return lim;
         }
-        totalStepsExecuted_.fetch_add(1ULL, std::memory_order_relaxed);
+        if (++pendingSteps >= 256ULL) {
+            flushSteps();
+        }
         const size_t opPc = pc;
         const uint8_t op = readU1(code, pc++);
 
@@ -836,11 +953,15 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                 return JvmExecResult{};
 
             case 0xB2: { // getstatic
-                JvmMemberRef ref;
-                const bool okRef = cf.getMemberRef(readU2(code, pc), ref);
+                const CachedMemberRef ref = getCachedMemberRef(cf, readU2(code, pc));
                 pc += 2u;
-                if (!okRef) {
+                if (!ref.valid) {
                     pendingEx = makeExceptionObject("java/lang/NoSuchFieldError", "invalid field ref");
+                    break;
+                }
+                JvmValue glVal;
+                if (tryReadGles30StaticField(ref.normalizedOwner, ref.name, glVal)) {
+                    push(glVal);
                     break;
                 }
                 auto hostField = host_.readHostStaticField(ref.owner, ref.name, ref.descriptor);
@@ -853,11 +974,10 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                         pendingEx = initRes.thrownObject;
                         break;
                     }
-                    const std::string key = ref.name + ":" + ref.descriptor;
                     std::lock_guard<std::mutex> lock(stateMutex_);
-                    auto itCls = staticFields_.find(normalizeClassName(ref.owner));
+                    auto itCls = staticFields_.find(ref.normalizedOwner);
                     if (itCls != staticFields_.end()) {
-                        auto itF = itCls->second.find(key);
+                        auto itF = itCls->second.find(ref.fieldKey);
                         if (itF != itCls->second.end()) {
                             push(itF->second);
                             break;
@@ -868,11 +988,10 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                 break;
             }
             case 0xB3: { // putstatic
-                JvmMemberRef ref;
-                const bool okRef = cf.getMemberRef(readU2(code, pc), ref);
+                const CachedMemberRef ref = getCachedMemberRef(cf, readU2(code, pc));
                 pc += 2u;
                 JvmValue val = pop();
-                if (!okRef) {
+                if (!ref.valid) {
                     pendingEx = makeExceptionObject("java/lang/NoSuchFieldError", "invalid field ref");
                     break;
                 }
@@ -883,51 +1002,48 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                     break;
                 }
                 std::lock_guard<std::mutex> lock(stateMutex_);
-                staticFields_[normalizeClassName(ref.owner)][ref.name + ":" + ref.descriptor] = std::move(val);
+                staticFields_[ref.normalizedOwner][ref.fieldKey] = std::move(val);
                 break;
             }
             case 0xB4: { // getfield
-                JvmMemberRef ref;
-                const bool okRef = cf.getMemberRef(readU2(code, pc), ref);
+                const CachedMemberRef ref = getCachedMemberRef(cf, readU2(code, pc));
                 pc += 2u;
                 const JvmValue obj = pop();
                 if (!obj.objVal) {
                     pendingEx = makeExceptionObject("java/lang/NullPointerException", "getfield " + ref.name + " on null");
-                } else if (!okRef) {
+                } else if (!ref.valid) {
                     pendingEx = makeExceptionObject("java/lang/NoSuchFieldError", "invalid field ref");
                 } else {
                     std::lock_guard<std::mutex> lock(objectFieldsMutex_);
-                    auto it = obj.objVal->fields.find(ref.name + ":" + ref.descriptor);
+                    auto it = obj.objVal->fields.find(ref.fieldKey);
                     push(it != obj.objVal->fields.end() ? it->second : defaultValueForDescriptor(ref.descriptor));
                 }
                 break;
             }
             case 0xB5: { // putfield
-                JvmMemberRef ref;
-                const bool okRef = cf.getMemberRef(readU2(code, pc), ref);
+                const CachedMemberRef ref = getCachedMemberRef(cf, readU2(code, pc));
                 pc += 2u;
                 JvmValue val = pop();
                 const JvmValue obj = pop();
                 if (!obj.objVal) {
                     pendingEx = makeExceptionObject("java/lang/NullPointerException", "putfield " + ref.name + " on null");
-                } else if (!okRef) {
+                } else if (!ref.valid) {
                     pendingEx = makeExceptionObject("java/lang/NoSuchFieldError", "invalid field ref");
                 } else {
                     std::lock_guard<std::mutex> lock(objectFieldsMutex_);
-                    obj.objVal->fields[ref.name + ":" + ref.descriptor] = std::move(val);
+                    obj.objVal->fields[ref.fieldKey] = std::move(val);
                 }
                 break;
             }
 
             case 0xB6: case 0xB7: case 0xB8: case 0xB9: {
-                JvmMemberRef ref;
-                const bool okRef = cf.getMemberRef(readU2(code, pc), ref);
+                const CachedMemberRef ref = getCachedMemberRef(cf, readU2(code, pc));
                 pc += (op == 0xB9u) ? 4u : 2u;
-                if (!okRef) {
+                if (!ref.valid) {
                     pendingEx = makeExceptionObject("java/lang/NoSuchMethodError", "invalid method ref");
                     break;
                 }
-                const int32_t argc = NokiaJvmCore::countMethodArgs(ref.descriptor);
+                const int32_t argc = ref.argc;
                 std::vector<JvmValue> callArgs(static_cast<size_t>(std::max<int32_t>(0, argc)));
                 for (int32_t i = argc - 1; i >= 0; --i) {
                     callArgs[static_cast<size_t>(i)] = pop();
@@ -940,7 +1056,7 @@ JvmExecResult NokiaJvmInterpreter::executeMethod(
                 if (!callRes.ok) {
                     if (callRes.destroyed || callRes.stepLimitExceeded || !callRes.thrownObject) return callRes;
                     pendingEx = callRes.thrownObject;
-                } else if (NokiaJvmCore::methodReturnType(ref.descriptor) != "V") {
+                } else if (!ref.isVoid) {
                     push(std::move(callRes.returnValue));
                 }
                 break;

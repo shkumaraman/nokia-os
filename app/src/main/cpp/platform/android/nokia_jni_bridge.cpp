@@ -1,4 +1,6 @@
 #include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <android/bitmap.h>
 #include <android/log.h>
 #include <algorithm>
@@ -7,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "../../core/NokiaDisplayEngine.hpp"
+#include "../../core/NokiaFontEngine.hpp"
 #include "../../core/NokiaCameraService.hpp"
 #include "../../core/NokiaFileManagerService.hpp"
 #include "../../core/NokiaMailService.hpp"
@@ -226,6 +229,15 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeGetTelemetry(
 ) {
     std::string summary = osCore().telemetrySummary();
     return toJString(env, summary);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeGetOpenGlVersion(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    std::string version = osCore().gpuOpenGlVersion();
+    return toJString(env, version);
 }
 
 JNIEXPORT jint JNICALL
@@ -3283,6 +3295,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     }
 
     const int32_t stridePx = static_cast<int32_t>(info.stride / 4U);
+    state.isRtl = nokia::NokiaOsCore::settingsIsRtlLanguage(osCore().settingsState().languageCode);
     const bool ok = osCore().uiRenderFramebuffer(
         static_cast<uint32_t*>(pixels),
         stridePx,
@@ -3295,6 +3308,52 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     }
     AndroidBitmap_unlockPixels(env, bitmap);
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeInitFonts(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject assetManagerObj
+) {
+    if (assetManagerObj == nullptr) {
+        return static_cast<jint>(nokia::NokiaFontEngine::instance().loadedFontCount());
+    }
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManagerObj);
+    if (mgr == nullptr) {
+        return static_cast<jint>(nokia::NokiaFontEngine::instance().loadedFontCount());
+    }
+
+    auto& engine = nokia::NokiaFontEngine::instance();
+    constexpr size_t kScriptCount = static_cast<size_t>(nokia::NokiaFontScript::COUNT);
+    constexpr off64_t kMaxFontBytes = 8 * 1024 * 1024;
+    for (size_t i = 0; i < kScriptCount; ++i) {
+        const auto script = static_cast<nokia::NokiaFontScript>(i);
+        if (engine.hasFont(script)) continue;
+        const char* fileName = nokia::NokiaFontEngine::fontFileName(script);
+        if (fileName == nullptr || fileName[0] == '\0') continue;
+
+        const std::string assetPath = std::string("fonts/") + fileName;
+        AAsset* asset = AAssetManager_open(mgr, assetPath.c_str(), AASSET_MODE_BUFFER);
+        if (asset == nullptr) continue;
+
+        const off64_t len = AAsset_getLength64(asset);
+        if (len > 0 && len <= kMaxFontBytes) {
+            std::vector<uint8_t> buf(static_cast<size_t>(len));
+            size_t totalRead = 0;
+            while (totalRead < buf.size()) {
+                const int n = AAsset_read(asset, buf.data() + totalRead, buf.size() - totalRead);
+                if (n <= 0) break;
+                totalRead += static_cast<size_t>(n);
+            }
+            if (totalRead == buf.size()) {
+                engine.loadFontFromMemory(script, buf.data(), buf.size());
+            }
+        }
+        AAsset_close(asset);
+    }
+    LOGI("NokiaFontEngine loaded %zu/%zu Noto Sans script fonts", engine.loadedFontCount(), kScriptCount);
+    return static_cast<jint>(engine.loadedFontCount());
 }
 
 } // extern "C"

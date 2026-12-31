@@ -253,4 +253,37 @@ class IndianEmergencyAndLanguagesAuditTest {
         val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
         assertTrue("android.permission.VIBRATE missing", "android.permission.VIBRATE" in perms)
     }
+
+    @Test
+    fun all12BundledNotoSansFontAssetsExistAndAreValidTrueTypeBinaries() {
+        val expectedFonts = listOf(
+            "noto_sans.ttf",
+            "noto_sans_devanagari.ttf",
+            "noto_sans_bengali.ttf",
+            "noto_sans_gurmukhi.ttf",
+            "noto_sans_gujarati.ttf",
+            "noto_sans_oriya.ttf",
+            "noto_sans_tamil.ttf",
+            "noto_sans_telugu.ttf",
+            "noto_sans_kannada.ttf",
+            "noto_sans_malayalam.ttf",
+            "noto_sans_ol_chiki.ttf",
+            "noto_sans_arabic.ttf"
+        )
+        val bundled = app.assets.list("fonts")?.toSet().orEmpty()
+        for (fontName in expectedFonts) {
+            assertTrue("Missing bundled font asset fonts/$fontName", fontName in bundled)
+            app.assets.open("fonts/$fontName").use { stream ->
+                val bytes = stream.readBytes()
+                assertTrue("Font $fontName is too small (${bytes.size} bytes)", bytes.size > 10_000)
+                // Standard TrueType sfnt signature: 0x00010000
+                assertEquals("Invalid TTF header in $fontName", 0x00, bytes[0].toInt() and 0xFF)
+                assertEquals("Invalid TTF header in $fontName", 0x01, bytes[1].toInt() and 0xFF)
+                assertEquals("Invalid TTF header in $fontName", 0x00, bytes[2].toInt() and 0xFF)
+                assertEquals("Invalid TTF header in $fontName", 0x00, bytes[3].toInt() and 0xFF)
+            }
+        }
+        // Safe no-op when libnokia_os.so is absent in JVM unit tests
+        assertEquals(0, NokiaNativeBridge.initFonts(app.assets))
+    }
 }

@@ -2,9 +2,11 @@
 #define NOKIA_OS_CORE_HPP
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include "NokiaDisplayEngine.hpp"
+#include "NokiaGpuDemo.hpp"
 #include "NokiaCameraService.hpp"
 #include "NokiaFileManagerService.hpp"
 #include "NokiaMailService.hpp"
@@ -537,6 +539,7 @@ public:
         const NokiaFbRenderState& state
     ) const;
 
+    [[nodiscard]] std::string gpuOpenGlVersion() const;
     [[nodiscard]] std::string telemetrySummary() const;
 
 private:
@@ -560,6 +563,9 @@ private:
     NokiaEmergencyAlertService emergencyAlertService_{};
     NokiaAccessibility accessibilityService_{};
     NokiaUiEngine uiEngine_{};
+    mutable std::unique_ptr<NokiaGpuDemo> gpuDemo_{};
+    mutable bool gpuVersionProbed_ = false;
+    mutable std::string cachedGpuVersion_;
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

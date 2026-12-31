@@ -733,5 +733,84 @@ class NokiaFramebufferUiTest {
         assertEquals(3, missingJarPayload?.mode)
         assertEquals("NO JAR", missingJarPayload?.heroStatus)
         assertEquals("Back", missingJarPayload?.softRight)
+
+        // 6. Loading state renders directly via C++20 mode 7 card (zero Kotlin Canvas fallback)
+        val loadingPayload = buildJ2me(
+            vmUi = com.example.j2me.MidletUiSnapshot(
+                running = true,
+                appName = "Snake EX2",
+                isLoading = true
+            ),
+            frame = null
+        )
+        assertEquals(7, loadingPayload?.mode)
+        assertEquals("Loading...", loadingPayload?.heroSub)
+
+        // 7. Non-Canvas LCDUI List renders directly via C++20 mode 1 scrolling list
+        val lcduiListPayload = buildJ2me(
+            vmUi = com.example.j2me.MidletUiSnapshot(
+                running = true,
+                appName = "Settings App",
+                lcduiTitle = "Main",
+                lcduiItems = listOf("Start", "Options", "About"),
+                lcduiSelectedIndex = 1,
+                leftCommandLabel = "OK",
+                rightCommandLabel = "Exit"
+            ),
+            frame = null
+        )
+        assertEquals(1, lcduiListPayload?.mode)
+        assertEquals("Main", lcduiListPayload?.headerTitle)
+        assertEquals(3, lcduiListPayload?.rowLabels?.size)
+        assertEquals("Options", lcduiListPayload?.rowLabels?.get(1))
+        assertEquals("Select", lcduiListPayload?.softCenter)
+        assertEquals("OK", lcduiListPayload?.softLeft)
+        assertEquals("Exit", lcduiListPayload?.softRight)
+
+        val lcduiListNoCmd = buildJ2me(
+            vmUi = com.example.j2me.MidletUiSnapshot(
+                running = true,
+                appName = "Info App",
+                lcduiTitle = "Items",
+                lcduiItems = listOf("One", "Two"),
+                lcduiSelectedIndex = 0,
+                leftCommandLabel = "",
+                rightCommandLabel = "Back"
+            ),
+            frame = null
+        )
+        assertEquals(1, lcduiListNoCmd?.mode)
+        assertEquals("", lcduiListNoCmd?.softCenter)
+        assertEquals("Back", lcduiListNoCmd?.softRight)
+
+        // 8. Non-Canvas LCDUI Alert/Form text renders directly via C++20 mode 2 document view
+        val lcduiAlertPayload = buildJ2me(
+            vmUi = com.example.j2me.MidletUiSnapshot(
+                running = true,
+                appName = "Alert App",
+                lcduiTitle = "Notice",
+                lcduiBody = "Saved successfully",
+                rightCommandLabel = "Back"
+            ),
+            frame = null
+        )
+        assertEquals(2, lcduiAlertPayload?.mode)
+        assertEquals("Notice", lcduiAlertPayload?.headerTitle)
+        assertEquals("Saved successfully", lcduiAlertPayload?.bodyText)
+        assertEquals("Back", lcduiAlertPayload?.softRight)
+
+        // 9. VM ERROR includes step count & unsupported API diagnostics when present
+        val errDiagPayload = buildJ2me(
+            vmUi = com.example.j2me.MidletUiSnapshot(
+                running = false,
+                errorText = "NoSuchMethodError: foo",
+                totalStepsExecuted = 4200L,
+                unsupportedApis = listOf("javax/microedition/m3g/Graphics3D.getInstance()Ljavax/microedition/m3g/Graphics3D;")
+            )
+        )
+        assertEquals(3, errDiagPayload?.mode)
+        assertEquals("VM ERROR", errDiagPayload?.heroStatus)
+        assertTrue(errDiagPayload?.bodyText?.contains("Steps: 4200") == true)
+        assertTrue(errDiagPayload?.bodyText?.contains("Unsupported APIs (1):") == true)
     }
 }

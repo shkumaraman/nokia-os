@@ -1,6 +1,7 @@
 #include "NokiaFramebufferRenderer.hpp"
 #include "NokiaDisplayEngine.hpp"
 #include "NokiaFbIcons.hpp"
+#include "NokiaFontEngine.hpp"
 
 #include <algorithm>
 #include <array>
@@ -123,6 +124,7 @@ struct Canvas {
     int32_t s = 1;       // Base geometric scale (1 for 240x320, 2 for 480x640)
     int32_t textS = 1;   // Primary legible text scale (1 for 240x320, 3 for 480x640)
     int32_t subTextS = 1;// Secondary text scale (1 for 240x320, 2 for 480x640)
+    bool isRtl = false;
 
     void setPx(int32_t x, int32_t y, uint32_t argb) const noexcept {
         if (x < 0 || y < 0 || x >= w || y >= h) return;
@@ -344,15 +346,28 @@ struct Canvas {
         }
     }
 
-    [[nodiscard]] static int32_t textWidth(std::string_view str, int32_t scale) noexcept {
-        if (str.empty()) return 0;
+    [[nodiscard]] static int32_t ttfPixelHeight(int32_t scale) noexcept {
         const int32_t sc = std::max<int32_t>(1, scale);
-        return static_cast<int32_t>(str.size()) * (6 * sc) - sc;
+        return sc * 7 + (sc <= 3 ? 4 : 6);
     }
 
-    [[nodiscard]] static std::string clipText(std::string_view str, int32_t maxWidthPx, int32_t scale) {
+    [[nodiscard]] int32_t textWidth(std::string_view str, int32_t scale) const noexcept {
+        if (str.empty()) return 0;
+        const int32_t sc = std::max<int32_t>(1, scale);
+        const auto& fe = NokiaFontEngine::instance();
+        if (fe.hasAnyFontLoaded()) {
+            return fe.measureTextWidth(str, ttfPixelHeight(sc), isRtl);
+        }
+        return static_cast<int32_t>(NokiaFontEngine::utf8Length(str)) * (6 * sc) - sc;
+    }
+
+    [[nodiscard]] std::string clipText(std::string_view str, int32_t maxWidthPx, int32_t scale) const {
         if (maxWidthPx <= 0 || str.empty()) return "";
         const int32_t sc = std::max<int32_t>(1, scale);
+        const auto& fe = NokiaFontEngine::instance();
+        if (fe.hasAnyFontLoaded()) {
+            return fe.clipUtf8ToWidth(str, maxWidthPx, ttfPixelHeight(sc), isRtl);
+        }
         const int32_t maxChars = (maxWidthPx + sc) / (6 * sc);
         if (maxChars <= 0) return "";
         if (static_cast<int32_t>(str.size()) <= maxChars) return std::string(str);
@@ -383,9 +398,45 @@ struct Canvas {
         }
     }
 
+    void drawGlyphAlpha(int32_t gx, int32_t gy, const NokiaGlyphBitmap& bmp, uint32_t argb) const noexcept {
+        if (bmp.width <= 0 || bmp.height <= 0 || bmp.alpha.empty()) return;
+        for (int32_t r = 0; r < bmp.height; ++r) {
+            const int32_t py = gy + r;
+            if (py < 0 || py >= h) continue;
+            const size_t rowOff = static_cast<size_t>(r) * static_cast<size_t>(bmp.width);
+            for (int32_t c = 0; c < bmp.width; ++c) {
+                const uint8_t a = bmp.alpha[rowOff + static_cast<size_t>(c)];
+                if (a > 4u) {
+                    blendPx(gx + c, py, argb, a);
+                }
+            }
+        }
+    }
+
     void drawText(int32_t x, int32_t y, std::string_view str, uint32_t argb, int32_t scale, int32_t maxWidthPx = 0) const {
         const int32_t sc = std::max<int32_t>(1, scale);
         const std::string clipped = (maxWidthPx > 0) ? clipText(str, maxWidthPx, sc) : std::string(str);
+        const auto& fe = NokiaFontEngine::instance();
+        if (fe.hasAnyFontLoaded()) {
+            const int32_t pxH = ttfPixelHeight(sc);
+            const auto shaped = fe.shapeText(clipped, pxH, isRtl);
+            const int32_t ascent = fe.getLineAscent(NokiaFontScript::LATIN, pxH);
+            const int32_t baselineY = y + (7 * sc + ascent) / 2 - (sc >= 3 ? 2 : 1);
+            int32_t penX = x;
+            for (const auto& sg : shaped) {
+                if (!sg.isFallbackAscii && sg.glyphIndex > 0) {
+                    if (const auto* bmp = fe.getGlyphBitmap(sg.script, sg.glyphIndex, pxH)) {
+                        drawGlyphAlpha(penX + bmp->xoff + sg.offsetX, baselineY + bmp->yoff + sg.offsetY, *bmp, argb);
+                    }
+                    penX += sg.advanceX;
+                } else {
+                    const char fbCh = (sg.codepoint >= 32u && sg.codepoint <= 126u) ? static_cast<char>(sg.codepoint) : '?';
+                    drawChar(penX, y, fbCh, argb, sc);
+                    penX += 6 * sc;
+                }
+            }
+            return;
+        }
         int32_t cx = x;
         for (char ch : clipped) {
             drawChar(cx, y, ch, argb, sc);
@@ -410,8 +461,7 @@ struct Canvas {
         std::string_view text, uint32_t argb, int32_t scale, int32_t lineGapPx
     ) const {
         const int32_t sc = std::max<int32_t>(1, scale);
-        const int32_t maxChars = std::max(1, (maxW + sc) / (6 * sc));
-        const int32_t lineH = 7 * sc + lineGapPx;
+        const int32_t lineH = 7 * sc + lineGapPx + (NokiaFontEngine::instance().hasAnyFontLoaded() ? (sc <= 2 ? 4 : 6) : 0);
         int32_t cy = y;
         size_t pos = 0;
 
@@ -429,16 +479,34 @@ struct Canvas {
             while (p < para.size() && (cy + 7 * sc) <= (y + maxH)) {
                 while (p < para.size() && para[p] == ' ') ++p;
                 if (p >= para.size()) break;
-                size_t take = std::min(static_cast<size_t>(maxChars), para.size() - p);
-                if (p + take < para.size()) {
-                    const size_t sp = para.rfind(' ', p + take);
-                    if (sp != std::string_view::npos && sp > p) {
-                        take = sp - p;
+
+                // Measure real UTF-8 word wrap fit against maxW
+                size_t scan = p;
+                size_t bestEnd = p;
+                size_t lastSpace = std::string_view::npos;
+                while (scan < para.size()) {
+                    const size_t prev = scan;
+                    const uint32_t cp = NokiaFontEngine::decodeUtf8(para, scan);
+                    const std::string_view candidate = para.substr(p, scan - p);
+                    if (textWidth(candidate, sc) > maxW) {
+                        if (lastSpace != std::string_view::npos && lastSpace > p) {
+                            bestEnd = lastSpace;
+                        } else {
+                            bestEnd = (prev > p) ? prev : scan;
+                        }
+                        break;
                     }
+                    if (cp == ' ') lastSpace = prev;
+                    bestEnd = scan;
                 }
-                drawText(x, cy, para.substr(p, take), argb, sc, 0);
+                const std::string_view lineSlice = para.substr(p, bestEnd - p);
+                if (isRtl) {
+                    drawRightText(x + maxW, cy, lineSlice, argb, sc, 0);
+                } else {
+                    drawText(x, cy, lineSlice, argb, sc, 0);
+                }
                 cy += lineH;
-                p += take;
+                p = bestEnd;
             }
             pos = (nl == std::string_view::npos) ? text.size() : (nl + 1);
         }
@@ -599,14 +667,22 @@ void drawHeaderBar(const Canvas& cv, int32_t y, int32_t h, uint32_t topArgb, uin
 
     const int32_t sidePad = hi ? 20 : 10 * s;
     const int32_t badgeSc = hi ? 2 : 1;
-    const int32_t badgeW = badge.empty() ? 0 : (Canvas::textWidth(badge, badgeSc) + sidePad);
+    const int32_t badgeW = badge.empty() ? 0 : (cv.textWidth(badge, badgeSc) + sidePad);
     const int32_t titleMaxW = std::max(40, cv.w - sidePad * 2 - badgeW);
     const int32_t titleSc = cv.pickFittingScale(title, titleMaxW, cv.textS, cv.subTextS);
     const int32_t textY = y + (h - 7 * titleSc) / 2;
-    cv.drawText(sidePad, textY + s, title, 0xFF061528u, titleSc, titleMaxW);
-    cv.drawText(sidePad, textY, title, 0xFFFFFFFFu, titleSc, titleMaxW);
-    if (!badge.empty()) {
-        cv.drawRightText(cv.w - sidePad, y + (h - 7 * badgeSc) / 2, badge, 0xFFDCEBFFu, badgeSc, badgeW);
+    if (cv.isRtl) {
+        cv.drawRightText(cv.w - sidePad, textY + s, title, 0xFF061528u, titleSc, titleMaxW);
+        cv.drawRightText(cv.w - sidePad, textY, title, 0xFFFFFFFFu, titleSc, titleMaxW);
+        if (!badge.empty()) {
+            cv.drawText(sidePad, y + (h - 7 * badgeSc) / 2, badge, 0xFFDCEBFFu, badgeSc, badgeW);
+        }
+    } else {
+        cv.drawText(sidePad, textY + s, title, 0xFF061528u, titleSc, titleMaxW);
+        cv.drawText(sidePad, textY, title, 0xFFFFFFFFu, titleSc, titleMaxW);
+        if (!badge.empty()) {
+            cv.drawRightText(cv.w - sidePad, y + (h - 7 * badgeSc) / 2, badge, 0xFFDCEBFFu, badgeSc, badgeW);
+        }
     }
 }
 
@@ -676,7 +752,7 @@ void drawStandbyScreen(const Canvas& cv, int32_t topY, int32_t botY, const Nokia
 
     // Glossy rounded profile pill
     const int32_t pillSc = hi ? cv.pickFittingScale(st.profileLabel, cv.w - 96, 3, 2) : 1;
-    const int32_t pillW = std::min(cv.w - (hi ? 60 : 40 * s), std::max(hi ? 210 : 88 * s, Canvas::textWidth(st.profileLabel, pillSc) + (hi ? 56 : 28 * s)));
+    const int32_t pillW = std::min(cv.w - (hi ? 60 : 40 * s), std::max(hi ? 210 : 88 * s, cv.textWidth(st.profileLabel, pillSc) + (hi ? 56 : 28 * s)));
     const int32_t pillH = hi ? 54 : 20 * s;
     const int32_t pillX = (cv.w - pillW) / 2;
     const int32_t pillY = opY + 7 * opSc + (hi ? 34 : 18 * s);
@@ -687,7 +763,7 @@ void drawStandbyScreen(const Canvas& cv, int32_t topY, int32_t botY, const Nokia
     if (st.unreadCount > 0) {
         const std::string msg = std::to_string(st.unreadCount) + " new msg";
         const int32_t nsc = hi ? cv.pickFittingScale(msg, cv.w - 84, 3, 2) : 1;
-        const int32_t nw = std::min(cv.w - (hi ? 48 : 32 * s), std::max(hi ? 240 : 124 * s, Canvas::textWidth(msg, nsc) + (hi ? 48 : 24 * s)));
+        const int32_t nw = std::min(cv.w - (hi ? 48 : 32 * s), std::max(hi ? 240 : 124 * s, cv.textWidth(msg, nsc) + (hi ? 48 : 24 * s)));
         const int32_t nh = hi ? 54 : 20 * s;
         const int32_t nx = (cv.w - nw) / 2;
         const int32_t ny = botY - (hi ? 82 : 44 * s);
@@ -777,21 +853,35 @@ void drawScrollingList(
 
         if (val.empty()) {
             const int32_t lsc = cv.pickFittingScale(label, innerW, cv.textS, cv.subTextS);
-            cv.drawText(tx, ry + (rowH - 7 * lsc) / 2, label, txtCol, lsc, innerW);
+            if (cv.isRtl) {
+                cv.drawRightText(rowRightX, ry + (rowH - 7 * lsc) / 2, label, txtCol, lsc, innerW);
+            } else {
+                cv.drawText(tx, ry + (rowH - 7 * lsc) / 2, label, txtCol, lsc, innerW);
+            }
         } else {
-            const int32_t labelW = Canvas::textWidth(label, cv.textS);
-            const int32_t valW = Canvas::textWidth(val, cv.subTextS);
+            const int32_t labelW = cv.textWidth(label, cv.textS);
+            const int32_t valW = cv.textWidth(val, cv.subTextS);
             if (labelW + valW + (hi ? 24 : 8) <= innerW) {
-                cv.drawText(tx, ry + (rowH - 7 * cv.textS) / 2, label, txtCol, cv.textS, innerW - valW - (hi ? 16 : 6));
-                cv.drawRightText(rowRightX, ry + (rowH - 7 * cv.subTextS) / 2, val, subCol, cv.subTextS, valW + 8);
+                if (cv.isRtl) {
+                    cv.drawRightText(rowRightX, ry + (rowH - 7 * cv.textS) / 2, label, txtCol, cv.textS, innerW - valW - (hi ? 16 : 6));
+                    cv.drawText(tx, ry + (rowH - 7 * cv.subTextS) / 2, val, subCol, cv.subTextS, valW + 8);
+                } else {
+                    cv.drawText(tx, ry + (rowH - 7 * cv.textS) / 2, label, txtCol, cv.textS, innerW - valW - (hi ? 16 : 6));
+                    cv.drawRightText(rowRightX, ry + (rowH - 7 * cv.subTextS) / 2, val, subCol, cv.subTextS, valW + 8);
+                }
             } else {
                 // Two-line spacious stack: title top, live value bottom
                 const int32_t lsc = cv.pickFittingScale(label, innerW, cv.subTextS, 1);
                 const int32_t vsc = hi ? 2 : 1;
                 const int32_t totalTextH = 7 * lsc + (hi ? 8 : 3) + 7 * vsc;
                 const int32_t ty = ry + (rowH - totalTextH) / 2;
-                cv.drawText(tx, ty, label, txtCol, lsc, innerW);
-                cv.drawText(tx, ty + 7 * lsc + (hi ? 8 : 3), val, focused ? 0xFFE3F2FDu : st.textSecondaryArgb, vsc, innerW);
+                if (cv.isRtl) {
+                    cv.drawRightText(rowRightX, ty, label, txtCol, lsc, innerW);
+                    cv.drawRightText(rowRightX, ty + 7 * lsc + (hi ? 8 : 3), val, focused ? 0xFFE3F2FDu : st.textSecondaryArgb, vsc, innerW);
+                } else {
+                    cv.drawText(tx, ty, label, txtCol, lsc, innerW);
+                    cv.drawText(tx, ty + 7 * lsc + (hi ? 8 : 3), val, focused ? 0xFFE3F2FDu : st.textSecondaryArgb, vsc, innerW);
+                }
             }
         }
     }
@@ -1113,7 +1203,7 @@ void drawHeroScreen(const Canvas& cv, int32_t topY, int32_t botY, const NokiaFbR
         const bool isRec = (st.heroStatus.find("REC") != std::string::npos || st.heroStatus.find("RING") != std::string::npos);
         const uint32_t pillBg = isRec ? 0xFFD32F2Fu : st.accentArgb;
         const int32_t pSc = hi ? 2 : 1;
-        const int32_t pW = std::min(cardW - 36, std::max(hi ? 120 : 60, Canvas::textWidth(st.heroStatus, pSc) + (hi ? 34 : 14)));
+        const int32_t pW = std::min(cardW - 36, std::max(hi ? 120 : 60, cv.textWidth(st.heroStatus, pSc) + (hi ? 34 : 14)));
         const int32_t pH = hi ? 34 : 15;
         cv.fillRoundRect((cv.w - pW) / 2, curY, pW, pH, static_cast<float>(pH) * 0.5f, pillBg);
         cv.drawCenteredText(cv.w / 2, curY + (pH - 7 * pSc) / 2, st.heroStatus, 0xFFFFFFFFu, pSc, pW - 10);
@@ -1418,36 +1508,43 @@ void drawJ2meScreen(const Canvas& cv, int32_t topY, int32_t botY, const NokiaFbR
     const int32_t dstH = std::clamp(m.vpH, 1, botY - dstY);
 
     if (st.j2meNativeDemo) {
-        cv.fillRect(dstX, dstY, dstW, dstH, 0xFF0F2334u);
-
-        const int32_t stepX = std::max(12, dstW / std::max(8, m.logicalW / 16));
-        const int32_t stepY = std::max(12, dstH / std::max(8, m.logicalH / 16));
-        for (int32_t x = dstX; x < dstX + dstW; x += stepX) {
-            cv.fillRect(x, dstY, 1, dstH, 0xFF1A3E5Au);
+        if (st.j2mePixels != nullptr && st.j2meWidth > 0 && st.j2meHeight > 0 && st.j2meStridePx >= st.j2meWidth) {
+            const int32_t srcW = st.j2meWidth;
+            const int32_t srcH = st.j2meHeight;
+            const int32_t srcStride = st.j2meStridePx;
+            for (int32_t dy = 0; dy < dstH; ++dy) {
+                const int32_t sy = std::clamp((dy * srcH) / dstH, 0, srcH - 1);
+                const uint32_t* srcRow = st.j2mePixels + static_cast<size_t>(sy) * static_cast<size_t>(srcStride);
+                uint32_t* dstRow = cv.pixels + static_cast<size_t>(dstY + dy) * static_cast<size_t>(cv.stride) + static_cast<size_t>(dstX);
+                for (int32_t dx = 0; dx < dstW; ++dx) {
+                    const int32_t sx = std::clamp((dx * srcW) / dstW, 0, srcW - 1);
+                    dstRow[dx] = srcRow[sx] | 0xFF000000u;
+                }
+            }
+            const std::string hud = "GLES 3.0 " + std::to_string(m.logicalW) + "x" + std::to_string(m.logicalH) + " " + std::to_string(m.scalePercent) + "%";
+            const int32_t hSc = cv.pickFittingScale(hud, std::max(40, dstW - 24), hi ? 2 : 1, 1);
+            const int32_t pillW = std::min(std::max(40, dstW - 12), cv.textWidth(hud, hSc) + (hi ? 24 : 10));
+            const int32_t pillH = hi ? 32 : 14;
+            const int32_t pillX = dstX + (dstW - pillW) / 2;
+            const int32_t pillY = dstY + (hi ? 10 : 4);
+            cv.fillRoundRect(pillX, pillY, pillW, pillH, static_cast<float>(pillH) * 0.5f, 0xFF000000u, 185u);
+            cv.drawCenteredText(dstX + dstW / 2, pillY + (pillH - 7 * hSc) / 2, hud, 0xFFA7F3D0u, hSc, pillW - 8);
+        } else {
+            // Explicit GPU error — zero silent CPU fake fallback
+            const int32_t pad = hi ? 20 : 8;
+            const int32_t cardW = std::max(48, cv.w - pad * 2);
+            const int32_t cardH = std::max(48, availH - pad * 2);
+            cv.fillRoundRect(pad, topY + pad, cardW, cardH, hi ? 14.0f : 7.0f, 0xFF1F1214u);
+            cv.drawRoundBorder(pad, topY + pad, cardW, cardH, hi ? 14.0f : 7.0f, 0xFFEF4444u, hi ? 2.5f : 1.0f);
+            const int32_t tSc = cv.pickFittingScale("GPU ERROR", cardW - 28, cv.textS, cv.subTextS);
+            cv.drawCenteredText(cv.w / 2, topY + pad + (hi ? 28 : 10), "GPU ERROR", 0xFFFCA5A5u, tSc, cardW - 28);
+            const std::string detail = st.bodyText.empty()
+                ? "OpenGL ES 3.0 GPU unavailable. 2D CPU OS UI remains active."
+                : st.bodyText;
+            const int32_t bTop = topY + pad + (hi ? 78 : 28);
+            const int32_t bH = std::max(24, cardH - (hi ? 104 : 38));
+            cv.drawWrappedText(pad + (hi ? 18 : 8), bTop, cardW - (hi ? 36 : 16), bH, detail, 0xFFFEE2E2u, hi ? 2 : 1, hi ? 8 : 3);
         }
-        for (int32_t y = dstY; y < dstY + dstH; y += stepY) {
-            cv.fillRect(dstX, y, dstW, 1, 0xFF1A3E5Au);
-        }
-
-        const int32_t bdr = hi ? 3 : 2;
-        cv.fillRect(dstX, dstY, dstW, bdr, 0xFF0B57D0u);
-        cv.fillRect(dstX, dstY + dstH - bdr, dstW, bdr, 0xFF0B57D0u);
-        cv.fillRect(dstX, dstY, bdr, dstH, 0xFF0B57D0u);
-        cv.fillRect(dstX + dstW - bdr, dstY, bdr, dstH, 0xFF0B57D0u);
-
-        const int32_t boxSize = std::max(14, std::min(dstW, dstH) / 9);
-        const int32_t spanX = std::max(1, dstW - boxSize - 16);
-        const int32_t spanY = std::max(1, dstH - boxSize - 16);
-        const int32_t tick = std::max(0, st.j2meTick);
-        int32_t px = (tick * 7) % (spanX * 2);
-        if (px > spanX) px = spanX * 2 - px;
-        int32_t py = (tick * 5) % (spanY * 2);
-        if (py > spanY) py = spanY * 2 - py;
-        cv.fillRoundRect(dstX + 8 + px, dstY + 8 + py, boxSize, boxSize, hi ? 6.0f : 3.0f, 0xFF34D399u);
-
-        const std::string hud = "C++20 HAL " + std::to_string(m.logicalW) + "x" + std::to_string(m.logicalH) + " " + std::to_string(m.scalePercent) + "%";
-        const int32_t hSc = cv.pickFittingScale(hud, std::max(40, dstW - 20), hi ? 2 : 1, 1);
-        cv.drawCenteredText(dstX + dstW / 2, dstY + (hi ? 12 : 5), hud, 0xFFA7F3D0u, hSc, std::max(32, dstW - 16));
     } else if (st.j2mePixels != nullptr && st.j2meWidth > 0 && st.j2meHeight > 0 && st.j2meStridePx >= st.j2meWidth) {
         const int32_t srcW = st.j2meWidth;
         const int32_t srcH = st.j2meHeight;
@@ -1505,7 +1602,7 @@ bool NokiaFramebufferRenderer::render(
     const int32_t scale = std::clamp(width / 240, 1, 3);
     const int32_t textS = hi ? 3 : 1;
     const int32_t subTextS = hi ? 2 : 1;
-    const Canvas cv{pixels, stridePx, width, height, scale, textS, subTextS};
+    const Canvas cv{pixels, stridePx, width, height, scale, textS, subTextS, state.isRtl};
 
     if (state.mode == 6) {
         drawSleepOrAlwaysOnScreen(cv, state);

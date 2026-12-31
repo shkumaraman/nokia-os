@@ -57,6 +57,8 @@ class MidpRuntimeBridge(
     val displayableCommands = java.util.concurrent.ConcurrentHashMap<JvmObject, MutableList<MidpCommand>>()
     val displayableListeners = java.util.concurrent.ConcurrentHashMap<JvmObject, JvmObject>()
     val rmsStores = java.util.concurrent.ConcurrentHashMap<String, MutableMap<Int, ByteArray>>()
+    private val rmsMeta = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>() // version to lastModified
+    private val rmsEnumerations = java.util.concurrent.ConcurrentHashMap<String, MutableList<RecordEnumerationState>>()
     val unsupportedCalls = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
     override fun readHostStaticField(owner: String, name: String, descriptor: String): HostCallResult = when {
@@ -166,6 +168,94 @@ class MidpRuntimeBridge(
             "MIN_VALUE" -> HostCallResult.Handled(Long.MIN_VALUE)
             else -> HostCallResult.NotHandled
         }
+        owner == "java/lang/Byte" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Byte.MAX_VALUE.toInt())
+            "MIN_VALUE" -> HostCallResult.Handled(Byte.MIN_VALUE.toInt())
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Short" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Short.MAX_VALUE.toInt())
+            "MIN_VALUE" -> HostCallResult.Handled(Short.MIN_VALUE.toInt())
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Float" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Float.MAX_VALUE)
+            "MIN_VALUE" -> HostCallResult.Handled(Float.MIN_VALUE)
+            "NaN" -> HostCallResult.Handled(Float.NaN)
+            "POSITIVE_INFINITY" -> HostCallResult.Handled(Float.POSITIVE_INFINITY)
+            "NEGATIVE_INFINITY" -> HostCallResult.Handled(Float.NEGATIVE_INFINITY)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/lang/Double" -> when (name) {
+            "MAX_VALUE" -> HostCallResult.Handled(Double.MAX_VALUE)
+            "MIN_VALUE" -> HostCallResult.Handled(Double.MIN_VALUE)
+            "NaN" -> HostCallResult.Handled(Double.NaN)
+            "POSITIVE_INFINITY" -> HostCallResult.Handled(Double.POSITIVE_INFINITY)
+            "NEGATIVE_INFINITY" -> HostCallResult.Handled(Double.NEGATIVE_INFINITY)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "java/util/Calendar" -> when (name) {
+            "YEAR" -> HostCallResult.Handled(java.util.Calendar.YEAR)
+            "MONTH" -> HostCallResult.Handled(java.util.Calendar.MONTH)
+            "DATE", "DAY_OF_MONTH" -> HostCallResult.Handled(java.util.Calendar.DAY_OF_MONTH)
+            "DAY_OF_WEEK" -> HostCallResult.Handled(java.util.Calendar.DAY_OF_WEEK)
+            "HOUR" -> HostCallResult.Handled(java.util.Calendar.HOUR)
+            "HOUR_OF_DAY" -> HostCallResult.Handled(java.util.Calendar.HOUR_OF_DAY)
+            "MINUTE" -> HostCallResult.Handled(java.util.Calendar.MINUTE)
+            "SECOND" -> HostCallResult.Handled(java.util.Calendar.SECOND)
+            "MILLISECOND" -> HostCallResult.Handled(java.util.Calendar.MILLISECOND)
+            "AM_PM" -> HostCallResult.Handled(java.util.Calendar.AM_PM)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/Alert" && name == "FOREVER" -> HostCallResult.Handled(-2)
+        owner == "javax/microedition/lcdui/Choice" -> when (name) {
+            "EXCLUSIVE" -> HostCallResult.Handled(1)
+            "MULTIPLE" -> HostCallResult.Handled(2)
+            "IMPLICIT" -> HostCallResult.Handled(3)
+            "POPUP" -> HostCallResult.Handled(4)
+            "TEXT_WRAP_DEFAULT" -> HostCallResult.Handled(0)
+            "TEXT_WRAP_ON" -> HostCallResult.Handled(1)
+            "TEXT_WRAP_OFF" -> HostCallResult.Handled(2)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/lcdui/TextField" -> when (name) {
+            "ANY" -> HostCallResult.Handled(0)
+            "EMAILADDR" -> HostCallResult.Handled(1)
+            "NUMERIC" -> HostCallResult.Handled(2)
+            "PHONENUMBER" -> HostCallResult.Handled(3)
+            "URL" -> HostCallResult.Handled(4)
+            "DECIMAL" -> HostCallResult.Handled(5)
+            "PASSWORD" -> HostCallResult.Handled(65536)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "javax/microedition/media/Player" -> when (name) {
+            "CLOSED" -> HostCallResult.Handled(0)
+            "UNREALIZED" -> HostCallResult.Handled(100)
+            "REALIZED" -> HostCallResult.Handled(200)
+            "PREFETCHED" -> HostCallResult.Handled(300)
+            "STARTED" -> HostCallResult.Handled(400)
+            "TIME_UNKNOWN" -> HostCallResult.Handled(-1L)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "com/nokia/mid/ui/DirectGraphics" -> when (name) {
+            "FLIP_HORIZONTAL" -> HostCallResult.Handled(8192)
+            "FLIP_VERTICAL" -> HostCallResult.Handled(16384)
+            "ROTATE_90" -> HostCallResult.Handled(90)
+            "ROTATE_180" -> HostCallResult.Handled(180)
+            "ROTATE_270" -> HostCallResult.Handled(270)
+            "TYPE_USHORT_4444_ARGB" -> HostCallResult.Handled(4444)
+            "TYPE_USHORT_565_RGB" -> HostCallResult.Handled(565)
+            "TYPE_INT_8888_ARGB" -> HostCallResult.Handled(8888)
+            else -> HostCallResult.NotHandled
+        }
+        owner == "com/nokia/mid/sound/Sound" -> when (name) {
+            "SOUND_PLAYING" -> HostCallResult.Handled(0)
+            "SOUND_STOPPED" -> HostCallResult.Handled(1)
+            "SOUND_UNINITIALIZED" -> HostCallResult.Handled(3)
+            "FORMAT_TONE" -> HostCallResult.Handled(1)
+            "FORMAT_WAV" -> HostCallResult.Handled(5)
+            else -> HostCallResult.NotHandled
+        }
         owner == "java/lang/Math" -> when (name) {
             "PI" -> HostCallResult.Handled(Math.PI)
             "E" -> HostCallResult.Handled(Math.E)
@@ -192,6 +282,10 @@ class MidpRuntimeBridge(
             "javax/microedition/lcdui/Displayable", "javax/microedition/lcdui/Screen" -> handleDisplayable(name, receiver, args)
             "javax/microedition/lcdui/Canvas", "com/nokia/mid/ui/FullCanvas" -> handleCanvas(name, receiver, args)
             "javax/microedition/lcdui/game/GameCanvas" -> handleGameCanvas(name, receiver, args)
+            "javax/microedition/lcdui/game/Layer",
+            "javax/microedition/lcdui/game/LayerManager",
+            "javax/microedition/lcdui/game/Sprite",
+            "javax/microedition/lcdui/game/TiledLayer" -> MidpGameApiHandler.handle(owner, name, descriptor, receiver, args)
             "javax/microedition/lcdui/Graphics", "com/nokia/mid/ui/DirectGraphics" -> handleGraphics(name, descriptor, receiver, args)
             "javax/microedition/lcdui/Image" -> handleImage(name, descriptor, receiver, args, isStatic)
             "javax/microedition/lcdui/Font" -> handleFont(name, descriptor, receiver, args, isStatic)
@@ -204,8 +298,12 @@ class MidpRuntimeBridge(
             "javax/microedition/lcdui/ImageItem",
             "javax/microedition/lcdui/TextField",
             "javax/microedition/lcdui/Gauge",
+            "javax/microedition/lcdui/ChoiceGroup",
+            "javax/microedition/lcdui/DateField",
+            "javax/microedition/lcdui/Spacer",
             "javax/microedition/lcdui/Ticker" -> handleLcduiWidgets(owner, name, receiver, args)
             "javax/microedition/rms/RecordStore" -> handleRecordStore(name, descriptor, receiver, args, isStatic)
+            "javax/microedition/rms/RecordEnumeration" -> handleRecordEnumeration(name, receiver, args)
             "javax/microedition/io/Connector" -> handleConnector(name, args)
             "javax/microedition/io/file/FileConnection",
             "javax/microedition/io/file/FileSystemRegistry" -> handleFileConnection(name, args)
@@ -215,9 +313,11 @@ class MidpRuntimeBridge(
             "javax/microedition/io/InputConnection",
             "javax/microedition/io/Connection" -> handleHttpConnection(name, receiver, args)
             "javax/microedition/media/Manager" -> handleMediaManager(name, args)
-            "javax/microedition/media/Player" -> HostCallResult.Handled(if (name == "getState") 300 else null)
+            "javax/microedition/media/Player" -> handlePlayer(name, receiver, args)
+            "javax/microedition/media/control/VolumeControl" -> handleVolumeControl(name, receiver, args)
             "com/nokia/mid/ui/DeviceControl" -> handleDeviceControl(name, args)
             "com/nokia/mid/ui/DirectUtils" -> handleDirectUtils(name, args)
+            "com/nokia/mid/sound/Sound" -> handleNokiaSound(name, descriptor, receiver, args)
             else -> HostCallResult.NotHandled
         }
     }
@@ -275,6 +375,20 @@ class MidpRuntimeBridge(
         "numColors" -> HostCallResult.Handled(65536)
         "numAlphaLevels" -> HostCallResult.Handled(256)
         "getBestImageWidth", "getBestImageHeight" -> HostCallResult.Handled(24)
+        "getColor" -> HostCallResult.Handled(when (JvmConvert.toInt(args.getOrNull(0))) {
+            0 -> 0xFFFFFF // COLOR_BACKGROUND
+            1 -> 0x000000 // COLOR_FOREGROUND
+            2 -> 0x1565C0 // COLOR_HIGHLIGHTED_BACKGROUND
+            3 -> 0xFFFFFF // COLOR_HIGHLIGHTED_FOREGROUND
+            4 -> 0xCCCCCC // COLOR_BORDER
+            5 -> 0x1565C0 // COLOR_HIGHLIGHTED_BORDER
+            else -> 0x000000
+        })
+        "getBorderStyle" -> HostCallResult.Handled(0)
+        "setCurrentItem" -> {
+            onRepaint()
+            HostCallResult.Handled(null)
+        }
         "callSerially" -> {
             val r = args.getOrNull(0) as? JvmObject
             if (r != null) onThreadStart?.invoke(JvmObject("java/lang/Thread").also { it.fields["__target__"] = r })
@@ -414,10 +528,72 @@ class MidpRuntimeBridge(
                 val img = (args[0] as? JvmObject)?.nativeData as? MidpImage
                 if (img != null) {
                     val anchor = if (args.size >= 4) JvmConvert.toInt(args[3]) else 20
-                    g.drawImage(img, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]), anchor)
+                    if (args.size >= 5) {
+                        val manip = JvmConvert.toInt(args[4])
+                        val transform = nokiaManipulationToMidpTransform(manip)
+                        g.drawRegion(img, 0, 0, img.width, img.height, transform, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]), anchor)
+                    } else {
+                        g.drawImage(img, JvmConvert.toInt(args[1]), JvmConvert.toInt(args[2]), anchor)
+                    }
                 }
                 HostCallResult.Handled(null)
             }
+            "fillPolygon" -> {
+                val xs = args.getOrNull(0) as? IntArray
+                val ys = args.getOrNull(2) as? IntArray
+                if (xs != null && ys != null) {
+                    g.fillPolygon(xs, JvmConvert.toInt(args[1]), ys, JvmConvert.toInt(args[3]), JvmConvert.toInt(args[4]), JvmConvert.toInt(args[5]))
+                }
+                HostCallResult.Handled(null)
+            }
+            "drawPolygon" -> {
+                val xs = args.getOrNull(0) as? IntArray
+                val ys = args.getOrNull(2) as? IntArray
+                if (xs != null && ys != null) {
+                    g.drawPolygon(xs, JvmConvert.toInt(args[1]), ys, JvmConvert.toInt(args[3]), JvmConvert.toInt(args[4]), JvmConvert.toInt(args[5]))
+                }
+                HostCallResult.Handled(null)
+            }
+            "drawPixels" -> {
+                val off = JvmConvert.toInt(args.getOrNull(2))
+                val scan = JvmConvert.toInt(args.getOrNull(3))
+                val x = JvmConvert.toInt(args.getOrNull(4))
+                val y = JvmConvert.toInt(args.getOrNull(5))
+                val w = JvmConvert.toInt(args.getOrNull(6))
+                val h = JvmConvert.toInt(args.getOrNull(7))
+                val format = JvmConvert.toInt(args.getOrNull(9))
+                val transparent = JvmConvert.toInt(args.getOrNull(1)) != 0
+                val intPx = args.getOrNull(0) as? IntArray
+                val shortPx = args.getOrNull(0) as? ShortArray
+                if (intPx != null) {
+                    g.drawRgb(intPx, off, scan, x, y, w, h, transparent)
+                } else if (shortPx != null && w > 0 && h > 0) {
+                    val converted = IntArray(w * h)
+                    for (row in 0 until h) {
+                        for (col in 0 until w) {
+                            val idx = off + row * scan + col
+                            if (idx !in shortPx.indices) continue
+                            val p = shortPx[idx].toInt() and 0xFFFF
+                            converted[row * w + col] = if (format == 565) {
+                                val r = ((p ushr 11) and 0x1F) * 255 / 31
+                                val gr = ((p ushr 5) and 0x3F) * 255 / 63
+                                val bl = (p and 0x1F) * 255 / 31
+                                (0xFF shl 24) or (r shl 16) or (gr shl 8) or bl
+                            } else {
+                                val a = ((p ushr 12) and 0xF) * 17
+                                val r = ((p ushr 8) and 0xF) * 17
+                                val gr = ((p ushr 4) and 0xF) * 17
+                                val bl = (p and 0xF) * 17
+                                (a shl 24) or (r shl 16) or (gr shl 8) or bl
+                            }
+                        }
+                    }
+                    g.drawRgb(converted, 0, w, x, y, w, h, format != 565 && transparent)
+                }
+                HostCallResult.Handled(null)
+            }
+            "getNativePixelFormat" -> HostCallResult.Handled(8888)
+            "getAlphaComponent" -> HostCallResult.Handled((g.colorArgb ushr 24) and 0xFF)
             "drawRegion" -> {
                 val img = (args[0] as? JvmObject)?.nativeData as? MidpImage
                 if (img != null) {
@@ -578,33 +754,134 @@ class MidpRuntimeBridge(
     @Suppress("UNCHECKED_CAST")
     private fun handleLcduiWidgets(owner: String, name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
         val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        fun itemText(item: Any?): String = when (item) {
+            is String -> item
+            is JvmObject -> (item.fields["__text__"] as? String) ?: (item.fields["__title__"] as? String) ?: ""
+            else -> ""
+        }
         return when (name) {
             "<init>" -> {
                 if (args.isNotEmpty() && args[0] is String) obj.fields["__title__"] = args[0]
-                if (owner == "javax/microedition/lcdui/Form") obj.fields["__items__"] = mutableListOf<String>()
-                if (owner == "javax/microedition/lcdui/List") obj.fields["__items__"] = mutableListOf<String>()
+                if (owner == "javax/microedition/lcdui/Form" ||
+                    owner == "javax/microedition/lcdui/List" ||
+                    owner == "javax/microedition/lcdui/ChoiceGroup"
+                ) {
+                    obj.fields["__items__"] = mutableListOf<String>()
+                    obj.fields["__item_objs__"] = mutableListOf<Any?>()
+                }
+                if (owner == "javax/microedition/lcdui/List" && args.size >= 3 && args[2] is Array<*>) {
+                    val items = obj.fields["__items__"] as MutableList<String>
+                    val objs = obj.fields["__item_objs__"] as MutableList<Any?>
+                    (args[2] as Array<*>).forEach {
+                        items.add(JvmConvert.asString(it))
+                        objs.add(it)
+                    }
+                }
+                if (owner == "javax/microedition/lcdui/ChoiceGroup" && args.size >= 3 && args[2] is Array<*>) {
+                    val items = obj.fields["__items__"] as MutableList<String>
+                    val objs = obj.fields["__item_objs__"] as MutableList<Any?>
+                    (args[2] as Array<*>).forEach {
+                        items.add(JvmConvert.asString(it))
+                        objs.add(it)
+                    }
+                }
                 if (owner == "javax/microedition/lcdui/Alert" && args.size >= 2) obj.fields["__text__"] = JvmConvert.asString(args[1])
                 if (owner == "javax/microedition/lcdui/TextBox" && args.size >= 2) obj.fields["__text__"] = JvmConvert.asString(args[1])
+                if (owner == "javax/microedition/lcdui/TextField" && args.size >= 2) obj.fields["__text__"] = JvmConvert.asString(args[1])
                 if (owner == "javax/microedition/lcdui/StringItem" && args.size >= 2) obj.fields["__text__"] = JvmConvert.asString(args[1])
+                if (owner == "javax/microedition/lcdui/ImageItem") {
+                    if (args.size >= 2) obj.fields["__image__"] = args[1]
+                    if (args.size >= 4 && args[3] != null) obj.fields["__alt_text__"] = JvmConvert.asString(args[3])
+                }
+                if (owner == "javax/microedition/lcdui/Gauge") {
+                    if (args.size >= 3) obj.fields["__max__"] = JvmConvert.toInt(args[2])
+                    if (args.size >= 4) obj.fields["__value__"] = JvmConvert.toInt(args[3])
+                }
                 HostCallResult.Handled(null)
             }
             "append" -> {
                 val list = (obj.fields["__items__"] as? MutableList<String>) ?: mutableListOf<String>().also { obj.fields["__items__"] = it }
-                val text = when (val item = args.getOrNull(0)) {
-                    is String -> item
-                    is JvmObject -> (item.fields["__text__"] as? String) ?: (item.fields["__title__"] as? String) ?: ""
-                    else -> ""
-                }
-                list.add(text)
+                val objs = (obj.fields["__item_objs__"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { obj.fields["__item_objs__"] = it }
+                val item = args.getOrNull(0)
+                list.add(itemText(item))
+                objs.add(item)
                 HostCallResult.Handled(list.lastIndex)
+            }
+            "insert" -> {
+                val idx = JvmConvert.toInt(args.getOrNull(0))
+                val item = args.getOrNull(1)
+                val list = (obj.fields["__items__"] as? MutableList<String>) ?: mutableListOf<String>().also { obj.fields["__items__"] = it }
+                val objs = (obj.fields["__item_objs__"] as? MutableList<Any?>) ?: mutableListOf<Any?>().also { obj.fields["__item_objs__"] = it }
+                val clamped = idx.coerceIn(0, list.size)
+                list.add(clamped, itemText(item))
+                objs.add(clamped.coerceIn(0, objs.size), item)
+                HostCallResult.Handled(null)
+            }
+            "set" -> {
+                val idx = JvmConvert.toInt(args.getOrNull(0))
+                val item = args.getOrNull(1)
+                val list = obj.fields["__items__"] as? MutableList<String>
+                val objs = obj.fields["__item_objs__"] as? MutableList<Any?>
+                if (list != null && idx in list.indices) list[idx] = itemText(item)
+                if (objs != null && idx in objs.indices) objs[idx] = item
+                HostCallResult.Handled(null)
+            }
+            "get" -> {
+                val idx = JvmConvert.toInt(args.getOrNull(0))
+                val objs = obj.fields["__item_objs__"] as? List<Any?>
+                HostCallResult.Handled(objs?.getOrNull(idx))
+            }
+            "delete" -> {
+                val idx = JvmConvert.toInt(args.getOrNull(0))
+                val list = obj.fields["__items__"] as? MutableList<String>
+                val objs = obj.fields["__item_objs__"] as? MutableList<Any?>
+                if (list != null && idx in list.indices) list.removeAt(idx)
+                if (objs != null && idx in objs.indices) objs.removeAt(idx)
+                HostCallResult.Handled(null)
             }
             "getSelectedIndex" -> HostCallResult.Handled(obj.getInt("__selected__", 0))
             "setSelectedIndex" -> { obj.fields["__selected__"] = JvmConvert.toInt(args[0]); HostCallResult.Handled(null) }
+            "isSelected" -> HostCallResult.Handled(if (obj.getInt("__selected__", 0) == JvmConvert.toInt(args.getOrNull(0))) 1 else 0)
             "getString" -> HostCallResult.Handled(if (args.isEmpty()) obj.fields["__text__"] as? String ?: "" else (obj.fields["__items__"] as? List<String>)?.getOrNull(JvmConvert.toInt(args[0])) ?: "")
             "setString" -> { obj.fields["__text__"] = JvmConvert.asString(args[0]); HostCallResult.Handled(null) }
-            "size" -> HostCallResult.Handled((obj.fields["__items__"] as? List<*>)?.size ?: 0)
-            "deleteAll" -> { (obj.fields["__items__"] as? MutableList<*>)?.clear(); HostCallResult.Handled(null) }
-            "setTimeout", "setFitPolicy", "setSelectCommand", "setItemStateListener" -> HostCallResult.Handled(null)
+            "getText" -> HostCallResult.Handled(obj.fields["__text__"] as? String ?: "")
+            "setText" -> { obj.fields["__text__"] = JvmConvert.asString(args[0]); HostCallResult.Handled(null) }
+            "getLabel" -> HostCallResult.Handled(obj.fields["__title__"] as? String ?: "")
+            "setLabel" -> { obj.fields["__title__"] = JvmConvert.asString(args[0]); HostCallResult.Handled(null) }
+            "getValue" -> HostCallResult.Handled(obj.getInt("__value__", 0))
+            "setValue" -> {
+                val max = obj.getInt("__max__", 100).coerceAtLeast(0)
+                obj.fields["__value__"] = JvmConvert.toInt(args.getOrNull(0)).coerceIn(0, max)
+                HostCallResult.Handled(null)
+            }
+            "getMaxValue" -> HostCallResult.Handled(obj.getInt("__max__", 100))
+            "setMaxValue" -> { obj.fields["__max__"] = JvmConvert.toInt(args.getOrNull(0)).coerceAtLeast(0); HostCallResult.Handled(null) }
+            "getMaxSize" -> HostCallResult.Handled(obj.getInt("__max_size__", 1024))
+            "setMaxSize" -> {
+                val max = JvmConvert.toInt(args.getOrNull(0)).coerceAtLeast(1)
+                obj.fields["__max_size__"] = max
+                HostCallResult.Handled(max)
+            }
+            "size" -> {
+                val items = obj.fields["__items__"] as? List<*>
+                if (items != null) HostCallResult.Handled(items.size)
+                else HostCallResult.Handled((obj.fields["__text__"] as? String)?.length ?: 0)
+            }
+            "deleteAll" -> {
+                (obj.fields["__items__"] as? MutableList<*>)?.clear()
+                (obj.fields["__item_objs__"] as? MutableList<*>)?.clear()
+                HostCallResult.Handled(null)
+            }
+            "getTimeout" -> HostCallResult.Handled(obj.getInt("__timeout__", 2000))
+            "setTimeout" -> { obj.fields["__timeout__"] = JvmConvert.toInt(args.getOrNull(0)); HostCallResult.Handled(null) }
+            "getType" -> HostCallResult.Handled(obj.fields["__alert_type__"])
+            "setType" -> { obj.fields["__alert_type__"] = args.getOrNull(0); HostCallResult.Handled(null) }
+            "getImage" -> HostCallResult.Handled(obj.fields["__image__"])
+            "setImage" -> { obj.fields["__image__"] = args.getOrNull(0); HostCallResult.Handled(null) }
+            "getAltText" -> HostCallResult.Handled(obj.fields["__alt_text__"] as? String)
+            "setAltText" -> { obj.fields["__alt_text__"] = JvmConvert.asString(args.getOrNull(0)); HostCallResult.Handled(null) }
+            "setFitPolicy", "setSelectCommand", "setItemStateListener", "setDefaultCommand", "setLayout", "setDate" -> HostCallResult.Handled(null)
+            "getDate" -> HostCallResult.Handled(JvmObject("java/util/Date", nativeData = java.util.Date()))
             else -> handleDisplayable(name, receiver, args)
         }
     }
@@ -628,8 +905,28 @@ class MidpRuntimeBridge(
         val pair = (receiver as? JvmObject)?.nativeData as? Pair<String, MutableMap<Int, ByteArray>>
             ?: return HostCallResult.Handled(null)
         val (rsName, map) = pair
+        fun touchRms(nameKey: String) {
+            val prev = rmsMeta[nameKey] ?: (1 to 0L)
+            rmsMeta[nameKey] = (prev.first + 1) to System.currentTimeMillis()
+            val list = rmsEnumerations[nameKey] ?: return
+            synchronized(list) {
+                val it = list.iterator()
+                while (it.hasNext()) {
+                    val enumSt = it.next()
+                    if (enumSt.isDestroyed()) {
+                        it.remove()
+                    } else if (enumSt.keptUpdated) {
+                        enumSt.rebuild()
+                    }
+                }
+            }
+        }
         return when (name) {
             "closeRecordStore" -> { onSaveRms(rsName, map); HostCallResult.Handled(null) }
+            "getName" -> HostCallResult.Handled(rsName)
+            "getVersion" -> HostCallResult.Handled(rmsMeta[rsName]?.first ?: 1)
+            "getLastModified" -> HostCallResult.Handled(rmsMeta[rsName]?.second ?: System.currentTimeMillis())
+            "addRecordListener", "removeRecordListener" -> HostCallResult.Handled(null)
             "getNumRecords" -> HostCallResult.Handled(map.size)
             "getNextRecordID" -> HostCallResult.Handled((map.keys.maxOrNull() ?: 0) + 1)
             "getRecordSize" -> HostCallResult.Handled(map[JvmConvert.toInt(args[0])]?.size ?: 0)
@@ -639,6 +936,7 @@ class MidpRuntimeBridge(
                 val len = JvmConvert.toInt(args[2])
                 val id = (map.keys.maxOrNull() ?: 0) + 1
                 map[id] = src.copyOfRange(off, (off + len).coerceAtMost(src.size))
+                touchRms(rsName)
                 onSaveRms(rsName, map)
                 HostCallResult.Handled(id)
             }
@@ -648,6 +946,7 @@ class MidpRuntimeBridge(
                 val off = JvmConvert.toInt(args[2])
                 val len = JvmConvert.toInt(args[3])
                 map[id] = src.copyOfRange(off, (off + len).coerceAtMost(src.size))
+                touchRms(rsName)
                 onSaveRms(rsName, map)
                 HostCallResult.Handled(null)
             }
@@ -660,8 +959,81 @@ class MidpRuntimeBridge(
                     HostCallResult.Handled(data.size)
                 } else HostCallResult.Handled(data.copyOf())
             }
-            "deleteRecord" -> { map.remove(JvmConvert.toInt(args[0])); onSaveRms(rsName, map); HostCallResult.Handled(null) }
+            "deleteRecord" -> {
+                map.remove(JvmConvert.toInt(args[0]))
+                touchRms(rsName)
+                onSaveRms(rsName, map)
+                HostCallResult.Handled(null)
+            }
             "getSizeAvailable" -> HostCallResult.Handled(1024 * 1024)
+            "enumerateRecords" -> {
+                val keepUpdated = args.size >= 3 && JvmConvert.toInt(args[2]) != 0
+                val enumState = RecordEnumerationState(map, keepUpdated)
+                rmsEnumerations.getOrPut(rsName) { java.util.Collections.synchronizedList(mutableListOf()) }.add(enumState)
+                HostCallResult.Handled(JvmObject("javax/microedition/rms/RecordEnumeration", nativeData = enumState))
+            }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private class RecordEnumerationState(
+        private val store: MutableMap<Int, ByteArray>,
+        var keptUpdated: Boolean
+    ) {
+        private var ids: List<Int> = store.keys.sorted()
+        private var cursor: Int = 0
+        private var destroyed: Boolean = false
+
+        fun isDestroyed(): Boolean = destroyed
+
+        fun rebuild() {
+            if (destroyed) return
+            ids = store.keys.sorted()
+            cursor = cursor.coerceIn(0, ids.size)
+        }
+
+        fun hasNext(): Boolean = !destroyed && cursor < ids.size
+        fun hasPrev(): Boolean = !destroyed && cursor > 0
+        fun numRecords(): Int = if (destroyed) 0 else ids.size
+        fun reset() { cursor = 0 }
+        fun destroy() { destroyed = true; ids = emptyList(); cursor = 0 }
+
+        fun nextRecordId(): Int {
+            if (!hasNext()) return -1
+            return ids[cursor++]
+        }
+
+        fun prevRecordId(): Int {
+            if (!hasPrev()) return -1
+            return ids[--cursor]
+        }
+
+        fun nextRecord(): ByteArray {
+            val id = nextRecordId()
+            return store[id]?.copyOf() ?: ByteArray(0)
+        }
+
+        fun prevRecord(): ByteArray {
+            val id = prevRecordId()
+            return store[id]?.copyOf() ?: ByteArray(0)
+        }
+    }
+
+    private fun handleRecordEnumeration(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val state = (receiver as? JvmObject)?.nativeData as? RecordEnumerationState ?: return HostCallResult.Handled(0)
+        return when (name) {
+            "hasNextElement" -> HostCallResult.Handled(if (state.hasNext()) 1 else 0)
+            "hasPreviousElement" -> HostCallResult.Handled(if (state.hasPrev()) 1 else 0)
+            "nextRecordId" -> HostCallResult.Handled(state.nextRecordId())
+            "previousRecordId" -> HostCallResult.Handled(state.prevRecordId())
+            "nextRecord" -> HostCallResult.Handled(state.nextRecord())
+            "previousRecord" -> HostCallResult.Handled(state.prevRecord())
+            "numRecords" -> HostCallResult.Handled(state.numRecords())
+            "reset" -> { state.reset(); HostCallResult.Handled(null) }
+            "rebuild" -> { state.rebuild(); HostCallResult.Handled(null) }
+            "isKeptUpdated" -> HostCallResult.Handled(if (state.keptUpdated) 1 else 0)
+            "keepUpdated" -> { state.keptUpdated = JvmConvert.toInt(args.getOrNull(0)) != 0; HostCallResult.Handled(null) }
+            "destroy" -> { state.destroy(); HostCallResult.Handled(null) }
             else -> HostCallResult.NotHandled
         }
     }
@@ -697,7 +1069,11 @@ class MidpRuntimeBridge(
             }
             val status = onCheckPermission(reqToken)
             if (status == 1) {
-                HostCallResult.Handled(JvmObject("javax/microedition/media/Player"))
+                HostCallResult.Handled(JvmObject("javax/microedition/media/Player").also {
+                    it.fields["__state__"] = 100 // UNREALIZED
+                    it.fields["__volume__"] = 100
+                    it.fields["__muted__"] = 0
+                })
             } else {
                 if (status == -1) {
                     onRequestPermission(reqToken) { /* user decides for next call */ }
@@ -706,6 +1082,54 @@ class MidpRuntimeBridge(
             }
         }
         else -> HostCallResult.NotHandled
+    }
+
+    private fun handlePlayer(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        val cur = obj.getInt("__state__", 100)
+        return when (name) {
+            "realize" -> { if (cur in 1..199) obj.fields["__state__"] = 200; HostCallResult.Handled(null) }
+            "prefetch" -> { if (cur in 1..299) obj.fields["__state__"] = 300; HostCallResult.Handled(null) }
+            "start" -> { if (cur != 0) obj.fields["__state__"] = 400; HostCallResult.Handled(null) }
+            "stop" -> { if (cur == 400) obj.fields["__state__"] = 300; HostCallResult.Handled(null) }
+            "deallocate" -> { if (cur > 200) obj.fields["__state__"] = 200; HostCallResult.Handled(null) }
+            "close" -> { obj.fields["__state__"] = 0; HostCallResult.Handled(null) }
+            "getState" -> HostCallResult.Handled(cur)
+            "setLoopCount" -> { obj.fields["__loop__"] = JvmConvert.toInt(args.getOrNull(0)); HostCallResult.Handled(null) }
+            "getMediaTime" -> HostCallResult.Handled(obj.getLong("__media_time__", 0L))
+            "setMediaTime" -> {
+                val t = JvmConvert.toLong(args.getOrNull(0)).coerceAtLeast(0L)
+                obj.fields["__media_time__"] = t
+                HostCallResult.Handled(t)
+            }
+            "getDuration" -> HostCallResult.Handled(-1L)
+            "getControl" -> {
+                val ctrlType = JvmConvert.asString(args.getOrNull(0))
+                if (ctrlType.contains("VolumeControl")) {
+                    HostCallResult.Handled(JvmObject("javax/microedition/media/control/VolumeControl", nativeData = obj))
+                } else HostCallResult.Handled(null)
+            }
+            "addPlayerListener", "removePlayerListener" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleVolumeControl(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val player = (receiver as? JvmObject)?.nativeData as? JvmObject ?: return HostCallResult.Handled(0)
+        return when (name) {
+            "getLevel" -> HostCallResult.Handled(player.getInt("__volume__", 100))
+            "setLevel" -> {
+                val lvl = JvmConvert.toInt(args.getOrNull(0)).coerceIn(0, 100)
+                player.fields["__volume__"] = lvl
+                HostCallResult.Handled(lvl)
+            }
+            "isMuted" -> HostCallResult.Handled(player.getInt("__muted__", 0))
+            "setMute" -> {
+                player.fields["__muted__"] = if (JvmConvert.toInt(args.getOrNull(0)) != 0) 1 else 0
+                HostCallResult.Handled(null)
+            }
+            else -> HostCallResult.NotHandled
+        }
     }
 
     private fun handleDeviceControl(name: String, args: Array<Any?>): HostCallResult = when (name) {
@@ -725,6 +1149,69 @@ class MidpRuntimeBridge(
             HostCallResult.Handled(JvmObject("javax/microedition/lcdui/Image", nativeData = img))
         }
         else -> HostCallResult.NotHandled
+    }
+
+    private fun nokiaManipulationToMidpTransform(manip: Int): Int {
+        val flipH = (manip and 8192) != 0
+        val flipV = (manip and 16384) != 0
+        val rot = when {
+            (manip and 270) == 270 -> 270
+            (manip and 180) == 180 -> 180
+            (manip and 90) == 90 -> 90
+            else -> 0
+        }
+        return when {
+            rot == 0 && flipH && flipV -> 3
+            rot == 0 && flipH -> 2
+            rot == 0 && flipV -> 1
+            rot == 90 && flipH -> 7
+            rot == 90 -> 5
+            rot == 180 && flipH -> 1
+            rot == 180 && flipV -> 2
+            rot == 180 -> 3
+            rot == 270 && flipH -> 4
+            rot == 270 -> 6
+            else -> 0
+        }
+    }
+
+    private fun handleNokiaSound(name: String, desc: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        if (name == "getConcurrentSoundCount") return HostCallResult.Handled(4)
+        if (name == "getSupportedFormats") return HostCallResult.Handled(intArrayOf(1, 5))
+        val obj = receiver as? JvmObject ?: return HostCallResult.Handled(null)
+        return when (name) {
+            "<init>", "init" -> {
+                if (desc.startsWith("(IJ")) {
+                    obj.fields["__freq__"] = JvmConvert.toInt(args.getOrNull(0)).coerceIn(20, 12000)
+                    obj.fields["__dur__"] = JvmConvert.toLong(args.getOrNull(1)).coerceIn(20L, 400L).toInt()
+                } else {
+                    obj.fields["__freq__"] = 880
+                    obj.fields["__dur__"] = 120
+                }
+                obj.fields["__state__"] = 1 // SOUND_STOPPED
+                obj.fields["__gain__"] = obj.getInt("__gain__", 255)
+                HostCallResult.Handled(null)
+            }
+            "play" -> {
+                obj.fields["__state__"] = 0 // SOUND_PLAYING
+                val status = onCheckPermission("media")
+                if (status == 1) {
+                    val freq = obj.getInt("__freq__", 880).toDouble()
+                    val dur = obj.getInt("__dur__", 120)
+                    onBeep(freq, dur)
+                }
+                obj.fields["__state__"] = 1 // SOUND_STOPPED after short beep
+                HostCallResult.Handled(null)
+            }
+            "stop" -> { obj.fields["__state__"] = 1; HostCallResult.Handled(null) }
+            "resume" -> { obj.fields["__state__"] = 0; HostCallResult.Handled(null) }
+            "release" -> { obj.fields["__state__"] = 3; HostCallResult.Handled(null) }
+            "getState" -> HostCallResult.Handled(obj.getInt("__state__", 3))
+            "getGain" -> HostCallResult.Handled(obj.getInt("__gain__", 255))
+            "setGain" -> { obj.fields["__gain__"] = JvmConvert.toInt(args.getOrNull(0)).coerceIn(0, 255); HostCallResult.Handled(null) }
+            "setSoundListener" -> HostCallResult.Handled(null)
+            else -> HostCallResult.NotHandled
+        }
     }
 
     private fun securityException(message: String): JvmThrowable =

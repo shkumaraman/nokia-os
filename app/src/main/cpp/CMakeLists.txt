@@ -47,9 +47,13 @@ add_library(nokia_os_core STATIC
     core/NokiaEmergencyAlertService.cpp
     core/NokiaUiEngine.cpp
     core/NokiaFramebufferRenderer.cpp
+    core/NokiaFontEngine.cpp
     core/NokiaFbIcons.cpp
     core/NokiaJvmCore.cpp
     core/NokiaJvmInterpreter.cpp
+    core/NokiaGpuEngine.cpp
+    core/NokiaGpuDemo.cpp
+    core/NokiaJvmGlesBinding.cpp
 )
 target_include_directories(nokia_os_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core
@@ -132,6 +136,7 @@ if(ANDROID)
         platform/android/nokia_jni_bridge.cpp
         platform/android/nokia_jvm_jni_bridge.cpp
         platform/android/browser_jni_bridge.cpp
+        platform/android/nokia_gpu_android.cpp
     )
     target_compile_features(nokia_os PRIVATE cxx_std_20)
     set_target_properties(nokia_os PROPERTIES
@@ -140,6 +145,9 @@ if(ANDROID)
     )
     find_library(log-lib log)
     find_library(jnigraphics-lib jnigraphics)
+    find_library(android-lib android)
+    find_library(egl-lib EGL)
+    find_library(gles3-lib GLESv3)
     target_link_libraries(nokia_os
         PRIVATE
             nokia_os_core
@@ -150,6 +158,9 @@ if(ANDROID)
             nokia_compiler_warnings
             ${log-lib}
             ${jnigraphics-lib}
+            ${android-lib}
+            ${egl-lib}
+            ${gles3-lib}
     )
 else()
     add_library(nokia_hal_linux STATIC
@@ -168,9 +179,15 @@ else()
     )
     target_link_libraries(nokia_hal_linux PRIVATE nokia_compiler_warnings)
 
+    find_library(linux-egl-lib EGL)
+    find_library(linux-gles3-lib GLESv2)
+    find_path(linux-egl-inc EGL/egl.h)
+    find_path(linux-gles3-inc GLES3/gl3.h)
+
     add_library(nokia_os_linux SHARED
         platform/linux/nokia_linux_runtime.cpp
         platform/linux/linux_browser_host.cpp
+        platform/linux/nokia_gpu_linux.cpp
     )
     target_compile_features(nokia_os_linux PRIVATE cxx_std_20)
     set_target_properties(nokia_os_linux PROPERTIES
@@ -186,11 +203,17 @@ else()
             nokia_browser_chromium
             nokia_compiler_warnings
     )
+    if(linux-egl-lib AND linux-gles3-lib AND linux-egl-inc AND linux-gles3-inc)
+        target_compile_definitions(nokia_os_linux PRIVATE NOKIA_HAS_LINUX_GLES3=1)
+        target_include_directories(nokia_os_linux PRIVATE ${linux-egl-inc} ${linux-gles3-inc})
+        target_link_libraries(nokia_os_linux PRIVATE ${linux-egl-lib} ${linux-gles3-lib})
+    endif()
 
     include(CTest)
     if(BUILD_TESTING)
         add_executable(nokia_os_native_test
             tests/nokia_os_native_test.cpp
+            platform/linux/nokia_gpu_linux.cpp
         )
         target_compile_features(nokia_os_native_test PRIVATE cxx_std_20)
         set_target_properties(nokia_os_native_test PROPERTIES

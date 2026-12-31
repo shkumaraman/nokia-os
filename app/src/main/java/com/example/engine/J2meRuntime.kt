@@ -108,7 +108,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                 midletClass = midletClass,
                 viewport = activeViewport,
                 nativeTick = 0,
-                statusText = "C++ Core • ${activeViewport.logicalW}x${activeViewport.logicalH} (${activeViewport.scalePercent}%)"
+                statusText = "GLES 3.0 • ${activeViewport.logicalW}x${activeViewport.logicalH} (${activeViewport.scalePercent}%)"
             )
             else -> {
                 val jarFile = java.io.File(midletClass.removePrefix("file://"))
@@ -237,7 +237,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
         if (cur.midletClass == "NativeDisplayMidlet") {
             _snapshot.value = cur.copy(
                 nativeTick = cur.nativeTick + 1,
-                statusText = "C++ Core • ${cur.viewport.logicalW}x${cur.viewport.logicalH} (${cur.viewport.scalePercent}%)"
+                statusText = "GLES 3.0 • ${cur.viewport.logicalW}x${cur.viewport.logicalH} (${cur.viewport.scalePercent}%)"
             )
         }
     }
@@ -268,6 +268,11 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
 
     fun handleKeyRelease(key: S40Key) {
         activeVmEngine?.onKeyUp(key)
+    }
+
+    fun selectLcduiItem(index: Int) {
+        activeVmEngine?.selectLcduiItem(index)
+        syncVmFlows()
     }
 
     companion object {

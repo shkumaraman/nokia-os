@@ -13,7 +13,8 @@ import java.util.zip.ZipFile
 class JarClassLoader(val jarFile: File) {
     private val classBytesCache = HashMap<String, ByteArray>()
     private val resourceCache = HashMap<String, ByteArray>()
-    private val parsedCache = HashMap<String, JvmClassFile>()
+    private val parsedCache = java.util.concurrent.ConcurrentHashMap<String, JvmClassFile>()
+    private val subclassCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     val manifestProps: Map<String, String>
     val mainMidletName: String
     val mainMidletClass: String?
@@ -125,19 +126,29 @@ class JarClassLoader(val jarFile: File) {
 
     fun isSubclassOf(subName: String, superName: String): Boolean {
         if (subName == superName) return true
+        val key = "$subName->$superName"
+        subclassCache[key]?.let { return it }
         var cur: String? = subName
         val visited = HashSet<String>()
+        var found = false
         while (cur != null && visited.add(cur)) {
-            if (cur == superName) return true
+            if (cur == superName) {
+                found = true
+                break
+            }
             val cf = loadClass(cur)
             if (cf != null) {
-                if (cf.interfaces.any { isSubclassOf(it, superName) }) return true
+                if (cf.interfaces.any { isSubclassOf(it, superName) }) {
+                    found = true
+                    break
+                }
                 cur = cf.superName
             } else {
                 cur = com.example.nativeos.NokiaNativeBridge.jvmHostSuperClass(cur).ifEmpty { null }
             }
         }
-        return false
+        subclassCache[key] = found
+        return found
     }
 
     private fun parseManifest(raw: String): Map<String, String> {

@@ -1,0 +1,63 @@
+name: Linux Native Tests
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  headless:
+    name: Linux Headless (No GPU) + CTest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+
+      - name: Configure Linux headless build
+        run: >
+          cmake -S app/src/main/cpp -B build-linux-headless -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON
+
+      - name: Build Linux library and native tests
+        run: cmake --build build-linux-headless --parallel
+
+      - name: Run CTest suite (headless GPU-less path)
+        run: ctest --test-dir build-linux-headless --output-on-failure
+
+  mesa-gles3:
+    name: Linux Mesa EGL/GLES 3.0 + CTest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools and Mesa GLES 3.0 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ libegl1-mesa-dev libgles2-mesa-dev
+
+      - name: Configure Linux Mesa GLES 3.0 build
+        run: >
+          cmake -S app/src/main/cpp -B build-linux-mesa -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON
+
+      - name: Verify Mesa GLES 3.0 backend was enabled
+        run: grep -q "NOKIA_HAS_LINUX_GLES3" build-linux-mesa/build.ninja
+
+      - name: Build Linux GLES 3.0 library and native tests
+        run: cmake --build build-linux-mesa --parallel
+
+      - name: Run CTest suite
+        run: ctest --test-dir build-linux-mesa --output-on-failure

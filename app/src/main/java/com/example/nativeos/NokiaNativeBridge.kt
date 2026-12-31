@@ -1,5 +1,6 @@
 package com.example.nativeos
 
+import android.content.res.AssetManager
 import android.graphics.Bitmap
 import com.example.model.S40Key
 import com.example.sdk.AdaptiveViewport
@@ -39,12 +40,14 @@ object NokiaNativeBridge {
     val isNativeActive: Boolean get() = nativeLoaded
 
     private external fun nativeInit(physW: Int, physH: Int, dpi: Int): IntArray
+    private external fun nativeInitFonts(assetManager: AssetManager): Int
     private external fun nativeSetPhysicalDisplay(physW: Int, physH: Int, dpi: Int): IntArray
     private external fun nativeResolveViewport(targetW: Int, targetH: Int, scaleMode: Int): IntArray
     private external fun nativePushKey(keyCode: Int, pressed: Boolean)
     private external fun nativePollKey(): IntArray?
     private external fun nativeRenderBitmap(bitmap: Bitmap, targetW: Int, targetH: Int, scaleMode: Int, tick: Int): Boolean
     private external fun nativeGetTelemetry(): String
+    private external fun nativeGetOpenGlVersion(): String
     private external fun nativeBeginBoot(requestedMode: Int): Int
     private external fun nativeMarkBootHealthy()
     private external fun nativeRecordCrashMarker()
@@ -2289,6 +2292,12 @@ object NokiaNativeBridge {
         return vp
     }
 
+    /** Loads all bundled Noto Sans TTF script fonts into pure C++20 NokiaFontEngine. */
+    fun initFonts(assetManager: AssetManager): Int {
+        if (!nativeLoaded) return 0
+        return nativeInitFonts(assetManager)
+    }
+
     fun updatePhysicalDisplay(physW: Int, physH: Int, dpi: Int): AdaptiveViewport {
         if (physW <= 0 || physH <= 0) return _viewportState.value
         jvmPhysW = physW
@@ -2340,6 +2349,14 @@ object NokiaNativeBridge {
         } else {
             val vp = _viewportState.value
             "NokiaOS Core JVM Fallback (C++/C ABI Ready) | Phys: ${vp.physicalW}x${vp.physicalH} @ ${vp.dpi}dpi | Logical: ${vp.logicalW}x${vp.logicalH} (${vp.scalePercent}%)"
+        }
+    }
+
+    fun getOpenGlVersion(): String {
+        return if (nativeLoaded) {
+            nativeGetOpenGlVersion().ifBlank { "Unavailable" }
+        } else {
+            "Unavailable (JVM)"
         }
     }
 

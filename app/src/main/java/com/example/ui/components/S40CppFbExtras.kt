@@ -632,19 +632,42 @@ fun buildCppFbExtraPayload(
             val isNativeDemo = j2meSnap.midletClass == "NativeDisplayMidlet" || screen.appId == "native_sdk_preview"
             val hasErr = j2meVmUi.errorText != null
             val isMissingJar = !isNativeDemo && !hasErr && j2meSnap.infoLines.isNotEmpty() && j2meVmFrame == null && !j2meVmUi.running
+            val isLcdui = !isNativeDemo && !hasErr && !isMissingJar && j2meVmFrame == null && j2meVmUi.isLcduiScreen
+            val isPaused = j2meSnap.state == MidletState.PAUSED || j2meVmUi.paused
+            val isVmActiveUnpaused = !isNativeDemo && !isPaused && j2meVmUi.running
+            val leftLbl = if (isVmActiveUnpaused && j2meVmUi.leftCommandLabel.isNotBlank()) j2meVmUi.leftCommandLabel else "Options"
+            val centerLbl = if (isPaused) "Resume" else ""
+            val rightLbl = when {
+                isPaused || isNativeDemo -> "Back"
+                j2meVmUi.rightCommandLabel.isNotBlank() -> j2meVmUi.rightCommandLabel
+                else -> "Exit"
+            }
             when {
-                hasErr -> CppFbPayload(
-                    mode = 3,
-                    headerTitle = appName,
-                    softLeft = "Options",
-                    softCenter = "",
-                    softRight = "Back",
-                    heroStatus = "VM ERROR",
-                    heroValue = "VM Error",
-                    heroSub = appName,
-                    bodyText = j2meVmUi.errorText.orEmpty(),
-                    heroDarkSurface = true
-                )
+                hasErr -> {
+                    val errDetails = buildString {
+                        append(j2meVmUi.errorText.orEmpty())
+                        if (j2meVmUi.totalStepsExecuted > 0L) {
+                            append("\nSteps: ")
+                            append(j2meVmUi.totalStepsExecuted)
+                        }
+                        if (j2meVmUi.unsupportedApis.isNotEmpty()) {
+                            append("\nUnsupported APIs (${j2meVmUi.unsupportedApis.size}): ")
+                            append(j2meVmUi.unsupportedApis.take(3).joinToString(", "))
+                        }
+                    }
+                    CppFbPayload(
+                        mode = 3,
+                        headerTitle = appName,
+                        softLeft = "Options",
+                        softCenter = "",
+                        softRight = "Back",
+                        heroStatus = "VM ERROR",
+                        heroValue = "VM Error",
+                        heroSub = appName,
+                        bodyText = errDetails,
+                        heroDarkSurface = true
+                    )
+                }
                 isMissingJar -> CppFbPayload(
                     mode = 3,
                     headerTitle = appName,
@@ -657,33 +680,39 @@ fun buildCppFbExtraPayload(
                     bodyText = j2meSnap.infoLines.joinToString("\n"),
                     heroDarkSurface = true
                 )
-                else -> {
-                    val isPaused = j2meSnap.state == MidletState.PAUSED || j2meVmUi.paused
-                    val isVmActiveUnpaused = !isNativeDemo && !isPaused && j2meVmUi.running
-                    val leftLbl = if (isVmActiveUnpaused && j2meVmUi.leftCommandLabel.isNotBlank()) j2meVmUi.leftCommandLabel else "Options"
-                    val centerLbl = if (isPaused) "Resume" else ""
-                    val rightLbl = when {
-                        isPaused || isNativeDemo -> "Back"
-                        j2meVmUi.rightCommandLabel.isNotBlank() -> j2meVmUi.rightCommandLabel
-                        else -> "Exit"
-                    }
-                    CppFbPayload(
-                        mode = 7,
-                        headerTitle = appName,
-                        softLeft = leftLbl,
-                        softCenter = centerLbl,
-                        softRight = rightLbl,
-                        heroValue = appName,
-                        heroSub = j2meVmUi.statusText.ifBlank { j2meSnap.statusText },
-                        heroStatus = if (isPaused) "PAUSED" else "",
-                        j2meNativeDemo = isNativeDemo,
-                        j2meScaleMode = j2meSnap.viewport.mode.nativeId,
-                        j2meTargetW = j2meSnap.viewport.logicalW.coerceAtLeast(64),
-                        j2meTargetH = j2meSnap.viewport.logicalH.coerceAtLeast(64),
-                        j2meTick = j2meSnap.nativeTick,
-                        j2meBitmap = j2meVmFrame
-                    )
-                }
+                isLcdui && j2meVmUi.lcduiItems.isNotEmpty() -> CppFbPayload(
+                    mode = 1,
+                    headerTitle = j2meVmUi.lcduiTitle.ifBlank { appName },
+                    softLeft = leftLbl,
+                    softCenter = if (isPaused) "Resume" else if (j2meVmUi.leftCommandLabel.isNotBlank()) "Select" else "",
+                    softRight = rightLbl,
+                    rowLabels = j2meVmUi.lcduiItems.toTypedArray(),
+                    rowValues = Array(j2meVmUi.lcduiItems.size) { "" }
+                )
+                isLcdui -> CppFbPayload(
+                    mode = 2,
+                    headerTitle = j2meVmUi.lcduiTitle.ifBlank { appName },
+                    softLeft = leftLbl,
+                    softCenter = centerLbl,
+                    softRight = rightLbl,
+                    bodyText = j2meVmUi.lcduiBody.ifBlank { j2meVmUi.statusText.ifBlank { appName } }
+                )
+                else -> CppFbPayload(
+                    mode = 7,
+                    headerTitle = appName,
+                    softLeft = leftLbl,
+                    softCenter = centerLbl,
+                    softRight = rightLbl,
+                    heroValue = appName,
+                    heroSub = if (j2meVmUi.isLoading) "Loading..." else j2meVmUi.statusText.ifBlank { j2meSnap.statusText },
+                    heroStatus = if (isPaused) "PAUSED" else "",
+                    j2meNativeDemo = isNativeDemo,
+                    j2meScaleMode = j2meSnap.viewport.mode.nativeId,
+                    j2meTargetW = j2meSnap.viewport.logicalW.coerceAtLeast(64),
+                    j2meTargetH = j2meSnap.viewport.logicalH.coerceAtLeast(64),
+                    j2meTick = j2meSnap.nativeTick,
+                    j2meBitmap = j2meVmFrame
+                )
             }
         }
         else -> null

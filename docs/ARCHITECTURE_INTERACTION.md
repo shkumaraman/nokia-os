@@ -48,23 +48,30 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
 │    `NokiaCameraService`, `NokiaMediaPlayerService`,                │
 │    `NokiaRadioService`, `NokiaThemeService`, `NokiaProfileService`,│
 │    `NokiaCalculatorService`, `NokiaPermissionService`,             │
+│    `NokiaFontEngine` (`stb_truetype.h` + 12 Noto Sans TTFs +       │
+│    GSUB/Indic/RTL shaper), `NokiaGpuEngine` + `NokiaGpuDemo` +     │
+│    `NokiaJvmGlesBinding` (OpenGL ES 3.0 + `com/nokia/os/gl/GLES30`)│
 │    `NokiaJvmCore` + `NokiaJvmInterpreter` (CLDC 1.1 / MIDP 2.0)    │
 └─────────────────────────┬──────────────────────────────────────────┘
                           │ C17 HAL (`hal/nokia_hal.h`,
-                          │          `hal/nokia_platform_services.h`)
+                          │          `hal/nokia_platform_services.h`,
+                          │          `hal/nokia_gpu_hal.h`)
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ Platform Services & Embedded Targets                               │
-│  • Android: `nokia_jni_bridge.cpp`, `browser_jni_bridge.cpp`,      │
-│    `nokia_jvm_jni_bridge.cpp`, `nokia_jni_utf.hpp` + Android       │
-│    ClipboardManager & Share                                        │
-│  • Embedded Linux: `platform/linux/nokia_platform_services_linux.c`│
+│  • Android: `nokia_jni_bridge.cpp` (`nativeInitFonts` asset        │
+│    loader), `browser_jni_bridge.cpp`, `nokia_jvm_jni_bridge.cpp`,  │
+│    `nokia_gpu_android.cpp` (NDK EGL + GLESv3), `nokia_jni_utf.hpp` │
+│  • Embedded Linux: `nokia_linux_runtime.cpp` (`nokia_os_load_fonts`),
+│    `nokia_gpu_linux.cpp` (Mesa EGL + GLESv3 / explicit GPU ERROR), │
+│    `platform/linux/nokia_platform_services_linux.c`                │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
 ## 2. Shifted to C++20 OS Core vs. Host Layer
 
 - **Running in Pure C++20/C17 Core (`libnokia_os.so`)**:
-  - **All standard Nokia Series 40 UI & overlays (`NokiaFramebufferRenderer` + `NokiaFbIcons` + `NokiaUiEngine`)**: 480×600 RGBA_8888 rendering with crisp non-blurry `NokiaFbIcons`, 5×7 bitmap font, UTF-8 ASCII transliteration, Status Bar (clock with `9×` inline 12h AM/PM default on Home/Lock screens, operator, signal, battery, silent/torch/unread indicators), Standby, Main Menu 3×3 grid & list, Contacts, Call Register, Messaging, Mail inbox/compose/read lists, Settings, Profiles, Themes, File Manager, Gallery & Media lists, Music Player, Live Radio, Voice Recorder, Alarm Clock, Calendar month grid, Calculator, To-Do, Notes, Stopwatch, Countdown Timer, Browser Home/Tabs/Downloads/PageInfo, **Java Apps & Games (`mode=7`, live C++20 `NokiaJvmInterpreter` bitmap blitting, HAL canvas, `PAUSED` badge, and `mode=3` `VM ERROR`/`NO JAR` cards)**, **Pure OLED Always-on Display (`mode=6`, Digital/Analogue clock or pure black screen-off with zero softkey bar)**, **Frameless Keyguard Lock Screen** (identical `9×` clock → Date → SIM/operator layout without `"Locked"` banner/border clutter), Alarm Ringing, Active Call & DTMF overlay, Options & Power Options Context Menu, Info/Confirm Dialogs, and Bottom Softkey Bar.
+  - **All standard Nokia Series 40 UI & overlays (`NokiaFramebufferRenderer` + `NokiaFbIcons` + `NokiaUiEngine` + `NokiaFontEngine`)**: 480×600 RGBA_8888 rendering with crisp non-blurry `NokiaFbIcons`, **`stb_truetype.h` + 12 bundled Noto Sans `.ttf` fonts** (covering Latin + all 22 Indian languages + RTL `ks`/`sd`/`ur`, with OpenType `GSUB` Single/Ligature shaping, Indic pre-base vowel reordering, 49-letter Arabic/Urdu/Kashmiri/Sindhi contextual joining, and basic BiDi RTL header/list/paragraph alignment; 5×7 ASCII bitmap fallback only when fonts aren't mounted), Status Bar (clock with `9×` inline 12h AM/PM default on Home/Lock screens, operator, signal, battery, silent/torch/unread indicators), Standby, Main Menu 3×3 grid & list, Contacts, Call Register, Messaging, Mail inbox/compose/read lists, Settings, Profiles, Themes, File Manager, Gallery & Media lists, Music Player, Live Radio, Voice Recorder, Alarm Clock, Calendar month grid, Calculator, To-Do, Notes, Stopwatch, Countdown Timer, Browser Home/Tabs/Downloads/PageInfo, **Java Apps & Games (`mode=7`, live C++20 `NokiaJvmInterpreter` bitmap blitting, built-in `NokiaGpuDemo` OpenGL ES 3.0 shader preview with explicit `GPU ERROR` card when unavailable, `PAUSED` badge, and `mode=3` `VM ERROR`/`NO JAR` cards)**, **Pure OLED Always-on Display (`mode=6`, Digital/Analogue clock or pure black screen-off with zero softkey bar)**, **Frameless Keyguard Lock Screen** (identical `9×` clock → Date → SIM/operator layout without `"Locked"` banner/border clutter), Alarm Ringing, Active Call & DTMF overlay, Options & Power Options Context Menu, Info/Confirm Dialogs, and Bottom Softkey Bar.
+  - **OpenGL ES 3.0 GPU Stack (`nokia_gpu_hal.h`, `NokiaGpuEngine`, `NokiaGpuDemo`, `NokiaJvmGlesBinding`)**: pure C++20/C17 GPU backend over Android NDK `EGL`+`GLESv3` and Linux Mesa `EGL`+`GLESv3` (zero Kotlin GL fallback). Powers both `com/nokia/os/gl/GLES30` bytecode calls and the built-in `NativeDisplayMidlet` / Native SDK preview (`mode=7`); GPU-less targets report explicit `GPU ERROR` while 2D OS UI continues on CPU `NokiaFramebufferRenderer`.
   - OS lifecycle, crash watchdog, clean shutdown (`shutdownCleanly`) & recovery (`NokiaOsCore`), Display scaling & RGBA compositor (`NokiaDisplayEngine`)
   - Accessibility config clamping, announcement/TTS gating & telemetry (`NokiaAccessibility` embedded in `NokiaOsCore`)
   - Settings, **22 Indian Eighth Schedule languages** (+ `EN`/`ES`/`FR`/`DE` = 26, RTL flags for `ks`/`sd`/`ur`), **12h AM/PM default** + 24h clock & date formatting, **Screen timeout** (`15 sec` – `5 min`) & **Always-on display** (`On`/`Off` + `Power saver` dimming), APN/proxy validation, Dual SIM routing (`NokiaSettingsService`)
@@ -130,9 +137,10 @@ Accessible via **Settings → Accessibility**:
 
 ## 6. Verification Scope
 
-- **Android Gradle / NDK Build**: Verified via `compile_applet` (`libnokia_os.so` C++20/C17 across 4 ABIs + Kotlin/Compose APK).
-- **Robolectric JVM & Engine Unit Suites (`@Config(sdk = [36])`)**: Verified via `./gradlew :app:testDebugUnitTest --console=plain` across all 28 project test suites (178 tests, 0 failures, 0 errors, 0 skipped: `NokiaFramebufferUiTest`, `NokiaUiEnginePhase1Test`–`Phase3Test`, `IndianEmergencyAndLanguagesAuditTest`, `DtmfAndEmergencyAlertAuditTest`, `UniversalInteractionTest`, `SettingsAndDualSimAuditTest`, `BootAndKeypadAuditTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, etc.).
+- **Android Gradle / NDK Build**: Verified via `compile_applet` (`libnokia_os.so` C++20/C17 across 4 ABIs incl. `NokiaFontEngine`, `NokiaGpuEngine`, `NokiaGpuDemo`, `EGL`/`GLESv3`, `AAssetManager` + Kotlin/Compose APK).
+- **Robolectric JVM & Engine Unit Suites (`@Config(sdk = [36])`)**: Verified via `./gradlew :app:testDebugUnitTest --console=plain` across all 29 project test suites (185 tests, 0 failures, 0 errors, 0 skipped: `NokiaFramebufferUiTest`, `NokiaUiEnginePhase1Test`–`Phase3Test`, `IndianEmergencyAndLanguagesAuditTest` incl. all 12 Noto Sans TTF binary checks, `DtmfAndEmergencyAlertAuditTest`, `UniversalInteractionTest`, `SettingsAndDualSimAuditTest`, `BootAndKeypadAuditTest`, `MidletVmEngineTest`, `PermissionFlowAuditTest`, `FileManagerAndSettingsAuditTest`, etc.).
 - **Not verified in this container**:
   - Host glibc Linux CTest executable (`nokia_os_native_test`) cannot be executed locally because no host desktop `g++`/`cmake` toolchain is installed in this Android build container.
   - Physical Embedded Linux hardware, X11/Wayland/D-Bus clipboard daemons, and live TalkBack/TTS hardware devices were not tested.
+  - Complex OpenType `GPOS` mark-to-mark attachment and full Unicode BiDi (UAX #9) edge cases would require HarfBuzz/FriBidi.
   - Direct Chromium Content API `navigator.clipboard` / `navigator.share` JS runtime integration requires the standalone Chromium build (`app/src/main/cpp/browser/backends/chromium/BUILD_CHROMIUM.md`); the Android WebView path uses controlled `evaluateJavascript` actions gated by `BrowserClipboardPolicy`.

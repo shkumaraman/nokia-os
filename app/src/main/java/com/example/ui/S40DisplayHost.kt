@@ -433,7 +433,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.MediaHome -> 6
             is S40Screen.EqualizerSettings -> 7
             is S40Screen.OrganiserHome -> 5
-            is S40Screen.DeviceInfo -> 11
+            is S40Screen.DeviceInfo -> 12
             is S40Screen.SoftwareUpdate -> 3
             is S40Screen.AlarmClock -> if (settings.modelProfile.supportsMultipleAlarms) alarms.size else alarms.size.coerceAtMost(1)
             is S40Screen.CalendarMonth -> events.count { it.type != "ToDo" }
@@ -3726,7 +3726,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     "Battery" to "${radioState.batteryPercent}%",
                     "Signal" to "${radioState.signalBars}/4",
                     "Core" to "C++20 OS",
-                    "Renderer" to "Pure Framebuf"
+                    "Renderer" to "Pure Framebuf",
+                    "OpenGL" to remember { NokiaNativeBridge.getOpenGlVersion() }
                 ),
                 memoryStatusRows = listOf(
                     "App files" to com.example.engine.S40SystemActions.formatBytes(cppAppUsedBytes),
@@ -3961,13 +3962,24 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             j2meSnap.statusText.hashCode() +
                                             j2meVmUi.frameSeq.toInt() * 13 +
                                             (if (j2meVmUi.paused) 17 else 0) +
+                                            (if (j2meVmUi.isLoading) 19 else 0) +
                                             (j2meVmUi.errorText?.hashCode() ?: 0) +
                                             j2meVmUi.leftCommandLabel.hashCode() +
                                             j2meVmUi.rightCommandLabel.hashCode() +
+                                            j2meVmUi.lcduiTitle.hashCode() +
+                                            j2meVmUi.lcduiBody.hashCode() +
+                                            j2meVmUi.lcduiItems.hashCode() +
+                                            j2meVmUi.lcduiSelectedIndex * 29 +
+                                            j2meVmUi.unsupportedApis.size * 31 +
+                                            (j2meVmUi.totalStepsExecuted and 0xFFFF).toInt() +
                                             (j2meVmFrame?.hashCode() ?: 0)
                                     } else 0) +
                                     ((nowMillis / 60_000L).toInt())
                                 )
+                            val isJ2meLcduiList = screen is S40Screen.J2meRunner &&
+                                cppScreenPayload.mode == 1 &&
+                                j2meVmUi.isLcduiScreen &&
+                                j2meVmUi.lcduiItems.isNotEmpty()
                             com.example.ui.components.S40NativeFramebufferView(
                                 settings = settings,
                                 nowMillis = nowMillis,
@@ -3977,7 +3989,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 charging = radioState.isCharging,
                                 torchOn = torchOn,
                                 unreadCount = unreadCount,
-                                selectedIndex = selectedIndex,
+                                selectedIndex = if (isJ2meLcduiList) j2meVmUi.lcduiSelectedIndex else selectedIndex,
                                 itemCount = activeCppItemCount,
                                 payload = cppScreenPayload,
                                 contextLabels = ctxLabels,
@@ -3985,7 +3997,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 dialogOpen = activeDialogObj != null,
                                 dialogMessage = activeDialogObj?.message.orEmpty(),
                                 stateKey = fbStateKey,
-                                onSelectIndex = { vm.setSelectedIndex(it) },
+                                onSelectIndex = { idx ->
+                                    if (isJ2meLcduiList) vm.selectJ2meLcduiItem(idx) else vm.setSelectedIndex(idx)
+                                },
                                 onSelectContextOption = { vm.executeContextOption(it) },
                                 onKeyPress = { vm.onKeyPress(it) },
                                 onCalcOp = { vm.setCalcOp(it) },

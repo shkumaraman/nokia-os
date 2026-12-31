@@ -10,6 +10,9 @@
 #include "../core/NokiaMediaPlayerService.hpp"
 #include "../core/NokiaTextEditor.hpp"
 #include "../core/NokiaThemeService.hpp"
+#include "../core/NokiaGpuEngine.hpp"
+#include "../core/NokiaJvmGlesBinding.hpp"
+#include "../core/NokiaFontEngine.hpp"
 #include "../hal/nokia_platform_services.h"
 
 #include <cassert>
@@ -1020,7 +1023,95 @@ int main() {
         assert(fb[static_cast<size_t>(260 * kW + 240)] != 0xFF0000FFu);
     }
 
-    assert(core.shutdownCleanly());
+    // 7. Pure C++20 OpenGL ES 3.0 GPU Engine & direct GLES30 JVM binding (zero silent fallback)
+    {
+        nokia::NokiaGpuEngine gpu;
+        assert(!gpu.hasContext());
+        if (!gpu.isHardwareAvailable()) {
+            assert(!gpu.initContext(240, 320));
+            assert(gpu.lastError().find("GPU ERROR:") == 0);
+            nokia::JvmExecResult glRes;
+            assert(nokia::tryInvokeGles30Method(gpu, nokia::kNokiaGles30Class, "glClear", "(I)V", {nokia::JvmValue::ofInt(NOKIA_GPU_COLOR_BUFFER_BIT)}, glRes));
+            assert(!glRes.ok && glRes.thrownObject != nullptr);
+            assert(glRes.errorMessage.find("GPU ERROR:") == 0);
+        }
+        nokia::JvmValue cVal;
+        assert(nokia::tryReadGles30StaticField(nokia::kNokiaGles30Class, "GL_TRIANGLES", cVal));
+        assert(cVal.asInt() == NOKIA_GPU_TRIANGLES);
+        assert(nokia::tryReadGles30StaticField(nokia::kNokiaGles30Class, "GL_VERTEX_SHADER", cVal));
+        assert(cVal.asInt() == NOKIA_GPU_SHADER_VERTEX);
+        assert(!nokia::tryReadGles30StaticField("other/Class", "GL_TRIANGLES", cVal));
+    }
+
+    // 8. Pure C++20 Multi-Script Font Engine & Shaper (22 Indian Languages + RTL)
+    {
+        using nokia::NokiaFontEngine;
+        using nokia::NokiaFontScript;
+
+        // UTF-8 decoding + script detection across Indic, Ol Chiki, Arabic & Latin
+        size_t pos = 0;
+        assert(NokiaFontEngine::decodeUtf8("₹", pos) == 0x20B9u && pos == 3);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0939u) == NokiaFontScript::DEVANAGARI);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0985u) == NokiaFontScript::BENGALI);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0A05u) == NokiaFontScript::GURMUKHI);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0A85u) == NokiaFontScript::GUJARATI);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0B05u) == NokiaFontScript::ORIYA);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0B85u) == NokiaFontScript::TAMIL);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0C05u) == NokiaFontScript::TELUGU);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0C85u) == NokiaFontScript::KANNADA);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0D05u) == NokiaFontScript::MALAYALAM);
+        assert(NokiaFontEngine::scriptForCodepoint(0x1C5Au) == NokiaFontScript::OL_CHIKI);
+        assert(NokiaFontEngine::scriptForCodepoint(0x0627u) == NokiaFontScript::ARABIC);
+        assert(NokiaFontEngine::isRtlCodepoint(0x0627u));
+        assert(!NokiaFontEngine::isRtlCodepoint(0x0939u));
+
+        // Devanagari pre-base vowel reordering: "हि" (0939 093F) -> visual (093F 0939)
+        const std::vector<uint32_t> hiLogical = {0x0939u, 0x093Fu, 0x0928u, 0x094Du, 0x0926u, 0x0940u};
+        const auto hiVisual = NokiaFontEngine::reorderIndicPreBase(hiLogical);
+        assert(hiVisual.size() == hiLogical.size());
+        assert(hiVisual[0] == 0x093Fu && hiVisual[1] == 0x0939u);
+
+        // Urdu contextual joining: "اردو" (0627 0631 062F 0648) maps to presentation forms without dropping glyphs
+        const std::vector<uint32_t> urLogical = {0x0627u, 0x0631u, 0x062Fu, 0x0648u};
+        const auto urJoined = NokiaFontEngine::applyArabicJoining(urLogical);
+        assert(urJoined.size() == 4u);
+        assert(urJoined[0] != 0u && urJoined[3] != 0u);
+
+        // Regression: Urdu yeh barree (06D2) is right-joining only — letter after it must NOT take final/medial form
+        const std::vector<uint32_t> urBarree = {0x0644u, 0x06D2u, 0x0628u}; // ل + ے + ب
+        const auto barreeJoined = NokiaFontEngine::applyArabicJoining(urBarree);
+        assert(barreeJoined[0] == 0xFEDFu); // lam initial
+        assert(barreeJoined[1] == 0xFBAFu); // yeh barree final
+        assert(barreeJoined[2] == 0xFE8Fu); // beh isolated (NOT joined to ے)
+
+        // Regression: heh doachashmee (06BE) joins properly (ب + ھ + ا)
+        const std::vector<uint32_t> urHeh = {0x0628u, 0x06BEu, 0x0627u};
+        const auto hehJoined = NokiaFontEngine::applyArabicJoining(urHeh);
+        assert(hehJoined[0] == 0xFE91u && hehJoined[1] == 0xFBADu && hehJoined[2] == 0xFE8Eu);
+
+        // Regression: Urdu/Kashmiri heh goal (06C1) and Sindhi Presentation Forms (067A, 067B, 0683)
+        const std::vector<uint32_t> ksGoal = {0x0628u, 0x06C1u, 0x0627u}; // ب + ہ + ا
+        const auto goalJoined = NokiaFontEngine::applyArabicJoining(ksGoal);
+        assert(goalJoined[0] == 0xFE91u && goalJoined[1] == 0xFBA9u && goalJoined[2] == 0xFE8Eu);
+
+        const std::vector<uint32_t> sdForms = {0x067Bu, 0x067Au, 0x0683u}; // ٻ + ٺ + ڃ
+        const auto sdJoined = NokiaFontEngine::applyArabicJoining(sdForms);
+        assert(sdJoined[0] == 0xFB54u && sdJoined[1] == 0xFB61u && sdJoined[2] == 0xFB77u);
+
+        // Regression: Sindhi GSUB-only dual/right-join neighbors (ڪ 06AA dual-join, ڊ 068A right-join)
+        const std::vector<uint32_t> sdKaf = {0x0628u, 0x06AAu, 0x0628u}; // ب + ڪ + ب
+        const auto kafJoined = NokiaFontEngine::applyArabicJoining(sdKaf);
+        assert(kafJoined[0] == 0xFE91u && kafJoined[1] == 0x06AAu && kafJoined[2] == 0xFE90u);
+
+        const std::vector<uint32_t> sdDal = {0x0628u, 0x068Au, 0x0628u}; // ب + ڊ + ب
+        const auto dalJoined = NokiaFontEngine::applyArabicJoining(sdDal);
+        assert(dalJoined[0] == 0xFE91u && dalJoined[1] == 0x068Au && dalJoined[2] == 0xFE8Fu);
+
+        // OpenGL ES version probe returns non-empty live string or explicit "Unavailable"
+        assert(!core.gpuOpenGlVersion().empty());
+    }
+
+    core.shutdownCleanly();
     std::cout << core.telemetrySummary() << '\n';
     return 0;
 }

@@ -9,10 +9,18 @@ import java.io.OutputStream
 import java.util.Locale
 import java.util.Random
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -67,9 +75,20 @@ class CldcLibraryHandler(
         "java/lang/Math" -> handleMath(name, desc, args)
         "java/lang/Integer" -> handleInteger(name, desc, receiver, args, isStatic)
         "java/lang/Long" -> handleLong(name, desc, receiver, args, isStatic)
+        "java/lang/Byte" -> handleByte(name, desc, receiver, args, isStatic)
+        "java/lang/Short" -> handleShort(name, desc, receiver, args, isStatic)
+        "java/lang/Float" -> handleFloat(name, desc, receiver, args, isStatic)
+        "java/lang/Double" -> handleDouble(name, desc, receiver, args, isStatic)
         "java/lang/Boolean" -> when (name) {
             "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]) != 0; HostCallResult.Handled(null) }
             "booleanValue" -> HostCallResult.Handled(if ((receiver as? JvmObject)?.nativeData == true) 1 else 0)
+            "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Boolean", nativeData = if (desc.startsWith("(Z")) JvmConvert.toInt(args[0]) != 0 else JvmConvert.asString(args[0]).equals("true", true)))
+            "equals" -> {
+                val other = args.getOrNull(0) as? JvmObject
+                val eq = other?.className == "java/lang/Boolean" && other.nativeData == (receiver as? JvmObject)?.nativeData
+                HostCallResult.Handled(if (eq) 1 else 0)
+            }
+            "hashCode" -> HostCallResult.Handled(if ((receiver as? JvmObject)?.nativeData == true) 1231 else 1237)
             "toString" -> HostCallResult.Handled(if (isStatic) (if (JvmConvert.toInt(args[0]) != 0) "true" else "false") else ((receiver as? JvmObject)?.nativeData == true).toString())
             else -> HostCallResult.NotHandled
         }
@@ -89,11 +108,15 @@ class CldcLibraryHandler(
             else -> HostCallResult.NotHandled
         }
         "java/lang/Thread" -> handleThread(name, desc, receiver, args, isStatic)
-        "java/lang/Throwable", "java/lang/Exception", "java/lang/RuntimeException",
-        "java/lang/SecurityException",
+        "java/lang/Throwable", "java/lang/Error", "java/lang/OutOfMemoryError",
+        "java/lang/Exception", "java/lang/RuntimeException",
+        "java/lang/SecurityException", "java/lang/ArithmeticException",
+        "java/lang/ClassCastException", "java/lang/IndexOutOfBoundsException",
+        "java/lang/StringIndexOutOfBoundsException", "java/lang/IllegalStateException",
+        "java/lang/UnsupportedOperationException",
         "java/lang/NullPointerException", "java/lang/IllegalArgumentException",
         "java/lang/ArrayIndexOutOfBoundsException", "java/lang/NumberFormatException",
-        "java/io/IOException" -> when (name) {
+        "java/util/NoSuchElementException", "java/io/IOException", "java/io/EOFException" -> when (name) {
             "<init>" -> {
                 val obj = receiver as? JvmObject
                 if (obj != null && args.isNotEmpty()) obj.fields["detailMessage"] = JvmConvert.asString(args[0])
@@ -121,6 +144,7 @@ class CldcLibraryHandler(
         "java/util/Enumeration" -> handleEnumeration(name, receiver)
         "java/util/Random" -> handleRandom(name, desc, receiver, args)
         "java/util/Date" -> handleDate(name, receiver, args)
+        "java/util/TimeZone" -> handleTimeZone(name, receiver, args, isStatic)
         "java/util/Calendar" -> handleCalendar(name, receiver, args, isStatic)
         "java/util/Timer" -> when (name) {
             "<init>" -> HostCallResult.Handled(null)
@@ -236,7 +260,22 @@ class CldcLibraryHandler(
             "trim" -> HostCallResult.Handled(s.trim())
             "replace" -> HostCallResult.Handled(s.replace(JvmConvert.toInt(args[0]).toChar(), JvmConvert.toInt(args[1]).toChar()))
             "toCharArray" -> HostCallResult.Handled(s.toCharArray())
-            "getBytes" -> HostCallResult.Handled(s.toByteArray(Charsets.UTF_8))
+            "getBytes" -> {
+                val cs = if (args.isNotEmpty()) {
+                    runCatching { java.nio.charset.Charset.forName(JvmConvert.asString(args[0])) }.getOrDefault(Charsets.UTF_8)
+                } else Charsets.UTF_8
+                HostCallResult.Handled(s.toByteArray(cs))
+            }
+            "regionMatches" -> {
+                val ignoreCase = args.size >= 5 && JvmConvert.toInt(args[0]) != 0
+                val off = if (args.size >= 5) 1 else 0
+                val toffset = JvmConvert.toInt(args.getOrNull(off))
+                val other = JvmConvert.asString(args.getOrNull(off + 1))
+                val ooffset = JvmConvert.toInt(args.getOrNull(off + 2))
+                val len = JvmConvert.toInt(args.getOrNull(off + 3))
+                HostCallResult.Handled(if (s.regionMatches(toffset, other, ooffset, len, ignoreCase)) 1 else 0)
+            }
+            "intern" -> HostCallResult.Handled(s.intern())
             "getChars" -> {
                 val srcBegin = JvmConvert.toInt(args[0])
                 val srcEnd = JvmConvert.toInt(args[1])
@@ -282,9 +321,32 @@ class CldcLibraryHandler(
             "delete" -> { sb.delete(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1])); HostCallResult.Handled(obj) }
             "deleteCharAt" -> { sb.deleteCharAt(JvmConvert.toInt(args[0])); HostCallResult.Handled(obj) }
             "length" -> HostCallResult.Handled(sb.length)
+            "capacity" -> HostCallResult.Handled(sb.capacity())
+            "ensureCapacity" -> { sb.ensureCapacity(JvmConvert.toInt(args.getOrNull(0))); HostCallResult.Handled(null) }
+            "trimToSize" -> { sb.trimToSize(); HostCallResult.Handled(null) }
             "setLength" -> { sb.setLength(JvmConvert.toInt(args[0]).coerceAtLeast(0)); HostCallResult.Handled(null) }
             "charAt" -> HostCallResult.Handled(sb[JvmConvert.toInt(args[0])].code)
             "setCharAt" -> { sb.setCharAt(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]).toChar()); HostCallResult.Handled(null) }
+            "reverse" -> { sb.reverse(); HostCallResult.Handled(obj) }
+            "substring" -> {
+                val start = JvmConvert.toInt(args[0]).coerceIn(0, sb.length)
+                val end = if (args.size >= 2) JvmConvert.toInt(args[1]).coerceIn(start, sb.length) else sb.length
+                HostCallResult.Handled(sb.substring(start, end))
+            }
+            "indexOf" -> {
+                val from = if (args.size >= 2) JvmConvert.toInt(args[1]) else 0
+                HostCallResult.Handled(sb.indexOf(JvmConvert.asString(args[0]), from))
+            }
+            "lastIndexOf" -> {
+                val str = JvmConvert.asString(args[0])
+                HostCallResult.Handled(if (args.size >= 2) sb.lastIndexOf(str, JvmConvert.toInt(args[1])) else sb.lastIndexOf(str))
+            }
+            "replace" -> {
+                val start = JvmConvert.toInt(args[0]).coerceIn(0, sb.length)
+                val end = JvmConvert.toInt(args[1]).coerceIn(start, sb.length)
+                sb.replace(start, end, JvmConvert.asString(args[2]))
+                HostCallResult.Handled(obj)
+            }
             "toString" -> HostCallResult.Handled(sb.toString())
             else -> HostCallResult.NotHandled
         }
@@ -292,6 +354,7 @@ class CldcLibraryHandler(
 
     private fun handleSystem(name: String, args: Array<Any?>): HostCallResult = when (name) {
         "currentTimeMillis" -> HostCallResult.Handled(System.currentTimeMillis())
+        "identityHashCode" -> HostCallResult.Handled(System.identityHashCode(args.getOrNull(0)))
         "gc" -> HostCallResult.Handled(null)
         "getProperty" -> {
             val key = JvmConvert.asString(args[0])
@@ -343,6 +406,15 @@ class CldcLibraryHandler(
         "sin" -> HostCallResult.Handled(sin(JvmConvert.toDouble(args[0])))
         "cos" -> HostCallResult.Handled(cos(JvmConvert.toDouble(args[0])))
         "tan" -> HostCallResult.Handled(tan(JvmConvert.toDouble(args[0])))
+        "asin" -> HostCallResult.Handled(asin(JvmConvert.toDouble(args[0])))
+        "acos" -> HostCallResult.Handled(acos(JvmConvert.toDouble(args[0])))
+        "atan" -> HostCallResult.Handled(atan(JvmConvert.toDouble(args[0])))
+        "atan2" -> HostCallResult.Handled(atan2(JvmConvert.toDouble(args[0]), JvmConvert.toDouble(args[1])))
+        "pow" -> HostCallResult.Handled(JvmConvert.toDouble(args[0]).pow(JvmConvert.toDouble(args[1])))
+        "exp" -> HostCallResult.Handled(exp(JvmConvert.toDouble(args[0])))
+        "log" -> HostCallResult.Handled(ln(JvmConvert.toDouble(args[0])))
+        "round" -> if (desc.startsWith("(F")) HostCallResult.Handled(round(JvmConvert.toFloat(args[0])).toInt())
+        else HostCallResult.Handled(round(JvmConvert.toDouble(args[0])).toLong())
         "floor" -> HostCallResult.Handled(floor(JvmConvert.toDouble(args[0])))
         "ceil" -> HostCallResult.Handled(kotlin.math.ceil(JvmConvert.toDouble(args[0])))
         "toRadians" -> HostCallResult.Handled(Math.toRadians(JvmConvert.toDouble(args[0])))
@@ -353,6 +425,11 @@ class CldcLibraryHandler(
     private fun handleInteger(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
         name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]); HostCallResult.Handled(null) }
         name == "intValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData))
+        name == "byteValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "shortValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toInt())
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toLong())
+        name == "floatValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toFloat())
+        name == "doubleValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toDouble())
         name == "parseInt" -> {
             val s = JvmConvert.asString(args[0]).trim()
             val radix = if (args.size >= 2) JvmConvert.toInt(args[1]) else 10
@@ -360,7 +437,14 @@ class CldcLibraryHandler(
         }
         name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toString(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10))
         name == "toHexString" -> HostCallResult.Handled(Integer.toHexString(JvmConvert.toInt(args[0])))
+        name == "toBinaryString" -> HostCallResult.Handled(Integer.toBinaryString(JvmConvert.toInt(args[0])))
+        name == "toOctalString" -> HostCallResult.Handled(Integer.toOctalString(JvmConvert.toInt(args[0])))
         name == "toString" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Integer" && JvmConvert.toInt(other.nativeData) == JvmConvert.toInt((receiver as? JvmObject)?.nativeData)) 1 else 0)
+        }
+        name == "hashCode" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData))
         name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Integer", nativeData = if (desc.startsWith("(I")) JvmConvert.toInt(args[0]) else JvmConvert.asString(args[0]).trim().toIntOrNull() ?: 0))
         else -> HostCallResult.NotHandled
     }
@@ -368,8 +452,115 @@ class CldcLibraryHandler(
     private fun handleLong(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
         name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toLong(args[0]); HostCallResult.Handled(null) }
         name == "longValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData))
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toInt())
+        name == "byteValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "shortValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toShort().toInt())
+        name == "floatValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toFloat())
+        name == "doubleValue" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toDouble())
         name == "parseLong" -> HostCallResult.Handled(JvmConvert.asString(args[0]).trim().toLongOrNull(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10) ?: 0L)
-        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toLong(args[0]).toString())
+        name == "toHexString" -> HostCallResult.Handled(java.lang.Long.toHexString(JvmConvert.toLong(args[0])))
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toLong(args[0]).toString(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10))
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toLong((receiver as? JvmObject)?.nativeData).toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Long" && JvmConvert.toLong(other.nativeData) == JvmConvert.toLong((receiver as? JvmObject)?.nativeData)) 1 else 0)
+        }
+        name == "hashCode" -> {
+            val v = JvmConvert.toLong((receiver as? JvmObject)?.nativeData)
+            HostCallResult.Handled((v xor (v ushr 32)).toInt())
+        }
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Long", nativeData = if (desc.startsWith("(J")) JvmConvert.toLong(args[0]) else JvmConvert.asString(args[0]).trim().toLongOrNull() ?: 0L))
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleByte(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]).toByte(); HostCallResult.Handled(null) }
+        name == "byteValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "shortValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toLong())
+        name == "parseByte" -> HostCallResult.Handled((JvmConvert.asString(args[0]).trim().toByteOrNull(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10) ?: 0).toInt())
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Byte", nativeData = if (desc.startsWith("(B")) JvmConvert.toInt(args[0]).toByte() else JvmConvert.asString(args[0]).trim().toByteOrNull() ?: 0.toByte()))
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toByte().toString())
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Byte" && JvmConvert.toInt(other.nativeData).toByte() == JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte()) 1 else 0)
+        }
+        name == "hashCode" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleShort(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> { (receiver as? JvmObject)?.nativeData = JvmConvert.toInt(args[0]).toShort(); HostCallResult.Handled(null) }
+        name == "shortValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toInt())
+        name == "byteValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toByte().toInt())
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toInt())
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toLong())
+        name == "parseShort" -> HostCallResult.Handled((JvmConvert.asString(args[0]).trim().toShortOrNull(if (args.size >= 2) JvmConvert.toInt(args[1]) else 10) ?: 0).toInt())
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Short", nativeData = if (desc.startsWith("(S")) JvmConvert.toInt(args[0]).toShort() else JvmConvert.asString(args[0]).trim().toShortOrNull() ?: 0.toShort()))
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toInt(args[0]).toShort().toString())
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Short" && JvmConvert.toInt(other.nativeData).toShort() == JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort()) 1 else 0)
+        }
+        name == "hashCode" -> HostCallResult.Handled(JvmConvert.toInt((receiver as? JvmObject)?.nativeData).toShort().toInt())
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleFloat(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> {
+            val f = if (desc.startsWith("(Ljava/lang/String;")) JvmConvert.asString(args[0]).trim().toFloatOrNull() ?: 0f else JvmConvert.toFloat(args[0])
+            (receiver as? JvmObject)?.nativeData = f
+            HostCallResult.Handled(null)
+        }
+        name == "floatValue" -> HostCallResult.Handled(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData))
+        name == "doubleValue" -> HostCallResult.Handled(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData).toDouble())
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData).toInt())
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData).toLong())
+        name == "parseFloat" -> HostCallResult.Handled(JvmConvert.asString(args[0]).trim().toFloatOrNull() ?: 0f)
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Float", nativeData = if (desc.startsWith("(F")) JvmConvert.toFloat(args[0]) else JvmConvert.asString(args[0]).trim().toFloatOrNull() ?: 0f))
+        name == "isNaN" -> HostCallResult.Handled(if ((if (isStatic) JvmConvert.toFloat(args[0]) else JvmConvert.toFloat((receiver as? JvmObject)?.nativeData)).isNaN()) 1 else 0)
+        name == "isInfinite" -> HostCallResult.Handled(if ((if (isStatic) JvmConvert.toFloat(args[0]) else JvmConvert.toFloat((receiver as? JvmObject)?.nativeData)).isInfinite()) 1 else 0)
+        name == "floatToIntBits" -> HostCallResult.Handled(java.lang.Float.floatToIntBits(JvmConvert.toFloat(args[0])))
+        name == "intBitsToFloat" -> HostCallResult.Handled(java.lang.Float.intBitsToFloat(JvmConvert.toInt(args[0])))
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toFloat(args[0]).toString())
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData).toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Float" && java.lang.Float.floatToIntBits(JvmConvert.toFloat(other.nativeData)) == java.lang.Float.floatToIntBits(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData))) 1 else 0)
+        }
+        name == "hashCode" -> HostCallResult.Handled(java.lang.Float.floatToIntBits(JvmConvert.toFloat((receiver as? JvmObject)?.nativeData)))
+        else -> HostCallResult.NotHandled
+    }
+
+    private fun handleDouble(name: String, desc: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult = when {
+        name == "<init>" -> {
+            val d = if (desc.startsWith("(Ljava/lang/String;")) JvmConvert.asString(args[0]).trim().toDoubleOrNull() ?: 0.0 else JvmConvert.toDouble(args[0])
+            (receiver as? JvmObject)?.nativeData = d
+            HostCallResult.Handled(null)
+        }
+        name == "doubleValue" -> HostCallResult.Handled(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData))
+        name == "floatValue" -> HostCallResult.Handled(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData).toFloat())
+        name == "intValue" -> HostCallResult.Handled(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData).toInt())
+        name == "longValue" -> HostCallResult.Handled(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData).toLong())
+        name == "parseDouble" -> HostCallResult.Handled(JvmConvert.asString(args[0]).trim().toDoubleOrNull() ?: 0.0)
+        name == "valueOf" -> HostCallResult.Handled(JvmObject("java/lang/Double", nativeData = if (desc.startsWith("(D")) JvmConvert.toDouble(args[0]) else JvmConvert.asString(args[0]).trim().toDoubleOrNull() ?: 0.0))
+        name == "isNaN" -> HostCallResult.Handled(if ((if (isStatic) JvmConvert.toDouble(args[0]) else JvmConvert.toDouble((receiver as? JvmObject)?.nativeData)).isNaN()) 1 else 0)
+        name == "isInfinite" -> HostCallResult.Handled(if ((if (isStatic) JvmConvert.toDouble(args[0]) else JvmConvert.toDouble((receiver as? JvmObject)?.nativeData)).isInfinite()) 1 else 0)
+        name == "doubleToLongBits" -> HostCallResult.Handled(java.lang.Double.doubleToLongBits(JvmConvert.toDouble(args[0])))
+        name == "longBitsToDouble" -> HostCallResult.Handled(java.lang.Double.longBitsToDouble(JvmConvert.toLong(args[0])))
+        name == "toString" && isStatic -> HostCallResult.Handled(JvmConvert.toDouble(args[0]).toString())
+        name == "toString" -> HostCallResult.Handled(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData).toString())
+        name == "equals" -> {
+            val other = args.getOrNull(0) as? JvmObject
+            HostCallResult.Handled(if (other?.className == "java/lang/Double" && java.lang.Double.doubleToLongBits(JvmConvert.toDouble(other.nativeData)) == java.lang.Double.doubleToLongBits(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData))) 1 else 0)
+        }
+        name == "hashCode" -> {
+            val bits = java.lang.Double.doubleToLongBits(JvmConvert.toDouble((receiver as? JvmObject)?.nativeData))
+            HostCallResult.Handled((bits xor (bits ushr 32)).toInt())
+        }
         else -> HostCallResult.NotHandled
     }
 
@@ -441,6 +632,8 @@ class CldcLibraryHandler(
             "readChar" -> HostCallResult.Handled(dis.readChar().code)
             "readInt" -> HostCallResult.Handled(dis.readInt())
             "readLong" -> HostCallResult.Handled(dis.readLong())
+            "readFloat" -> HostCallResult.Handled(dis.readFloat())
+            "readDouble" -> HostCallResult.Handled(dis.readDouble())
             "readUTF" -> HostCallResult.Handled(dis.readUTF())
             "readFully" -> {
                 val buf = args[0] as ByteArray
@@ -503,7 +696,12 @@ class CldcLibraryHandler(
             "writeChar" -> { dos.writeChar(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
             "writeInt" -> { dos.writeInt(JvmConvert.toInt(args[0])); HostCallResult.Handled(null) }
             "writeLong" -> { dos.writeLong(JvmConvert.toLong(args[0])); HostCallResult.Handled(null) }
+            "writeFloat" -> { dos.writeFloat(JvmConvert.toFloat(args[0])); HostCallResult.Handled(null) }
+            "writeDouble" -> { dos.writeDouble(JvmConvert.toDouble(args[0])); HostCallResult.Handled(null) }
+            "writeBytes" -> { dos.writeBytes(JvmConvert.asString(args[0])); HostCallResult.Handled(null) }
+            "writeChars" -> { dos.writeChars(JvmConvert.asString(args[0])); HostCallResult.Handled(null) }
             "writeUTF" -> { dos.writeUTF(JvmConvert.asString(args[0])); HostCallResult.Handled(null) }
+            "size" -> HostCallResult.Handled(dos.size())
             else -> handleOutputStream(name, desc, receiver, args)
         }
     }
@@ -545,7 +743,24 @@ class CldcLibraryHandler(
                 "removeElement" -> HostCallResult.Handled(if (list.remove(args[0])) 1 else 0)
                 "removeAllElements" -> { list.clear(); HostCallResult.Handled(null) }
                 "contains" -> HostCallResult.Handled(if (list.contains(args[0])) 1 else 0)
-                "indexOf" -> HostCallResult.Handled(list.indexOf(args[0]))
+                "indexOf" -> {
+                    val start = if (args.size >= 2) JvmConvert.toInt(args[1]).coerceAtLeast(0) else 0
+                    val idx = if (start < list.size) list.subList(start, list.size).indexOf(args[0]) else -1
+                    HostCallResult.Handled(if (idx >= 0) start + idx else -1)
+                }
+                "lastIndexOf" -> {
+                    val end = if (args.size >= 2) JvmConvert.toInt(args[1]).coerceIn(0, list.lastIndex) else list.lastIndex
+                    val idx = if (end >= 0 && list.isNotEmpty()) list.subList(0, end + 1).lastIndexOf(args[0]) else -1
+                    HostCallResult.Handled(idx)
+                }
+                "setSize" -> {
+                    val newSize = JvmConvert.toInt(args[0]).coerceAtLeast(0)
+                    while (list.size > newSize) list.removeAt(list.lastIndex)
+                    while (list.size < newSize) list.add(null)
+                    HostCallResult.Handled(null)
+                }
+                "capacity" -> HostCallResult.Handled(list.size)
+                "ensureCapacity", "trimToSize" -> HostCallResult.Handled(null)
                 "size" -> HostCallResult.Handled(list.size)
                 "isEmpty", "empty" -> HostCallResult.Handled(if (list.isEmpty()) 1 else 0)
                 "elements" -> HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = list.toList().iterator()))
@@ -651,9 +866,26 @@ class CldcLibraryHandler(
         }
     }
 
+    private fun handleTimeZone(name: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult {
+        if (isStatic && name == "getDefault") {
+            return HostCallResult.Handled(JvmObject("java/util/TimeZone", nativeData = java.util.TimeZone.getDefault()))
+        }
+        if (isStatic && name == "getTimeZone") {
+            return HostCallResult.Handled(JvmObject("java/util/TimeZone", nativeData = java.util.TimeZone.getTimeZone(JvmConvert.asString(args.getOrNull(0)))))
+        }
+        val tz = (receiver as? JvmObject)?.nativeData as? java.util.TimeZone ?: java.util.TimeZone.getDefault()
+        return when (name) {
+            "getID" -> HostCallResult.Handled(tz.id)
+            "getRawOffset" -> HostCallResult.Handled(tz.rawOffset)
+            else -> HostCallResult.NotHandled
+        }
+    }
+
     private fun handleCalendar(name: String, receiver: Any?, args: Array<Any?>, isStatic: Boolean): HostCallResult {
         if (isStatic && name == "getInstance") {
-            return HostCallResult.Handled(JvmObject("java/util/Calendar", nativeData = java.util.Calendar.getInstance()))
+            val tz = (args.getOrNull(0) as? JvmObject)?.nativeData as? java.util.TimeZone
+            val cal = if (tz != null) java.util.Calendar.getInstance(tz) else java.util.Calendar.getInstance()
+            return HostCallResult.Handled(JvmObject("java/util/Calendar", nativeData = cal))
         }
         val cal = (receiver as? JvmObject)?.nativeData as? java.util.Calendar ?: java.util.Calendar.getInstance()
         return when (name) {
@@ -662,10 +894,20 @@ class CldcLibraryHandler(
                 if (args.size >= 2) cal.set(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]))
                 HostCallResult.Handled(null)
             }
+            "add" -> {
+                if (args.size >= 2) cal.add(JvmConvert.toInt(args[0]), JvmConvert.toInt(args[1]))
+                HostCallResult.Handled(null)
+            }
             "getTime" -> HostCallResult.Handled(JvmObject("java/util/Date", nativeData = cal.time))
             "setTime" -> {
                 val d = (args.getOrNull(0) as? JvmObject)?.nativeData as? java.util.Date
                 if (d != null) cal.time = d
+                HostCallResult.Handled(null)
+            }
+            "getTimeZone" -> HostCallResult.Handled(JvmObject("java/util/TimeZone", nativeData = cal.timeZone))
+            "setTimeZone" -> {
+                val tz = (args.getOrNull(0) as? JvmObject)?.nativeData as? java.util.TimeZone
+                if (tz != null) cal.timeZone = tz
                 HostCallResult.Handled(null)
             }
             else -> HostCallResult.NotHandled

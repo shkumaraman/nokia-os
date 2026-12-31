@@ -552,6 +552,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     init {
         NokiaNativeBridge.initialize()
+        NokiaNativeBridge.initFonts(application.assets)
         NokiaNativeBridge.uiResetToStandby()
         NokiaNativeBridge.uiSetMainMenuGridMode(settings.value.menuLayout == "grid")
         NokiaNativeBridge.musicResetSessionDefaults()
@@ -8898,6 +8899,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
+    fun selectJ2meLcduiItem(index: Int) {
+        j2meRuntime.selectLcduiItem(index)
+    }
+
     private fun openJ2meOptions(appId: String) {
         val curMode = NokiaScaleMode.fromId(settings.value.gameScaleMode)
         val curProfile = NokiaDisplayProfile.fromId(settings.value.displayResProfile)
@@ -8932,7 +8937,30 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
                     }
                 }
-                if (appId != "native_sdk_preview") {
+                if (!isNativeDemo) {
+                    add(ContextOption("diag", "VM diagnostics") {
+                        val curUi = j2meRuntime.vmUiState.value
+                        val modeLabel = when {
+                            curUi.errorText != null -> "Error"
+                            curUi.isLoading -> "Loading"
+                            curUi.isLcduiScreen && curUi.lcduiItems.isNotEmpty() -> "LCDUI List (C++ mode=1)"
+                            curUi.isLcduiScreen -> "LCDUI Screen (C++ mode=2)"
+                            curUi.running -> "Canvas (C++ mode=7)"
+                            else -> "Idle / No JAR"
+                        }
+                        val apiSummary = if (curUi.unsupportedApis.isEmpty()) {
+                            "Unsupported APIs: 0"
+                        } else {
+                            "Unsupported APIs (${curUi.unsupportedApis.size}):\n" +
+                                curUi.unsupportedApis.take(5).joinToString("\n")
+                        }
+                        showDialog(
+                            S40Dialog(
+                                title = "VM diagnostics",
+                                message = "Engine: C++20 NokiaJvmInterpreter\nMode: $modeLabel\nSteps: ${curUi.totalStepsExecuted}\n$apiSummary"
+                            )
+                        )
+                    })
                     add(ContextOption("perms", "Permissions") { navigateTo(S40Screen.AppPermissionDetail(appId)) })
                 }
                 add(ContextOption("exit", "Exit") { navigateBack() })

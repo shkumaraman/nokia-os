@@ -18,6 +18,7 @@ namespace nokia {
 
 struct JvmObjectInstance;
 struct JvmArrayInstance;
+class NokiaGpuEngine;
 
 enum class JvmValueKind : uint8_t {
     NULL_REF = 0,
@@ -213,6 +214,8 @@ public:
     [[nodiscard]] int64_t allocateArrayId() noexcept {
         return nextArrayId_.fetch_add(1, std::memory_order_relaxed);
     }
+    void setGpuEngine(std::shared_ptr<NokiaGpuEngine> engine);
+    [[nodiscard]] std::shared_ptr<NokiaGpuEngine> ensureGpuEngine();
 
     JvmExecResult ensureClassInitialized(const std::string& className);
     std::shared_ptr<JvmObjectInstance> newInstance(const std::string& className);
@@ -246,12 +249,31 @@ public:
     );
 
 private:
+    struct CachedMemberRef {
+        bool valid = false;
+        std::string owner;
+        std::string normalizedOwner;
+        std::string name;
+        std::string descriptor;
+        std::string fieldKey;
+        int32_t argc = 0;
+        std::string returnType;
+        bool isVoid = false;
+    };
+
+    struct CachedMethodEntry {
+        const JvmClassFile* ownerClass = nullptr;
+        const JvmMethodInfo* method = nullptr;
+    };
+
     struct StepBudget {
         uint64_t limit = 8000000ULL;
         uint64_t steps = 0ULL;
     };
 
     JvmValue resolveLdcEntry(const JvmClassFile& cf, size_t index);
+    CachedMemberRef getCachedMemberRef(const JvmClassFile& cf, uint16_t cpIndex);
+    const std::vector<std::string>& getCachedArgTypes(const std::string& descriptor);
     void initInstanceFields(JvmObjectInstance& obj, const std::string& className);
     JvmExecResult ensureClassInitializedInternal(const std::string& className, StepBudget& budget);
     const JvmClassFile* findMethodInHierarchy(
@@ -287,13 +309,19 @@ private:
     mutable std::mutex stateMutex_;
     std::condition_variable initCv_;
     mutable std::mutex objectFieldsMutex_;
+    mutable std::mutex cacheMutex_;
     std::unordered_map<std::string, std::unordered_map<std::string, JvmValue>> staticFields_;
     std::unordered_set<std::string> initializedClasses_;
     std::unordered_map<std::string, std::thread::id> initializingByThread_;
+    std::unordered_map<const JvmClassFile*, std::unordered_map<uint16_t, CachedMemberRef>> memberRefCache_;
+    std::unordered_map<std::string, CachedMethodEntry> methodCache_;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, JvmValue>>> fieldTemplateCache_;
+    std::unordered_map<std::string, std::vector<std::string>> argTypesCache_;
     std::atomic<uint64_t> maxStepsPerCall_{8000000ULL};
     std::atomic<uint64_t> totalStepsExecuted_{0ULL};
     std::atomic<int64_t> nextObjectId_{1};
     std::atomic<int64_t> nextArrayId_{1};
+    std::shared_ptr<NokiaGpuEngine> gpuEngine_;
 };
 
 } // namespace nokia
