@@ -23,7 +23,7 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class PermissionFlowAuditTest {
 
     @get:Rule

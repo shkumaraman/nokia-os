@@ -53,6 +53,19 @@ public:
     virtual void activateNode(int32_t tabId, int32_t nodeId, float normX, float normY) = 0;
     virtual void setZoomPercent(int32_t tabId, int32_t zoomPercent, int32_t textScalePercent) = 0;
     virtual void setAppProfile(BrowserAppProfile profile) = 0;
+
+    // Optional OS compositor & input hooks (default no-ops for headless backends)
+    virtual bool attachSurface(void* /* nativeSurface */, int32_t /* widthPx */, int32_t /* heightPx */) { return false; }
+    virtual void detachSurface() {}
+    virtual bool copyFrameRgba(
+        uint8_t* /* dstRgba */,
+        int32_t /* dstStrideBytes */,
+        int32_t /* widthPx */,
+        int32_t /* heightPx */
+    ) { return false; }
+    virtual void sendKeyEvent(int32_t /* tabId */, int32_t /* halKeyCode */, bool /* pressed */, bool /* isLongPress */) {}
+    virtual void sendPointerEvent(int32_t /* tabId */, float /* normX */, float /* normY */, int32_t /* eventKind */) {}
+    virtual void clearBrowsingData() {}
 };
 
 /**
@@ -125,6 +138,14 @@ public:
     [[nodiscard]] BrowserSecurityPolicy currentSecurityPolicy() const;
     [[nodiscard]] bool isNativeChromiumLoaded() const;
     [[nodiscard]] std::string engineSummary() const;
+
+    // OS compositor surface, offscreen RGBA frame blit, direct input & data clear
+    bool attachSurface(void* nativeSurface, int32_t widthPx, int32_t heightPx);
+    void detachSurface();
+    bool copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx);
+    void sendKeyEvent(NokiaKeyCode code, bool pressed, bool isLongPress);
+    void sendPointerEvent(float normX, float normY, int32_t eventKind);
+    void clearBrowsingData();
 
     void onEngineNavigationState(
         int32_t tabId,

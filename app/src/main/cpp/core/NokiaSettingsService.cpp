@@ -70,7 +70,7 @@ void NokiaSettingsService::syncState(const NokiaSettingsState& state) {
     state_.configApnUser = truncateUtf8(trimCopy(state.configApnUser), 64);
     state_.configApnAuth = normalizeApnAuth(state.configApnAuth);
     state_.configPreferredBrowser = trimCopy(state.configPreferredBrowser).empty()
-        ? "Chromium WebView"
+        ? "Nokia Chromium"
         : truncateUtf8(trimCopy(state.configPreferredBrowser), 32);
     state_.configTlsRequired = state.configTlsRequired;
     state_.configActive = state.configActive;

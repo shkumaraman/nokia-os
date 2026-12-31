@@ -2211,6 +2211,33 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsIsRtlLanguage(
     return nokia::NokiaOsCore::settingsIsRtlLanguage(fromJString(env, rawCode)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeGetLocaleStrings(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring langCode
+) {
+    const std::string code = fromJString(env, langCode);
+    const nokia::NokiaLocaleStrings& ls = nokia::NokiaOsCore::localeStringsFor(code);
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    const char* const fields[24] = {
+        ls.menu, ls.goTo, ls.names, ls.options, ls.back, ls.select,
+        ls.ok, ls.cancel, ls.exit, ls.clear, ls.messaging, ls.contacts,
+        ls.callRegister, ls.settings, ls.gallery, ls.files, ls.media, ls.camera,
+        ls.organiser, ls.games, ls.applications, ls.web, ls.unlock, ls.keypadLocked
+    };
+    jobjectArray arr = env->NewObjectArray(24, strCls, nullptr);
+    if (arr != nullptr) {
+        for (jsize i = 0; i < 24; ++i) {
+            jstring s = toJString(env, fields[i] ? fields[i] : "");
+            env->SetObjectArrayElement(arr, i, s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeSettingsFormatTimeHm(
     JNIEnv* env,
@@ -3205,7 +3232,9 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     jstring heroStatus,
     jboolean heroDarkSurface,
     jintArray extraInts,
-    jobject j2meBitmap
+    jobject j2meBitmap,
+    jintArray rowIcons,
+    jintArray rowBarPercents
 ) {
     if (bitmap == nullptr) return JNI_FALSE;
     AndroidBitmapInfo info{};
@@ -3248,6 +3277,20 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     state.showMainMenuIcons = (showMainMenuIcons == JNI_TRUE);
     state.rowLabels = fromJStringArray(env, rowLabels);
     state.rowValues = fromJStringArray(env, rowValues);
+    if (rowIcons != nullptr) {
+        const jsize len = env->GetArrayLength(rowIcons);
+        if (len > 0) {
+            state.rowIcons.resize(static_cast<size_t>(len));
+            env->GetIntArrayRegion(rowIcons, 0, len, reinterpret_cast<jint*>(state.rowIcons.data()));
+        }
+    }
+    if (rowBarPercents != nullptr) {
+        const jsize len = env->GetArrayLength(rowBarPercents);
+        if (len > 0) {
+            state.rowBarPercents.resize(static_cast<size_t>(len));
+            env->GetIntArrayRegion(rowBarPercents, 0, len, reinterpret_cast<jint*>(state.rowBarPercents.data()));
+        }
+    }
     state.contextLabels = fromJStringArray(env, contextLabels);
     state.bodyText = fromJString(env, bodyText);
     state.dialogMessage = fromJString(env, dialogMessage);
@@ -3268,7 +3311,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
             state.calSelectedDay = static_cast<int32_t>(buf[4]);
             state.calTodayDay = static_cast<int32_t>(buf[5]);
             state.calEventMask = static_cast<uint32_t>(buf[6]);
-            state.j2meNativeDemo = (buf[7] != 0);
+            // buf[7] reserved (previously j2meNativeDemo)
             state.j2meScaleMode = static_cast<int32_t>(buf[8]);
             state.j2meTargetW = static_cast<int32_t>(buf[9]);
             state.j2meTargetH = static_cast<int32_t>(buf[10]);

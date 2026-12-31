@@ -71,7 +71,7 @@ class NativeSdkAndAdaptiveTest {
     }
 
     @Test
-    fun j2meRuntimeUpdatesViewportAndTickForNativeDisplayDiagnostic() {
+    fun j2meRuntimeUpdatesViewportAndReportsMissingJarCleanly() {
         val host = object : J2meHostBridge {
             override fun requestPermission(
                 appId: String,
@@ -88,9 +88,9 @@ class NativeSdkAndAdaptiveTest {
         val rt = J2meRuntime(host)
         NokiaNativeBridge.initialize(physW = 720, physH = 900, dpi = 240)
         rt.startApp(
-            appId = "native_sdk_preview",
-            appName = "Native Display",
-            midletClass = "NativeDisplayMidlet",
+            appId = "missing_app",
+            appName = "Missing App",
+            midletClass = "/nonexistent/App.jar",
             initialRmsJson = "{}",
             displayProfile = NokiaDisplayProfile.AUTO_NATIVE,
             scaleMode = NokiaScaleMode.ADAPTIVE
@@ -99,9 +99,7 @@ class NativeSdkAndAdaptiveTest {
         assertEquals(MidletState.ACTIVE, snap1.state)
         assertTrue(snap1.viewport.logicalW >= 128)
         assertTrue(snap1.viewport.logicalH >= 160)
-
-        rt.tick()
-        assertEquals(1, rt.snapshot.value.nativeTick)
+        assertEquals("No executable .jar attached", snap1.statusText)
 
         val smallVp = NokiaNativeBridge.computeJvmFallback(512, 640, 240, 128, 160, NokiaScaleMode.ASPECT_FIT)
         rt.onViewportChanged(smallVp)

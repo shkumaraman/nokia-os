@@ -10,7 +10,7 @@ namespace nokia {
 /**
  * Pure C++20 Nokia S40 OS Keypad Multi-Tap & T9 Predictive Input Service.
  * Zero dependency on Android SDK, JNI, Kotlin, or any OS-specific headers.
- * Language codes: "en", "es", "fr", "de", "hi".
+ * Language codes: "en", "es", "fr", "de" + all 22 Eighth Schedule Indian languages (26 total).
  * Input modes: 0=Abc, 1=abc, 2=ABC, 3=T9, 4=123.
  */
 class NokiaInputService {

@@ -8,16 +8,27 @@
 #include "../../browser/backends/chromium/ChromiumContentEngine.hpp"
 #include "../../browser/backends/chromium/ChromiumMemoryPolicy.hpp"
 #include "../../browser/include/NokiaBrowserEngine.hpp"
+#include "../common/ChromiumDynamicLoader.hpp"
 #include "nokia_jni_utf.hpp"
 
 #define BLOG_TAG "NokiaBrowserNative"
 #define BLOGI(...) __android_log_print(ANDROID_LOG_INFO, BLOG_TAG, __VA_ARGS__)
 
 namespace {
+nokia::platform::ChromiumDynamicLoader& chromiumLoader() {
+    static nokia::platform::ChromiumDynamicLoader loader;
+    return loader;
+}
+
 nokia::browser::NokiaBrowserController& browserController() {
-    static nokia::browser::NokiaBrowserController instance(
-        std::make_unique<nokia::browser::ChromiumContentEngine>()
-    );
+    // Initialize loader first so reverse destruction tears down engine before dlclose().
+    static auto& loader = chromiumLoader();
+    static nokia::browser::NokiaBrowserController instance([] {
+        auto engine = std::make_unique<nokia::browser::ChromiumContentEngine>();
+        loader.loadAndAttach(*engine);
+        BLOGI("Chromium prebuilt loader: %s", loader.lastStatus().c_str());
+        return engine;
+    }());
     return instance;
 }
 
@@ -81,6 +92,15 @@ Java_com_example_browser_NokiaBrowserFacade_nativeGetEngineSummary(
     jobject /* thiz */
 ) {
     return nokia::jni::toJString(env, browserController().engineSummary());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeGetChromiumLoadStatus(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    (void)browserController();
+    return nokia::jni::toJString(env, chromiumLoader().lastStatus());
 }
 
 JNIEXPORT jstring JNICALL
@@ -422,6 +442,101 @@ Java_com_example_browser_NokiaBrowserFacade_nativeGetPointerStrings(
     env->DeleteLocalRef(jLabel);
     env->DeleteLocalRef(jHref);
     return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSetBrowserViewport(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint widthPx,
+    jint heightPx,
+    jfloat deviceScaleFactor
+) {
+    browserController().setViewport(widthPx, heightPx, deviceScaleFactor);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeNavigateUrl(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring rawUrlOrQuery
+) {
+    if (!rawUrlOrQuery) return JNI_FALSE;
+    const std::string target = nokia::jni::fromJString(env, rawUrlOrQuery);
+    return browserController().navigate(target) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeBrowserBack(JNIEnv* /* env */, jobject /* thiz */) {
+    return browserController().back() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeBrowserForward(JNIEnv* /* env */, jobject /* thiz */) {
+    return browserController().forward() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeBrowserReload(JNIEnv* /* env */, jobject /* thiz */) {
+    browserController().reload();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeBrowserStop(JNIEnv* /* env */, jobject /* thiz */) {
+    browserController().stop();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeCopyBrowserFrameRgba(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jbyteArray dstRgba,
+    jint widthPx,
+    jint heightPx
+) {
+    if (!dstRgba || widthPx <= 0 || heightPx <= 0) return JNI_FALSE;
+    const jsize expectedBytes = static_cast<jsize>(static_cast<int64_t>(widthPx) * static_cast<int64_t>(heightPx) * 4);
+    if (expectedBytes <= 0 || env->GetArrayLength(dstRgba) < expectedBytes) return JNI_FALSE;
+    jbyte* ptr = env->GetByteArrayElements(dstRgba, nullptr);
+    if (!ptr) return JNI_FALSE;
+    const bool ok = browserController().copyFrameRgba(
+        reinterpret_cast<uint8_t*>(ptr),
+        widthPx * 4,
+        widthPx,
+        heightPx
+    );
+    env->ReleaseByteArrayElements(dstRgba, ptr, ok ? 0 : JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSendKeyEvent(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint halKeyCode,
+    jboolean pressed,
+    jboolean isLongPress
+) {
+    browserController().sendKeyEvent(toHalKey(halKeyCode), pressed == JNI_TRUE, isLongPress == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSendPointerEvent(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jfloat normX,
+    jfloat normY,
+    jint eventKind
+) {
+    browserController().sendPointerEvent(normX, normY, eventKind);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeClearBrowserData(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    browserController().clearBrowsingData();
 }
 
 } // extern "C"

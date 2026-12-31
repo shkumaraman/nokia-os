@@ -166,7 +166,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        runCatching { android.webkit.CookieManager.getInstance().flush() }
     }
 
     override fun onResume() {

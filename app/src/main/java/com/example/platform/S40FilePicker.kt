@@ -3,8 +3,7 @@ package com.example.platform
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.webkit.MimeTypeMap
-import android.webkit.WebChromeClient
+import com.example.engine.FileStorageEngine
 import java.util.Locale
 
 /**
@@ -53,7 +52,7 @@ object S40FilePicker {
     }
 
     /**
-     * Resolves WebView `FileChooserParams.acceptTypes` (which can mix MIME types,
+     * Resolves browser file-input `accept` types (which can mix MIME types,
      * comma-separated values, and dot extensions like `.jar`, `.pdf`, `.jpg`) into
      * clean Android MIME types. Defaults to wildcard MIME type when empty or unrecognized.
      */
@@ -86,9 +85,7 @@ object S40FilePicker {
                             "pdf" -> "application/pdf"
                             "txt" -> "text/plain"
                             "zip" -> "application/zip"
-                            else -> runCatching {
-                                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                            }.getOrNull()
+                            else -> FileStorageEngine.guessMimeFromName("file.$ext")
                         }
                         if (!mapped.isNullOrBlank()) {
                             resolved.add(mapped)
@@ -114,12 +111,14 @@ object S40FilePicker {
     }
 
     /**
-     * Builds an Android SAF / system chooser Intent matching WebView `FileChooserParams`.
+     * Builds an Android SAF / system chooser Intent matching requested accept types.
      */
-    fun buildBrowserChooserIntent(params: WebChromeClient.FileChooserParams?): Intent {
-        val acceptTypes = resolveBrowserAcceptTypes(params?.acceptTypes)
-        val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-        val useDefaultSingle = acceptTypes.size == 1 && acceptTypes[0] == "*/*"
+    fun buildBrowserChooserIntent(
+        rawAcceptTypes: Array<String>? = null,
+        allowMultiple: Boolean = false,
+        chooserTitle: String? = null
+    ): Intent {
+        val acceptTypes = resolveBrowserAcceptTypes(rawAcceptTypes)
 
         val safIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -133,19 +132,9 @@ object S40FilePicker {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        val platformIntent = runCatching { params?.createIntent() }.getOrNull()
-        val chosenBase = if (platformIntent != null && !useDefaultSingle) {
-            platformIntent.apply {
-                if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            safIntent
-        }
-
-        val title = params?.title?.takeIf { it.isNotBlank() }
+        val title = chooserTitle?.takeIf { it.isNotBlank() }
             ?: if (allowMultiple) "Choose files" else "Choose file"
-        return Intent.createChooser(chosenBase, title)
+        return Intent.createChooser(safIntent, title)
     }
 
     /**

@@ -146,22 +146,15 @@ data class BrowserCommandResult(
 /**
  * Kotlin <-> C++20 NokiaBrowserController JNI Facade.
  * Keeps browser abstractions & 512 MB low-memory policy isolated from NokiaOsCore.
- * Never masks Android System WebView as external Chromium Content API; reports exact engine state.
+ * Talks exclusively to the OS Chromium C ABI (`libnokia_chromium_content.so`) — zero Android WebView.
  */
 object NokiaBrowserFacade {
 
     private var nativeLibLoaded: Boolean = false
-    private var chromiumPrebuiltLoaded: Boolean = false
 
     init {
         nativeLibLoaded = try {
             System.loadLibrary("nokia_os")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        }
-        chromiumPrebuiltLoaded = try {
-            System.loadLibrary("nokia_chromium_content")
             true
         } catch (_: UnsatisfiedLinkError) {
             false
@@ -181,6 +174,7 @@ object NokiaBrowserFacade {
 
     private external fun nativeIsChromiumContentReady(): Boolean
     private external fun nativeGetEngineSummary(): String
+    private external fun nativeGetChromiumLoadStatus(): String
     private external fun nativeGetMemoryPolicySummary(): String
     private external fun nativeNormalizeUrl(rawInput: String): String
     private external fun nativeUpdateSettings(
@@ -226,6 +220,16 @@ object NokiaBrowserFacade {
     private external fun nativeGetPointerFloats(): FloatArray
     private external fun nativeGetPointerFlags(): IntArray
     private external fun nativeGetPointerStrings(): Array<String>?
+    private external fun nativeSetBrowserViewport(widthPx: Int, heightPx: Int, deviceScaleFactor: Float)
+    private external fun nativeNavigateUrl(rawUrlOrQuery: String): Boolean
+    private external fun nativeBrowserBack(): Boolean
+    private external fun nativeBrowserForward(): Boolean
+    private external fun nativeBrowserReload()
+    private external fun nativeBrowserStop()
+    private external fun nativeCopyBrowserFrameRgba(dstRgba: ByteArray, widthPx: Int, heightPx: Int): Boolean
+    private external fun nativeSendKeyEvent(halKeyCode: Int, pressed: Boolean, isLongPress: Boolean)
+    private external fun nativeSendPointerEvent(normX: Float, normY: Float, eventKind: Int)
+    private external fun nativeClearBrowserData()
 
     private val _tabs = MutableStateFlow(
         listOf(
@@ -264,7 +268,13 @@ object NokiaBrowserFacade {
 
     val isNativeControllerActive: Boolean get() = nativeLibLoaded
     val isChromiumContentApiActive: Boolean
-        get() = nativeLibLoaded && chromiumPrebuiltLoaded && runCatching { nativeIsChromiumContentReady() }.getOrDefault(false)
+        get() = nativeLibLoaded && runCatching { nativeIsChromiumContentReady() }.getOrDefault(false)
+
+    fun chromiumLoadStatus(): String = if (nativeLibLoaded) {
+        runCatching { nativeGetChromiumLoadStatus() }.getOrDefault("Prebuilt wrapper status unavailable")
+    } else {
+        "libnokia_os.so not loaded"
+    }
 
     fun initialize(context: Context?, settings: S40Settings) {
         detectedRamMb = detectDeviceRamMb(context, settings.browserLowRamMode)
@@ -899,12 +909,61 @@ object NokiaBrowserFacade {
         }
     }
 
-    fun engineDiagnosticSummary(context: Context): String {
-        val cEngine = if (nativeLibLoaded) nativeGetEngineSummary() else "C++ Browser Core (JVM Fallback)"
-        val activeBackend = if (isChromiumContentApiActive) {
-            "Direct Chromium Content API"
+    fun setViewport(widthPx: Int, heightPx: Int, deviceScaleFactor: Float) {
+        if (nativeLibLoaded) {
+            nativeSetBrowserViewport(widthPx.coerceAtLeast(128), heightPx.coerceAtLeast(160), deviceScaleFactor.coerceAtLeast(1f))
+        }
+    }
+
+    fun navigateNative(urlOrQuery: String): Boolean =
+        if (nativeLibLoaded) nativeNavigateUrl(urlOrQuery) else false
+
+    fun goBackNative(): Boolean =
+        if (nativeLibLoaded) nativeBrowserBack() else false
+
+    fun goForwardNative(): Boolean =
+        if (nativeLibLoaded) nativeBrowserForward() else false
+
+    fun reloadNative() {
+        if (nativeLibLoaded) nativeBrowserReload()
+    }
+
+    fun stopNative() {
+        if (nativeLibLoaded) nativeBrowserStop()
+    }
+
+    fun copyFrameRgba(dstRgba: ByteArray, widthPx: Int, heightPx: Int): Boolean =
+        if (nativeLibLoaded && isChromiumContentApiActive) {
+            nativeCopyBrowserFrameRgba(dstRgba, widthPx, heightPx)
         } else {
-            "${BrowserEnvironment.engineSummary(context)} (Content API fallback)"
+            false
+        }
+
+    fun sendRawKey(key: S40Key, pressed: Boolean, isLongPress: Boolean = false) {
+        if (nativeLibLoaded && isChromiumContentApiActive) {
+            val halCode = mapHalKey(key)
+            if (halCode != 0) nativeSendKeyEvent(halCode, pressed, isLongPress)
+        }
+    }
+
+    fun sendPointerEvent(normX: Float, normY: Float, eventKind: Int) {
+        if (nativeLibLoaded && isChromiumContentApiActive) {
+            nativeSendPointerEvent(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f), eventKind.coerceIn(0, 2))
+        }
+    }
+
+    fun clearBrowsingData() {
+        if (nativeLibLoaded) {
+            runCatching { nativeClearBrowserData() }
+        }
+    }
+
+    fun engineDiagnosticSummary(context: Context): String {
+        val cEngine = if (nativeLibLoaded) nativeGetEngineSummary() else "C++ Browser Core (Unloaded)"
+        val activeBackend = if (isChromiumContentApiActive) {
+            "OS Chromium C ABI"
+        } else {
+            "Chromium Engine Unbound (${chromiumLoadStatus()})"
         }
         return "$activeBackend • $cEngine"
     }

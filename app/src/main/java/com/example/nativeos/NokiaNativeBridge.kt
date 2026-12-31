@@ -307,7 +307,9 @@ object NokiaNativeBridge {
         heroStatus: String,
         heroDarkSurface: Boolean,
         extraInts: IntArray,
-        j2meBitmap: Bitmap?
+        j2meBitmap: Bitmap?,
+        rowIcons: IntArray?,
+        rowBarPercents: IntArray?
     ): Boolean
 
     private external fun nativePermSupportsOneTime(permId: Int): Boolean
@@ -466,6 +468,7 @@ object NokiaNativeBridge {
     private external fun nativeSettingsNormalizeLanguageCode(rawCode: String): String
     private external fun nativeSettingsLanguageLabel(rawCode: String): String
     private external fun nativeSettingsIsRtlLanguage(rawCode: String): Boolean
+    private external fun nativeGetLocaleStrings(langCode: String): Array<String>
     private external fun nativeSettingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String
     private external fun nativeSettingsIsValidApn(rawApn: String): Boolean
     private external fun nativeSettingsIsValidProxyPort(port: Int): Boolean
@@ -3256,6 +3259,12 @@ object NokiaNativeBridge {
         return settingsNormalizeLanguageCode(rawCode) in RTL_LANGUAGE_CODES
     }
 
+    fun localeStringsFor(langCode: String): List<String>? {
+        if (!nativeLoaded) return null
+        val arr = nativeGetLocaleStrings(langCode)
+        return if (arr.size >= 24) arr.toList() else null
+    }
+
     fun settingsFormatTimeHm(hour24: Int, minute: Int, time24h: Boolean): String {
         if (nativeLoaded) return nativeSettingsFormatTimeHm(hour24, minute, time24h)
         val safeHour = ((hour24 % 24) + 24) % 24
@@ -4525,7 +4534,9 @@ object NokiaNativeBridge {
         heroStatus: String = "",
         heroDarkSurface: Boolean = false,
         extraInts: IntArray = IntArray(12) { if (it == 0) -1 else 0 },
-        j2meBitmap: Bitmap? = null
+        j2meBitmap: Bitmap? = null,
+        rowIcons: IntArray? = null,
+        rowBarPercents: IntArray? = null
     ): Boolean {
         if (!nativeLoaded) return false
         return nativeUiRenderFramebuffer(
@@ -4565,7 +4576,9 @@ object NokiaNativeBridge {
             heroStatus,
             heroDarkSurface,
             extraInts,
-            j2meBitmap
+            j2meBitmap,
+            rowIcons,
+            rowBarPercents
         )
     }
 }

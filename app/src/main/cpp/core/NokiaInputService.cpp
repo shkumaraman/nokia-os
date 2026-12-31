@@ -173,12 +173,25 @@ std::string NokiaInputService::badgeFor(int32_t mode, const std::string& langCod
         : (mode == kModeT9Lower) ? "T9"
         : "Abc";
     const std::string lang = normLang(langCode);
-    if (lang == "hi" || lang == "mr" || lang == "ne" || lang == "sa" ||
-        lang == "mai" || lang == "kok" || lang == "doi" || lang == "brx") {
-        if (lang == "hi") return "\xE0\xA4\xB9\xE0\xA4\xBF"; // "हि"
-        if (lang == "mr") return "\xE0\xA4\xAE\xE0\xA4\xB0"; // "मर"
-        if (lang == "ne") return "\xE0\xA4\xA8\xE0\xA5\x87"; // "ने"
-        if (lang == "sa") return "\xE0\xA4\xB8\xE0\xA4\x82"; // "सं"
+    if (lang == "hi") return "हि";
+    if (lang == "mr") return "मर";
+    if (lang == "ne") return "ने";
+    if (lang == "sa") return "सं";
+    if (lang == "bn") return "বাং";
+    if (lang == "as") return "অস";
+    if (lang == "mni") return "মৈ";
+    if (lang == "pa") return "ਪੰ";
+    if (lang == "gu") return "ગુ";
+    if (lang == "or") return "ଓଡ଼ି";
+    if (lang == "ta") return "த";
+    if (lang == "te") return "తె";
+    if (lang == "kn") return "ಕ";
+    if (lang == "ml") return "മ";
+    if (lang == "sat") return "ᱥᱟ";
+    if (lang == "ur") return "ارد";
+    if (lang == "ks") return "کأ";
+    if (lang == "sd") return "سنڌ";
+    if (lang == "mai" || lang == "kok" || lang == "doi" || lang == "brx") {
         std::string upper = lang;
         for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         return upper;
@@ -253,6 +266,166 @@ std::string NokiaInputService::multiTapChars(char keyChar, const std::string& la
             default: return baseMultiTap(keyChar);
         }
     }
+    if (lang == "bn" || lang == "as" || lang == "mni") {
+        switch (keyChar) {
+            case '1': return "ািীুূেৈোৌ্ংঁ়.,?!1";
+            case '2': return "অআইঈউঊএঐওঔ2";
+            case '3': return "কখগঘঙ3";
+            case '4': return "চছজঝঞ4";
+            case '5': return "টঠডঢণ5";
+            case '6': return "তথদধন6";
+            case '7': return "পফবভম7";
+            case '8': return (lang == "as") ? "যরলৰৱ8" : "যরলয়ড়ঢ়8";
+            case '9': return "শষসহঃ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "pa") {
+        switch (keyChar) {
+            case '1': return "ਾਿੀੁੂੇੈੋੌ੍ਂੱ਼.,?!1";
+            case '2': return "ਅਆਇਈਉਊਏਐਓਔ2";
+            case '3': return "ਕਖਗਘਙ3";
+            case '4': return "ਚਛਜਝਞ4";
+            case '5': return "ਟਠਡਢਣ5";
+            case '6': return "ਤਥਦਧਨ6";
+            case '7': return "ਪਫਬਭਮ7";
+            case '8': return "ਯਰਲਵੜ8";
+            case '9': return "ਸਹੲੳ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "gu") {
+        switch (keyChar) {
+            case '1': return "ાિીુૂેૈોૌ્ંઁ.,?!1";
+            case '2': return "અઆઇઈઉઊએઐઓઔ2";
+            case '3': return "કખગઘઙ3";
+            case '4': return "ચછજઝઞ4";
+            case '5': return "ટઠડઢણ5";
+            case '6': return "તથદધન6";
+            case '7': return "પફબભમ7";
+            case '8': return "યરલવળ8";
+            case '9': return "શષસહ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "or") {
+        switch (keyChar) {
+            case '1': return "ାିୀୁୂେୈୋୌ୍ଂଁ଼.,?!1";
+            case '2': return "ଅଆଇଈଉଊଏଐଓଔ2";
+            case '3': return "କଖଗଘଙ3";
+            case '4': return "ଚଛଜଝଞ4";
+            case '5': return "ଟଠଡଢଣ5";
+            case '6': return "ତଥଦଧନ6";
+            case '7': return "ପଫବଭମ7";
+            case '8': return "ଯରଲଳଵ8";
+            case '9': return "ଶଷସହୟ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "ta") {
+        switch (keyChar) {
+            case '1': return "ாிீுூெேைொோௌ்ஃ.,?!1";
+            case '2': return "அஆஇஈஉஊஎஏஐஒஓஔ2";
+            case '3': return "கங3";
+            case '4': return "சஞ4";
+            case '5': return "டண5";
+            case '6': return "தநன6";
+            case '7': return "பம7";
+            case '8': return "யரறலளழவ8";
+            case '9': return "ஜஷஸஹ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "te") {
+        switch (keyChar) {
+            case '1': return "ాిీుూెేైొోౌ్ం.,?!1";
+            case '2': return "అఆఇఈఉఊఎఏఐఒఓఔ2";
+            case '3': return "కఖగఘఙ3";
+            case '4': return "చఛజఝఞ4";
+            case '5': return "టఠడఢణ5";
+            case '6': return "తథదధన6";
+            case '7': return "పఫబభమ7";
+            case '8': return "యరలళవ8";
+            case '9': return "శషసహ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "kn") {
+        switch (keyChar) {
+            case '1': return "ಾಿೀುೂೆೇೈೊೋೌ್ಂ.,?!1";
+            case '2': return "ಅಆಇಈಉಊಎಏಐಒಓಔ2";
+            case '3': return "ಕಖಗಘಙ3";
+            case '4': return "ಚಛಜಝಞ4";
+            case '5': return "ಟಠಡಢಣ5";
+            case '6': return "ತಥದಧನ6";
+            case '7': return "ಪಫಬಭಮ7";
+            case '8': return "ಯರಲಳವ8";
+            case '9': return "ಶಷಸಹ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "ml") {
+        switch (keyChar) {
+            case '1': return "ാിീുൂെേൈൊോൗ്ം.,?!1";
+            case '2': return "അആഇഈഉഊഎഏഐഒഓഔ2";
+            case '3': return "കഖഗഘങ3";
+            case '4': return "ചഛജഝഞ4";
+            case '5': return "ടഠഡഢണ5";
+            case '6': return "തഥദധന6";
+            case '7': return "പഫബഭമ7";
+            case '8': return "യരറലളഴവ8";
+            case '9': return "ശഷസഹ9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "sat") {
+        switch (keyChar) {
+            case '1': return "ᱸᱹᱺᱻ.,?!1";
+            case '2': return "ᱚᱛᱜᱝ2";
+            case '3': return "ᱞᱟᱠᱡ3";
+            case '4': return "ᱢᱣᱤᱥ4";
+            case '5': return "ᱦᱧᱨᱩ5";
+            case '6': return "ᱪᱫᱬᱭ6";
+            case '7': return "ᱮᱯᱰᱱ7";
+            case '8': return "ᱲᱳ8";
+            case '9': return "᱐9";
+            case '0': return " 0";
+            case '*': return "*+.,";
+            default: return baseMultiTap(keyChar);
+        }
+    }
+    if (lang == "ur" || lang == "ks" || lang == "sd") {
+        switch (keyChar) {
+            case '1': return "،۔؟!.,1َُِْٕٔ";
+            case '2': return (lang == "sd") ? "اآأبپٻتٹٺٽث2" : "اآأبپتٹث2";
+            case '3': return (lang == "sd") ? "جڃچحخدڊڈڌذ3" : "جچحخدڈذ3";
+            case '4': return "رڑزژسش4";
+            case '5': return "صضطظعغ5";
+            case '6': return (lang == "sd") ? "فقکڪگلم6" : "فقکگلم6";
+            case '7': return "نںوھہه7";
+            case '8': return "یئےئ8";
+            case '9': return "ءؤإةك9";
+            case '0': return " 0";
+            case '*': return "*+،۔";
+            default: return baseMultiTap(keyChar);
+        }
+    }
     std::string extra;
     if (lang == "es") {
         if (keyChar == '2') extra = "\xC3\xA1";
@@ -295,8 +468,7 @@ std::string NokiaInputService::charForMultiTap(
     const size_t idx = (tapCount >= 0 ? static_cast<size_t>(tapCount) : 0u) % cps.size();
     std::string raw = cps[idx];
     const std::string l = normLang(langCode);
-    if (l == "hi" || l == "mr" || l == "ne" || l == "sa" ||
-        l == "mai" || l == "kok" || l == "doi" || l == "brx") return raw;
+    if (l != "en" && l != "es" && l != "fr" && l != "de") return raw;
     if (raw.size() == 1) {
         unsigned char c = static_cast<unsigned char>(raw[0]);
         if (mode == kModeAbcUpper || mode == kModeAbcTitle) {

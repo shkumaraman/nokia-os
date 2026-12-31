@@ -1,4 +1,5 @@
 #include "NokiaOsCore.hpp"
+#include "NokiaGpuEngine.hpp"
 #include <algorithm>
 #include <span>
 #include <sstream>
@@ -45,10 +46,6 @@ NokiaOsCore::NokiaOsCore(NokiaHalDevice hal) : hal_(hal) {
 }
 
 NokiaOsCore::~NokiaOsCore() {
-    if (gpuDemo_) {
-        gpuDemo_->shutdown();
-        gpuDemo_.reset();
-    }
     if (hal_.display.shutdown) {
         hal_.display.shutdown(hal_.user_ctx);
     }
@@ -187,10 +184,6 @@ void NokiaOsCore::shutdownCleanly() {
     torchOn_ = false;
     if (hal_.power.set_torch) {
         hal_.power.set_torch(hal_.user_ctx, false);
-    }
-    if (gpuDemo_) {
-        gpuDemo_->shutdown();
-        gpuDemo_.reset();
     }
     uncleanBootPending_ = false;
     crashFlag_ = false;
@@ -1397,6 +1390,10 @@ bool NokiaOsCore::settingsIsRtlLanguage(const std::string& rawCode) {
     return NokiaSettingsService::isRtlLanguage(rawCode);
 }
 
+const NokiaLocaleStrings& NokiaOsCore::localeStringsFor(std::string_view langCode) noexcept {
+    return getNokiaLocaleStrings(langCode);
+}
+
 std::string NokiaOsCore::settingsNormalizeDateFormat(const std::string& rawFormat) {
     return NokiaSettingsService::normalizeDateFormat(rawFormat);
 }
@@ -1794,54 +1791,11 @@ bool NokiaOsCore::uiRenderFramebuffer(
     std::lock_guard<std::mutex> lock(mutex_);
     NokiaFbRenderState local = state;
     local.displayDpi = dpi_;
-    std::vector<uint32_t> gpuPixels;
-    if (local.mode == 7 && local.j2meNativeDemo && width >= 64 && height >= 64) {
-        const bool hi = (width >= 400);
-        const int32_t scale = std::clamp(width / 240, 1, 3);
-        const int32_t statusH = hi ? 50 : 20 * scale;
-        const int32_t softH = hi ? 68 : 26 * scale;
-        const int32_t availH = std::max(64, height - statusH - softH);
-        const int32_t reqW = (local.j2meTargetW > 0) ? local.j2meTargetW : 128;
-        const int32_t reqH = (local.j2meTargetH > 0) ? local.j2meTargetH : 160;
-        const auto scaleMode = static_cast<ScaleMode>(std::clamp(local.j2meScaleMode, 0, 3));
-        const DisplayMetrics vp = NokiaDisplayEngine::computeViewport(width, availH, dpi_, reqW, reqH, scaleMode);
-        const int32_t gpuW = std::clamp(vp.vpW, 64, width);
-        const int32_t gpuH = std::clamp(vp.vpH, 64, availH);
-
-        if (!gpuDemo_) {
-            gpuDemo_ = std::make_unique<NokiaGpuDemo>();
-        }
-        std::string gpuErr;
-        if (gpuDemo_->renderFrame(gpuW, gpuH, local.j2meTick, gpuPixels, gpuErr)) {
-            local.j2mePixels = gpuPixels.data();
-            local.j2meWidth = gpuW;
-            local.j2meHeight = gpuH;
-            local.j2meStridePx = gpuW;
-            if (local.heroStatus != "PAUSED") {
-                local.heroStatus = "GLES 3.0";
-            }
-            local.bodyText = gpuDemo_->rendererLabel();
-        } else {
-            local.j2mePixels = nullptr;
-            local.bodyText = gpuErr.empty() ? "GPU ERROR: OpenGL ES 3.0 unavailable" : gpuErr;
-            if (local.heroStatus != "PAUSED") {
-                local.heroStatus = "GPU ERROR";
-            }
-        }
-    }
     return NokiaFramebufferRenderer::render(pixels, stridePx, width, height, uiEngine_, local);
 }
 
 std::string NokiaOsCore::gpuOpenGlVersion() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (gpuDemo_) {
-        const std::string activeVer = gpuDemo_->openGlVersion();
-        if (!activeVer.empty()) {
-            cachedGpuVersion_ = activeVer;
-            gpuVersionProbed_ = true;
-            return cachedGpuVersion_;
-        }
-    }
     if (gpuVersionProbed_) {
         return cachedGpuVersion_;
     }

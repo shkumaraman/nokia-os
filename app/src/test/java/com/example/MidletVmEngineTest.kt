@@ -28,7 +28,7 @@ import java.util.jar.JarOutputStream
  * Uses test-only [JvmInterpreter] on JVM host when `libnokia_os.so` is absent.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MidletVmEngineTest {
 

@@ -207,7 +207,7 @@ bool NokiaBrowserController::navigate(const std::string& rawUrlOrQuery) {
     activePageInfo_.url = safeUrl;
     activePageInfo_.origin = extractOrigin(safeUrl);
     activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
-    activePageInfo_.tlsVerified = activePageInfo_.isHttps;
+    activePageInfo_.tlsVerified = false;
     activePageInfo_.loadState = BrowserLoadState::LOADING;
     activePageInfo_.loadProgress = 5;
     activePageInfo_.lastError.clear();
@@ -239,7 +239,7 @@ bool NokiaBrowserController::openMailApp(const std::string& gmailUrl) {
     activePageInfo_.title = "Gmail";
     activePageInfo_.origin = extractOrigin(safeUrl);
     activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
-    activePageInfo_.tlsVerified = activePageInfo_.isHttps;
+    activePageInfo_.tlsVerified = false;
     activePageInfo_.loadState = BrowserLoadState::LOADING;
     activePageInfo_.loadProgress = 5;
     activePageInfo_.lastError.clear();
@@ -641,6 +641,51 @@ bool NokiaBrowserController::isNativeChromiumLoaded() const {
 std::string NokiaBrowserController::engineSummary() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return engine_ ? engine_->engineVersionString() : "Unbound";
+}
+
+bool NokiaBrowserController::attachSurface(void* nativeSurface, int32_t widthPx, int32_t heightPx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return engine_ ? engine_->attachSurface(nativeSurface, widthPx, heightPx) : false;
+}
+
+void NokiaBrowserController::detachSurface() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->detachSurface();
+}
+
+bool NokiaBrowserController::copyFrameRgba(
+    uint8_t* dstRgba,
+    int32_t dstStrideBytes,
+    int32_t widthPx,
+    int32_t heightPx
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!engine_ || dstRgba == nullptr || widthPx <= 0 || heightPx <= 0 || dstStrideBytes < widthPx * 4) {
+        return false;
+    }
+    return engine_->copyFrameRgba(dstRgba, dstStrideBytes, widthPx, heightPx);
+}
+
+void NokiaBrowserController::sendKeyEvent(NokiaKeyCode code, bool pressed, bool isLongPress) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->sendKeyEvent(activeTabId_, static_cast<int32_t>(code), pressed, isLongPress);
+}
+
+void NokiaBrowserController::sendPointerEvent(float normX, float normY, int32_t eventKind) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) {
+        engine_->sendPointerEvent(
+            activeTabId_,
+            std::clamp(normX, 0.0f, 1.0f),
+            std::clamp(normY, 0.0f, 1.0f),
+            std::clamp(eventKind, 0, 2)
+        );
+    }
+}
+
+void NokiaBrowserController::clearBrowsingData() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->clearBrowsingData();
 }
 
 void NokiaBrowserController::onEngineNavigationState(

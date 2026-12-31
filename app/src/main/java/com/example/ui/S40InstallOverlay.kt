@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Icon
@@ -121,9 +120,10 @@ fun S40InstallOverlay(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
+                    val safeIcon = jarIcon
                     when {
-                        jarIcon != null -> Image(
-                            bitmap = jarIcon!!,
+                        safeIcon != null -> Image(
+                            bitmap = safeIcon,
                             contentDescription = state.name,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -137,11 +137,16 @@ fun S40InstallOverlay(
                             tint = Color(0xFFD32F2F),
                             modifier = Modifier.size(28.dp)
                         )
-                        else -> Icon(
-                            imageVector = if (isGame) Icons.Filled.SportsEsports else Icons.Filled.Coffee,
+                        isGame -> Icon(
+                            imageVector = Icons.Filled.SportsEsports,
                             contentDescription = state.name,
-                            tint = if (isGame) Color(0xFF4F46E5) else Color(0xFFD97706),
+                            tint = Color(0xFF4F46E5),
                             modifier = Modifier.size(28.dp)
+                        )
+                        else -> com.example.ui.components.JavaCupIcon(
+                            showCardBackground = true,
+                            contentDescriptionText = state.name,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }

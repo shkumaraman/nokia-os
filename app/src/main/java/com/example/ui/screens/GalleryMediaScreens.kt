@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.NightlightRound
@@ -371,9 +370,9 @@ fun FileDetailScreen(
                         if (isJava) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(46.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFFD97706).copy(alpha = 0.16f)),
+                                    .background(Color.White),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (jarIcon != null) {
@@ -384,11 +383,9 @@ fun FileDetailScreen(
                                         modifier = Modifier.fillMaxSize().padding(4.dp)
                                     )
                                 } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Coffee,
-                                        contentDescription = "Java app",
-                                        tint = Color(0xFFD97706),
-                                        modifier = Modifier.size(24.dp)
+                                    com.example.ui.components.JavaCupIcon(
+                                        showCardBackground = true,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }

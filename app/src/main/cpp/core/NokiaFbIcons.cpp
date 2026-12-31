@@ -192,13 +192,21 @@ void sampleIconGlyph(int32_t idx, float u, float v, float pxUnit, uint32_t& outC
             paint(sdRoundBox(u, v - 0.03f, 0.145f, 0.020f, 0.009f), 0xFF0F766Eu, 0.85f);
             break;
         }
-        case 6: { // Media: crisp twin eighth music notes
-            const float stemL = sdSegment(u, v, -0.10f, -0.18f, -0.10f, 0.16f) - 0.028f;
-            const float stemR = sdSegment(u, v, 0.18f, -0.23f, 0.18f, 0.10f) - 0.028f;
-            const float beam = sdSegment(u, v, -0.10f, -0.17f, 0.18f, -0.22f) - 0.044f;
-            const float headL = sdCircle(u, v, -0.165f, 0.17f, 0.086f);
-            const float headR = sdCircle(u, v, 0.115f, 0.11f, 0.086f);
-            paint(std::min({stemL, stemR, beam, headL, headR}), 0xFFFFFFFFu);
+        case 6: { // Media: combined Video play-frame (back-left) + Music eighth note (front-right)
+            const float vBox = sdRoundBox(u + 0.08f, v + 0.055f, 0.215f, 0.165f, 0.042f);
+            paint(vBox, 0xFF0F172Au);
+            paint(std::fabs(vBox + 0.014f) - 0.015f, 0xFFFFFFFFu);
+            const float p1 = sdSegment(u, v, -0.145f, -0.130f, -0.145f, 0.020f) - 0.021f;
+            const float p2 = sdSegment(u, v, -0.145f, -0.130f, -0.005f, -0.055f) - 0.021f;
+            const float p3 = sdSegment(u, v, -0.145f, 0.020f, -0.005f, -0.055f) - 0.021f;
+            paint(std::min({p1, p2, p3}), 0xFFFFFFFFu);
+
+            const float mStem = sdSegment(u, v, 0.160f, -0.100f, 0.160f, 0.170f) - 0.024f;
+            const float mFlag = sdSegment(u, v, 0.160f, -0.100f, 0.275f, -0.015f) - 0.032f;
+            const float mHead = sdCircle(u, v, 0.095f, 0.185f, 0.082f);
+            const float noteSdf = std::min({mStem, mFlag, mHead});
+            paint(noteSdf - 0.030f, 0xFF881337u);
+            paint(noteSdf, 0xFFFDE047u);
             break;
         }
         case 7: { // Organiser: sleek briefcase with clasp
@@ -400,6 +408,378 @@ void drawNokiaMenuIconGlossy(
             }
 
             blendAaPx(pixels, stridePx, bufW, bufH, px, py, col, tileCov);
+        }
+    }
+}
+
+namespace {
+
+inline void paintLayer(
+    uint32_t& outColor,
+    float& outAlpha,
+    float dist,
+    float aa,
+    uint32_t col,
+    float op = 1.0f
+) noexcept {
+    const float a = cov(dist, aa) * op;
+    if (a > 0.002f) {
+        if (outAlpha < 0.002f || a >= 0.999f) {
+            outColor = col;
+            outAlpha = a;
+        } else {
+            const float na = a + outAlpha * (1.0f - a);
+            const float mix = a / std::max(1e-5f, na);
+            outColor = lerpArgbF(outColor, col, mix);
+            outAlpha = na;
+        }
+    }
+}
+
+inline float sdEllipseApprox(float px, float py, float cx, float cy, float rx, float ry) noexcept {
+    const float nx = (px - cx) / rx;
+    const float ny = (py - cy) / ry;
+    const float len = std::sqrt(nx * nx + ny * ny);
+    if (len < 1e-5f) return -std::min(rx, ry);
+    const float gx = nx / rx;
+    const float gy = ny / ry;
+    const float grad = std::sqrt(gx * gx + gy * gy) / len;
+    return (len - 1.0f) / std::max(1e-4f, grad);
+}
+
+// Authentic classic Sun Java / Nokia S40 coffee cup:
+// Blue porcelain cup with handle, layered blue saucer swooshes, and two wavy red steam wisps.
+void sampleJavaCupIcon(float u, float v, float aa, uint32_t& outColor, float& outAlpha) noexcept {
+    // 1. Subtle rounded porcelain card tile so blue cup + red steam pop on BOTH light & dark/blue rows
+    const float card = sdRoundBox(u, v, 0.44f, 0.44f, 0.14f);
+    const uint32_t bgCol = lerpArgbF(0xFFFFFFFFu, 0xFFE6F0FAu, std::clamp(v + 0.5f, 0.0f, 1.0f));
+    paintLayer(outColor, outAlpha, card, aa, bgCol);
+    const float border = std::fabs(card + 0.015f) - 0.016f;
+    paintLayer(outColor, outAlpha, border, aa, 0xFFB8CCE4u, 0.90f);
+
+    // 2. Classic twin wavy red steam wisps rising above the cup
+    const float w1x = u + 0.04f + 0.045f * std::sin((v + 0.10f) * 18.0f);
+    const float s1 = sdSegment(w1x, v, -0.02f, -0.34f, -0.02f, -0.05f) - 0.022f;
+    const float w2x = u - 0.09f + 0.040f * std::sin((v + 0.02f) * 19.0f);
+    const float s2 = sdSegment(w2x, v, 0.02f, -0.28f, 0.02f, -0.06f) - 0.019f;
+    paintLayer(outColor, outAlpha, std::min(s1, s2), aa, 0xFFE53935u);
+    // Warm orange-red specular streak inside main wisp
+    paintLayer(outColor, outAlpha, s1 + 0.008f, aa, 0xFFFF6D3Au, 0.70f);
+
+    // 3. Blue saucer swoosh ellipses beneath cup
+    const float saucerBack = sdEllipseApprox(u, v, -0.01f, 0.255f, 0.26f, 0.055f);
+    const float saucerCut = sdEllipseApprox(u, v, -0.01f, 0.228f, 0.24f, 0.046f);
+    const float saucer1 = std::max(saucerBack, -saucerCut);
+    paintLayer(outColor, outAlpha, saucer1, aa, 0xFF1565C0u);
+
+    const float saucerFront = sdEllipseApprox(u, v, 0.0f, 0.305f, 0.305f, 0.058f);
+    const float saucerFrontCut = sdEllipseApprox(u, v, 0.0f, 0.278f, 0.28f, 0.045f);
+    paintLayer(outColor, outAlpha, std::max(saucerFront, -saucerFrontCut), aa, 0xFF0D47A1u);
+
+    // 4. Right-side curved cup handle
+    const float handleRing = sdRing(u, v, 0.145f, 0.085f, 0.092f, 0.026f);
+    const float handleMask = std::max(handleRing, -(u - 0.10f));
+    paintLayer(outColor, outAlpha, handleMask, aa, 0xFF1565C0u);
+
+    // 5. Blue porcelain cup body (slightly tapered bowl silhouette)
+    const float taper = std::clamp((v - 0.0f) * 0.28f, 0.0f, 0.075f);
+    const float cupBody = sdRoundBox(u + 0.02f, v - 0.095f, 0.185f - taper, 0.140f, 0.055f);
+    // Clip flat top rim
+    const float cupShaped = std::max(cupBody, -(v + 0.032f));
+    const uint32_t cupCol = lerpArgbF(0xFF2B7DE9u, 0xFF0F4C9Cu, std::clamp((u + 0.20f) * 2.2f + (v - 0.0f) * 1.4f, 0.0f, 1.0f));
+    paintLayer(outColor, outAlpha, cupShaped, aa, cupCol);
+
+    // 6. Specular highlight stripe on left curve of cup
+    const float spec = sdSegment(u, v, -0.105f, 0.015f, -0.095f, 0.175f) - 0.018f;
+    paintLayer(outColor, outAlpha, std::max(cupShaped, spec), aa, 0xFFFFFFFFu, 0.45f);
+
+    // 7. Cup top rim ellipse + warm coffee surface
+    const float rim = sdEllipseApprox(u, v, -0.02f, -0.028f, 0.180f, 0.038f);
+    paintLayer(outColor, outAlpha, rim, aa, 0xFF4F9CF9u);
+    const float coffee = sdEllipseApprox(u, v, -0.02f, -0.026f, 0.142f, 0.024f);
+    paintLayer(outColor, outAlpha, coffee, aa, 0xFF5D3A1Au);
+}
+
+void sampleFolderIcon(NokiaRowIcon kind, float u, float v, float aa, uint32_t& outColor, float& outAlpha) noexcept {
+    // Classic Nokia Series 40 warm golden-amber layered folder
+    const uint32_t tabCol = (kind == NokiaRowIcon::FOLDER_APPS) ? 0xFF3F51B5u : 0xFFD97706u;
+    const uint32_t backCol = (kind == NokiaRowIcon::FOLDER_APPS) ? 0xFF303F9Fu : 0xFFF59E0Bu;
+    const uint32_t frontTop = (kind == NokiaRowIcon::FOLDER_APPS) ? 0xFF5C6BC0u : 0xFFFDE047u;
+    const uint32_t frontBot = (kind == NokiaRowIcon::FOLDER_APPS) ? 0xFF283593u : 0xFFF59E0Bu;
+
+    const float tab = sdRoundBox(u + 0.18f, v + 0.22f, 0.18f, 0.085f, 0.038f);
+    const float back = sdRoundBox(u, v + 0.02f, 0.40f, 0.27f, 0.06f);
+    paintLayer(outColor, outAlpha, tab, aa, tabCol);
+    paintLayer(outColor, outAlpha, back, aa, backCol);
+
+    // Inner white sheet peeking out of folder for richness
+    const float sheet = sdRoundBox(u, v - 0.05f, 0.32f, 0.16f, 0.03f);
+    paintLayer(outColor, outAlpha, sheet, aa, 0xFFFFFFFFu, 0.92f);
+
+    // Glossy front flap
+    const float front = sdRoundBox(u, v - 0.10f, 0.41f, 0.23f, 0.06f);
+    const uint32_t fCol = lerpArgbF(frontTop, frontBot, std::clamp((v + 0.12f) * 2.1f, 0.0f, 1.0f));
+    paintLayer(outColor, outAlpha, front, aa, fCol);
+
+    // Top sheen on front flap
+    const float sheen = sdRoundBox(u, v + 0.085f, 0.36f, 0.026f, 0.014f);
+    paintLayer(outColor, outAlpha, std::max(front, sheen), aa, 0xFFFFFFFFu, 0.36f);
+
+    // Crisp themed emblem inside folder flap
+    switch (kind) {
+        case NokiaRowIcon::FOLDER_IMAGES: {
+            const float fr = sdRoundBox(u, v - 0.11f, 0.16f, 0.12f, 0.025f);
+            paintLayer(outColor, outAlpha, fr, aa, 0xFFFFFFFFu);
+            const float inner = sdRoundBox(u, v - 0.11f, 0.125f, 0.088f, 0.015f);
+            paintLayer(outColor, outAlpha, inner, aa, 0xFF0284C7u);
+            paintLayer(outColor, outAlpha, std::max(inner, sdCircle(u, v, 0.055f, 0.075f, 0.03f)), aa, 0xFFFDE047u);
+            const float m = std::max(inner, std::max(v - 0.20f, (std::fabs(u + 0.02f) * 1.1f - (v - 0.09f)) / 1.48f));
+            paintLayer(outColor, outAlpha, m, aa, 0xFF22C55Eu);
+            break;
+        }
+        case NokiaRowIcon::FOLDER_VIDEOS: {
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.11f, 0.135f), aa, 0xFFDC2626u);
+            const float p1 = sdSegment(u, v, -0.04f, 0.045f, -0.04f, 0.175f) - 0.020f;
+            const float p2 = sdSegment(u, v, -0.04f, 0.045f, 0.075f, 0.11f) - 0.020f;
+            const float p3 = sdSegment(u, v, -0.04f, 0.175f, 0.075f, 0.11f) - 0.020f;
+            paintLayer(outColor, outAlpha, std::min({p1, p2, p3}), aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaRowIcon::FOLDER_MUSIC: {
+            const float stemL = sdSegment(u, v, -0.055f, 0.02f, -0.055f, 0.18f) - 0.018f;
+            const float stemR = sdSegment(u, v, 0.095f, -0.01f, 0.095f, 0.15f) - 0.018f;
+            const float beam = sdSegment(u, v, -0.055f, 0.02f, 0.095f, -0.01f) - 0.026f;
+            const float hL = sdCircle(u, v, -0.09f, 0.19f, 0.048f);
+            const float hR = sdCircle(u, v, 0.06f, 0.16f, 0.048f);
+            paintLayer(outColor, outAlpha, std::min({stemL, stemR, beam, hL, hR}), aa, 0xFFBE185Du);
+            break;
+        }
+        case NokiaRowIcon::FOLDER_RECORDINGS: {
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.08f, 0.052f, 0.082f, 0.052f), aa, 0xFF0F766Eu);
+            const float arc = std::max(sdRing(u, v, 0.0f, 0.11f, 0.095f, 0.017f), -(v - 0.10f));
+            const float stand = sdSegment(u, v, 0.0f, 0.205f, 0.0f, 0.26f) - 0.016f;
+            const float base = sdSegment(u, v, -0.065f, 0.26f, 0.065f, 0.26f) - 0.016f;
+            paintLayer(outColor, outAlpha, std::min({arc, stand, base}), aa, 0xFF0F766Eu);
+            break;
+        }
+        case NokiaRowIcon::FOLDER_APPS: {
+            // Crisp mini white/red Java-style steam + tile badge on indigo apps folder
+            const float b1 = sdRoundBox(u + 0.085f, v - 0.05f, 0.065f, 0.065f, 0.018f);
+            const float b2 = sdRoundBox(u - 0.085f, v - 0.05f, 0.065f, 0.065f, 0.018f);
+            const float b3 = sdRoundBox(u + 0.085f, v - 0.20f, 0.065f, 0.065f, 0.018f);
+            const float b4 = sdRoundBox(u - 0.085f, v - 0.20f, 0.065f, 0.065f, 0.018f);
+            paintLayer(outColor, outAlpha, b1, aa, 0xFFFFFFFFu);
+            paintLayer(outColor, outAlpha, b2, aa, 0xFFFDE047u);
+            paintLayer(outColor, outAlpha, b3, aa, 0xFF38BDF8u);
+            paintLayer(outColor, outAlpha, b4, aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaRowIcon::FOLDER_OTHERS: {
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.11f, 0.14f, 0.022f, 0.01f), aa, 0xFF78350Fu, 0.65f);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.18f, 0.10f, 0.022f, 0.01f), aa, 0xFF78350Fu, 0.55f);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void sampleRowIconPixel(NokiaRowIcon kind, float u, float v, float pxUnit, uint32_t& outColor, float& outAlpha) noexcept {
+    const float aa = std::max(0.005f, pxUnit * 0.90f);
+    outColor = 0xFFFFFFFFu;
+    outAlpha = 0.0f;
+
+    switch (kind) {
+        case NokiaRowIcon::DRIVE_PHONE: {
+            // Classic sleek Nokia phone / internal memory icon
+            const float body = sdRoundBox(u, v, 0.26f, 0.42f, 0.085f);
+            const uint32_t bodyCol = lerpArgbF(0xFF475569u, 0xFF0F172Au, std::clamp((v + 0.45f) * 1.2f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, body, aa, bodyCol);
+            // Rim highlight
+            paintLayer(outColor, outAlpha, std::fabs(body + 0.014f) - 0.012f, aa, 0xFFCBD5E1u, 0.65f);
+            // Glowing Nokia screen
+            const float scr = sdRoundBox(u, v + 0.11f, 0.185f, 0.185f, 0.028f);
+            const uint32_t scrCol = lerpArgbF(0xFF38BDF8u, 0xFF0284C7u, std::clamp((v + 0.28f) * 2.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, scr, aa, scrCol);
+            // Subtle storage bar inside phone screen
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.02f, 0.12f, 0.022f, 0.010f), aa, 0xFFFFFFFFu, 0.85f);
+            // Classic earpiece + D-pad + 3x3 mini keypad dots
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.34f, 0.07f, 0.012f, 0.006f), aa, 0xFF94A3B8u);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.15f, 0.075f, 0.042f, 0.018f), aa, 0xFFE2E8F0u);
+            for (int32_t r = 0; r < 2; ++r) {
+                for (int32_t c = -1; c <= 1; ++c) {
+                    const float kx = c * 0.105f;
+                    const float ky = 0.255f + r * 0.080f;
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - kx, v - ky, 0.036f, 0.022f, 0.008f), aa, 0xFF94A3B8u);
+                }
+            }
+            break;
+        }
+        case NokiaRowIcon::DRIVE_SD: {
+            // Authentic microSD card silhouette with notched side & gold contacts
+            const float mainCard = sdRoundBox(u, v, 0.30f, 0.40f, 0.055f);
+            // Cut top-right chamfer corner
+            const float chamfer = (u - v) - 0.46f;
+            const float notch = sdRoundBox(u - 0.30f, v + 0.10f, 0.065f, 0.075f, 0.012f);
+            const float sdBody = std::max({mainCard, chamfer, -notch});
+            const uint32_t col = lerpArgbF(0xFF334155u, 0xFF0F172Au, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, sdBody, aa, col);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.11f, 0.22f, 0.13f, 0.025f), aa, 0xFF0EA5E9u);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.11f, 0.16f, 0.022f, 0.01f), aa, 0xFFFFFFFFu, 0.85f);
+            // Gold pins along top edge
+            for (int32_t i = 0; i < 4; ++i) {
+                const float px = -0.17f + i * 0.095f;
+                paintLayer(outColor, outAlpha, sdRoundBox(u - px, v + 0.27f, 0.028f, 0.065f, 0.008f), aa, 0xFFFBBF24u);
+            }
+            break;
+        }
+        case NokiaRowIcon::FOLDER:
+        case NokiaRowIcon::FOLDER_IMAGES:
+        case NokiaRowIcon::FOLDER_VIDEOS:
+        case NokiaRowIcon::FOLDER_MUSIC:
+        case NokiaRowIcon::FOLDER_RECORDINGS:
+        case NokiaRowIcon::FOLDER_APPS:
+        case NokiaRowIcon::FOLDER_OTHERS:
+            sampleFolderIcon(kind, u, v, aa, outColor, outAlpha);
+            break;
+        case NokiaRowIcon::FILE_JAVA_CUP:
+        case NokiaRowIcon::APP_JAVA:
+            sampleJavaCupIcon(u, v, aa, outColor, outAlpha);
+            break;
+        case NokiaRowIcon::APP_GAME: {
+            // Classic glossy Nokia S40 indigo-violet game controller tile
+            const float tile = sdRoundBox(u, v, 0.43f, 0.43f, 0.14f);
+            const uint32_t bg = lerpArgbF(0xFF7C3AEDu, 0xFF3730A3u, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, tile, aa, bg);
+            // Upper sheen
+            if (v < -0.02f) {
+                paintLayer(outColor, outAlpha, tile, aa, 0xFFFFFFFFu, 0.16f * (0.5f - v));
+            }
+            // Gamepad body
+            const float padBar = sdRoundBox(u, v - 0.02f, 0.25f, 0.145f, 0.08f);
+            const float gripL = sdCircle(u, v, -0.20f, 0.11f, 0.105f);
+            const float gripR = sdCircle(u, v, 0.20f, 0.11f, 0.105f);
+            paintLayer(outColor, outAlpha, std::min({padBar, gripL, gripR}), aa, 0xFFFFFFFFu);
+            // D-pad on left
+            const float dh = sdRoundBox(u + 0.14f, v - 0.01f, 0.070f, 0.024f, 0.008f);
+            const float dv = sdRoundBox(u + 0.14f, v - 0.01f, 0.024f, 0.070f, 0.008f);
+            paintLayer(outColor, outAlpha, std::min(dh, dv), aa, 0xFF312E81u);
+            // Action buttons on right
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.11f, -0.02f, 0.030f), aa, 0xFF10B981u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.19f, 0.03f, 0.030f), aa, 0xFFEF4444u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.19f, -0.07f, 0.026f), aa, 0xFFFBBF24u);
+            break;
+        }
+        case NokiaRowIcon::FILE_IMAGE: {
+            const float card = sdRoundBox(u, v, 0.42f, 0.36f, 0.09f);
+            paintLayer(outColor, outAlpha, card, aa, 0xFFFFFFFFu);
+            paintLayer(outColor, outAlpha, std::fabs(card + 0.015f) - 0.014f, aa, 0xFFCBD5E1u);
+            const float inner = sdRoundBox(u, v, 0.34f, 0.28f, 0.04f);
+            const uint32_t sky = lerpArgbF(0xFF38BDF8u, 0xFFBAE6FDu, std::clamp((v + 0.3f) * 1.8f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, inner, aa, sky);
+            paintLayer(outColor, outAlpha, std::max(inner, sdCircle(u, v, 0.16f, -0.10f, 0.085f)), aa, 0xFFFDE047u);
+            const float m1 = std::max(inner, std::max(v - 0.28f, (std::fabs(u + 0.12f) * 1.05f - (v - 0.04f)) / 1.45f));
+            const float m2 = std::max(inner, std::max(v - 0.28f, (std::fabs(u - 0.14f) * 1.25f - (v - 0.10f)) / 1.60f));
+            paintLayer(outColor, outAlpha, std::min(m1, m2), aa, 0xFF16A34Au);
+            break;
+        }
+        case NokiaRowIcon::FILE_AUDIO: {
+            const float tile = sdRoundBox(u, v, 0.42f, 0.42f, 0.14f);
+            const uint32_t bg = lerpArgbF(0xFFEC4899u, 0xFFBE185Du, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, tile, aa, bg);
+            const float stemL = sdSegment(u, v, -0.11f, -0.20f, -0.11f, 0.17f) - 0.028f;
+            const float stemR = sdSegment(u, v, 0.18f, -0.24f, 0.18f, 0.12f) - 0.028f;
+            const float beam = sdSegment(u, v, -0.11f, -0.19f, 0.18f, -0.24f) - 0.044f;
+            const float headL = sdCircle(u, v, -0.175f, 0.18f, 0.088f);
+            const float headR = sdCircle(u, v, 0.115f, 0.13f, 0.088f);
+            paintLayer(outColor, outAlpha, std::min({stemL, stemR, beam, headL, headR}), aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaRowIcon::FILE_VIDEO: {
+            const float tile = sdRoundBox(u, v, 0.42f, 0.36f, 0.11f);
+            const uint32_t bg = lerpArgbF(0xFF334155u, 0xFF0F172Au, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, tile, aa, bg);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.0f, 0.21f), aa, 0xFFEF4444u);
+            const float p1 = sdSegment(u, v, -0.06f, -0.095f, -0.06f, 0.095f) - 0.024f;
+            const float p2 = sdSegment(u, v, -0.06f, -0.095f, 0.10f, 0.0f) - 0.024f;
+            const float p3 = sdSegment(u, v, -0.06f, 0.095f, 0.10f, 0.0f) - 0.024f;
+            paintLayer(outColor, outAlpha, std::min({p1, p2, p3}), aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaRowIcon::FILE_DOC: {
+            const float sheet = sdRoundBox(u, v, 0.32f, 0.42f, 0.06f);
+            paintLayer(outColor, outAlpha, sheet, aa, 0xFFFFFFFFu);
+            paintLayer(outColor, outAlpha, std::fabs(sheet + 0.015f) - 0.014f, aa, 0xFF94A3B8u);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.18f, 0.20f, 0.032f, 0.014f), aa, 0xFF0284C7u);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.04f, 0.20f, 0.022f, 0.010f), aa, 0xFF64748Bu);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.08f, 0.20f, 0.022f, 0.010f), aa, 0xFF94A3B8u);
+            paintLayer(outColor, outAlpha, sdRoundBox(u + 0.06f, v - 0.20f, 0.14f, 0.022f, 0.010f), aa, 0xFF94A3B8u);
+            break;
+        }
+        case NokiaRowIcon::FILE_ARCHIVE: {
+            const float box = sdRoundBox(u, v, 0.38f, 0.38f, 0.08f);
+            const uint32_t bg = lerpArgbF(0xFFD97706u, 0xFF92400Eu, std::clamp(v + 0.5f, 0.0f, 1.0f));
+            paintLayer(outColor, outAlpha, box, aa, bg);
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v, 0.055f, 0.37f, 0.01f), aa, 0xFFFEF3C7u);
+            for (int32_t i = -2; i <= 2; ++i) {
+                paintLayer(outColor, outAlpha, sdRoundBox(u, v - i * 0.12f, 0.085f, 0.022f, 0.008f), aa, 0xFF78350Fu);
+            }
+            paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.04f, 0.095f, 0.065f, 0.018f), aa, 0xFFFFFFFFu);
+            break;
+        }
+        case NokiaRowIcon::FILE_OTHER: {
+            const float sheet = sdRoundBox(u, v, 0.32f, 0.41f, 0.06f);
+            paintLayer(outColor, outAlpha, sheet, aa, 0xFFF1F5F9u);
+            paintLayer(outColor, outAlpha, std::fabs(sheet + 0.015f) - 0.014f, aa, 0xFF94A3B8u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, -0.09f, 0.0f, 0.036f), aa, 0xFF64748Bu);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.0f, 0.036f), aa, 0xFF64748Bu);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.09f, 0.0f, 0.036f), aa, 0xFF64748Bu);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+} // namespace
+
+void drawNokiaRowIcon(
+    uint32_t* pixels,
+    int32_t stridePx,
+    int32_t bufW,
+    int32_t bufH,
+    float cx,
+    float cy,
+    float size,
+    NokiaRowIcon icon,
+    bool focused
+) noexcept {
+    if (pixels == nullptr || size < 8.0f || icon == NokiaRowIcon::NONE) return;
+    const float half = size * 0.5f;
+    const int32_t pad = 3;
+    const int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(cx - half)) - pad);
+    const int32_t y0 = std::max(0, static_cast<int32_t>(std::floor(cy - half)) - pad);
+    const int32_t x1 = std::min(bufW - 1, static_cast<int32_t>(std::ceil(cx + half)) + pad);
+    const int32_t y1 = std::min(bufH - 1, static_cast<int32_t>(std::ceil(cy + half)) + pad);
+    const float pxUnit = 1.0f / std::max(1.0f, size);
+
+    for (int32_t py = y0; py <= y1; ++py) {
+        const float v = ((static_cast<float>(py) + 0.5f) - cy) * pxUnit;
+        for (int32_t px = x0; px <= x1; ++px) {
+            const float u = ((static_cast<float>(px) + 0.5f) - cx) * pxUnit;
+            // Subtle crisp drop shadow underneath icon
+            uint32_t shCol = 0;
+            float shA = 0.0f;
+            sampleRowIconPixel(icon, u, v - 0.04f, pxUnit, shCol, shA);
+            if (shA > 0.002f) {
+                blendAaPx(pixels, stridePx, bufW, bufH, px, py, 0xFF000000u, shA * (focused ? 0.28f : 0.14f));
+            }
+            uint32_t col = 0;
+            float a = 0.0f;
+            sampleRowIconPixel(icon, u, v, pxUnit, col, a);
+            if (a > 0.002f) {
+                blendAaPx(pixels, stridePx, bufW, bufH, px, py, col, a);
+            }
         }
     }
 }

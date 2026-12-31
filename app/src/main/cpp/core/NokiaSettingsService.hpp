@@ -41,7 +41,7 @@ struct NokiaSettingsState {
     int32_t configProxyPort = 0;
     std::string configApnUser = "";
     std::string configApnAuth = "None"; // "None", "PAP", "CHAP"
-    std::string configPreferredBrowser = "Chromium WebView";
+    std::string configPreferredBrowser = "Nokia Chromium";
     bool configTlsRequired = true;
     bool configActive = true;
 };

@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -30,9 +32,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.example.engine.JarIconExtractor
 import com.example.engine.S40Settings
 import com.example.model.S40Key
 import com.example.nativeos.NokiaNativeBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -86,6 +91,46 @@ fun S40NativeFramebufferView(
     }
     val srcRect = remember { Rect(0, 0, fbWidth, fbHeight) }
     val dstRect = remember { Rect() }
+    val iconDstRect = remember { RectF() }
+    val iconBgPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.FILL
+        }
+    }
+    val iconBorderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(180, 184, 204, 228)
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+    }
+    val iconPathsKey = remember(payload.rowIconPaths) { payload.rowIconPaths.joinToString("\n") }
+    val loadedRowIcons by produceState<Pair<String, Map<Int, Bitmap>>>(
+        initialValue = "" to emptyMap(),
+        iconPathsKey
+    ) {
+        val paths = payload.rowIconPaths
+        val keySnapshot = iconPathsKey
+        if (paths.none { it.isNotBlank() }) {
+            value = keySnapshot to emptyMap()
+        } else {
+            val map = withContext(Dispatchers.IO) {
+                buildMap {
+                    for (i in paths.indices) {
+                        val p = paths[i]
+                        if (p.isNotBlank()) {
+                            JarIconExtractor.getIcon(p)?.let { bmp ->
+                                if (!bmp.isRecycled) put(i, bmp)
+                            }
+                        }
+                    }
+                }
+            }
+            value = keySnapshot to map
+        }
+    }
+    val extractedRowIcons = if (loadedRowIcons.first == iconPathsKey) loadedRowIcons.second else emptyMap()
 
     DisposableEffect(fbBitmap) {
         onDispose {
@@ -352,12 +397,74 @@ fun S40NativeFramebufferView(
                 heroStatus = sanitizeNokiaAscii(payload.heroStatus),
                 heroDarkSurface = payload.heroDarkSurface,
                 extraInts = payload.extraInts(),
-                j2meBitmap = payload.j2meBitmap
+                j2meBitmap = payload.j2meBitmap,
+                rowIcons = payload.rowIcons.takeIf { it.isNotEmpty() },
+                rowBarPercents = payload.rowBarPercents.takeIf { it.isNotEmpty() }
             )
             if (rendered && !fbBitmap.isRecycled) {
-                dstRect.set(0, 0, size.width.toInt(), size.height.toInt())
+                val cw = size.width
+                val ch = size.height
+                dstRect.set(0, 0, cw.toInt(), ch.toInt())
                 drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawBitmap(fbBitmap, srcRect, dstRect, paint)
+                    val nc = canvas.nativeCanvas
+                    nc.drawBitmap(fbBitmap, srcRect, dstRect, paint)
+                    if (payload.mode == 1 &&
+                        contextLabels.isEmpty() &&
+                        !dialogOpen &&
+                        extractedRowIcons.isNotEmpty() &&
+                        payload.rowLabels.isNotEmpty()
+                    ) {
+                        val count = payload.rowLabels.size
+                        val sel = selectedIndex.coerceIn(0, count - 1)
+                        val topY = 50f + 66f
+                        val botY = fbHeight.toFloat() - 68f
+                        val rowH = 72f
+                        val availH = kotlin.math.max(rowH, botY - topY - 8f)
+                        val maxVis = (availH / rowH).toInt().coerceAtLeast(1)
+                        var first = 0
+                        if (sel >= maxVis) first = sel - maxVis + 1
+                        if (first + maxVis > count) first = (count - maxVis).coerceAtLeast(0)
+                        val hasScroll = count > maxVis
+                        val rightPad = if (hasScroll) 22f else 12f
+                        val isRtl = NokiaNativeBridge.settingsIsRtlLanguage(settings.language.code)
+                        val iconSz = 46f
+                        val sx = cw / fbWidth.toFloat()
+                        val sy = ch / fbHeight.toFloat()
+                        val corner = 9f * kotlin.math.min(sx, sy)
+                        iconBorderPaint.strokeWidth = (1.6f * kotlin.math.min(sx, sy)).coerceAtLeast(1f)
+                        for (slot in 0 until maxVis) {
+                            val idx = first + slot
+                            if (idx >= count) break
+                            val bmp = extractedRowIcons[idx] ?: continue
+                            if (bmp.isRecycled) continue
+                            val ry = topY + 4f + slot * rowH
+                            val icx = if (isRtl) (fbWidth - rightPad - 16f - iconSz * 0.5f) else (18f + iconSz * 0.5f)
+                            val icy = ry + rowH * 0.5f
+                            val l = (icx - iconSz * 0.5f) * sx
+                            val t = (icy - iconSz * 0.5f) * sy
+                            val r = (icx + iconSz * 0.5f) * sx
+                            val b = (icy + iconSz * 0.5f) * sy
+                            iconDstRect.set(l, t, r, b)
+                            nc.drawRoundRect(iconDstRect, corner, corner, iconBgPaint)
+                            val padPx = 3f * kotlin.math.min(sx, sy)
+                            val innerRect = RectF(l + padPx, t + padPx, r - padPx, b - padPx)
+                            val save = nc.save()
+                            val clipPath = android.graphics.Path().apply {
+                                addRoundRect(innerRect, corner * 0.7f, corner * 0.7f, android.graphics.Path.Direction.CW)
+                            }
+                            nc.clipPath(clipPath)
+                            val bw = bmp.width.toFloat().coerceAtLeast(1f)
+                            val bh = bmp.height.toFloat().coerceAtLeast(1f)
+                            val fit = kotlin.math.min(innerRect.width() / bw, innerRect.height() / bh)
+                            val dw = bw * fit
+                            val dh = bh * fit
+                            val dl = innerRect.centerX() - dw * 0.5f
+                            val dt = innerRect.centerY() - dh * 0.5f
+                            nc.drawBitmap(bmp, null, RectF(dl, dt, dl + dw, dt + dh), paint)
+                            nc.restoreToCount(save)
+                            nc.drawRoundRect(iconDstRect, corner, corner, iconBorderPaint)
+                        }
+                    }
                 }
             }
         }

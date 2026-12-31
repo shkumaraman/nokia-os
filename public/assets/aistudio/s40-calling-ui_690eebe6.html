@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="hi-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>S40 calling UI</title>
+<meta name="claude:search" content="A clickable prototype of a calling screen in the style of Nokia Series 40 phones. Try incoming, active and ended call states with softkeys and green and red keys.">
+<style>
+:root{--bg:#dfe5ea;--fg:#17222c;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10171e;--fg:#dfe8ef;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10171e;--fg:#dfe8ef;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px Tahoma,Verdana,sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px}
+.phone{background:#2b3138;border-radius:28px 28px 44px 44px;padding:18px 14px;width:268px}
+.screen{width:240px;height:320px;margin:auto;display:flex;flex-direction:column;background:linear-gradient(#0b3d78,#04152e);color:#fff;text-align:center}
+.bar,.soft{display:flex;justify-content:space-between;padding:4px 8px;font-size:12px;background:#0006}
+.main{flex:1;display:flex;flex-direction:column;justify-content:center;gap:6px}
+.name{font-size:26px;font-weight:bold}
+.av{width:72px;height:72px;margin:auto;border:2px solid #fff;background:#3f7fc4;font-size:40px;line-height:72px}
+.soft{font-size:14px;font-weight:bold}
+button{font:inherit;cursor:pointer}
+.soft button{background:none;border:0;color:#fff;padding:4px}
+.menu{background:#fff;color:#000;text-align:left;margin:0 8px}
+.menu button{display:block;width:100%;text-align:left;border:0;background:none;color:#000;padding:8px}
+.menu button:hover,.menu button:focus{background:#f7a81b}
+.keys{display:flex;justify-content:space-between;margin-top:14px}
+.keys button{width:96px;padding:11px;border:0;border-radius:20px;color:#fff;font-weight:bold}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="screen">
+    <div class="bar"><span>▂▄▆</span><span id="clock"></span><span>▮▮▮</span></div>
+    <div class="main" id="main" aria-live="polite"></div>
+    <div class="soft"><button id="l"></button><button id="r"></button></div>
+  </div>
+  <div class="keys"><button id="g" style="background:#1c8a45">Call</button><button id="e" style="background:#c0392b">End</button></div>
+</div>
+<p>Buttons dabaakar call flow try karein.</p>
+<script>
+const $=id=>document.getElementById(id);
+let state='in',sec=0,menu=false,mute=false,loud=false,silent=false;
+const time=()=>String(sec/60|0).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');
+function draw(){
+  const flags=[mute&&'Mic muted',loud&&'Loudspeaker on'].filter(Boolean).join(', ');
+  const status={in:silent?'Silenced':'Incoming call',on:time(),end:'Call ended, '+time()}[state];
+  $('main').innerHTML=menu
+    ?`<div class="menu"><button data-a="m">${mute?'Unmute':'Mute'}</button><button data-a="s">${loud?'Handset':'Loudspeaker'}</button><button data-a="x">End call</button></div>`
+    :`<div class="av">R</div><div class="name">Rahul</div><div>+91 98xxxxxx10</div><div>${status}</div><div>${state=='on'?flags:''}</div>`;
+  const s={in:['Answer','Silent'],on:[menu?'Select':'Options',menu?'Back':loud?'Handset':'Loudsp.'],end:['Call back','Exit']}[state];
+  $('l').textContent=s[0];$('r').textContent=s[1];
+}
+function answer(){state='on';sec=0;mute=loud=menu=false;draw()}
+function end(){if(state=='end'){state='in';sec=0;silent=false}else state='end';menu=false;draw()}
+$('g').onclick=()=>{if(state!='on')answer()};
+$('e').onclick=end;
+$('l').onclick=()=>{if(state!='on')return answer();if(menu){const f=document.activeElement.dataset.a;if(!f)$('main').querySelector('button').click();return}menu=true;draw()};
+$('r').onclick=()=>{if(state=='in')silent=true;else if(state=='end')return end();else if(menu)menu=false;else loud=!loud;draw()};
+$('main').onclick=ev=>{const a=ev.target.dataset.a;if(!a)return;if(a=='x')return end();if(a=='m')mute=!mute;else loud=!loud;menu=false;draw()};
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});if(state=='on'){sec++;if(!menu)draw()}},1000);
+draw();
+</script>
+</body>
+</html>

@@ -51,12 +51,14 @@ data class CppFbPayload(
     val calSelectedDay: Int = 1,
     val calTodayDay: Int = 0,
     val calEventMask: Int = 0,
-    val j2meNativeDemo: Boolean = false,
     val j2meScaleMode: Int = 0,
     val j2meTargetW: Int = 128,
     val j2meTargetH: Int = 160,
     val j2meTick: Int = 0,
-    val j2meBitmap: android.graphics.Bitmap? = null
+    val j2meBitmap: android.graphics.Bitmap? = null,
+    val rowIcons: IntArray = IntArray(0),
+    val rowBarPercents: IntArray = IntArray(0),
+    val rowIconPaths: Array<String> = emptyArray()
 ) {
     fun extraInts(): IntArray = intArrayOf(
         heroProgress,
@@ -66,12 +68,87 @@ data class CppFbPayload(
         calSelectedDay,
         calTodayDay,
         calEventMask,
-        if (j2meNativeDemo) 1 else 0,
+        0,
         j2meScaleMode,
         j2meTargetW,
         j2meTargetH,
         j2meTick
     )
+}
+
+/**
+ * Row icon IDs synced 1:1 with pure C++20 `nokia::NokiaRowIcon` in `NokiaFbIcons.hpp`.
+ */
+object NokiaRowIconIds {
+    const val NONE = 0
+    const val DRIVE_PHONE = 1
+    const val DRIVE_SD = 2
+    const val FOLDER = 3
+    const val FOLDER_IMAGES = 4
+    const val FOLDER_VIDEOS = 5
+    const val FOLDER_MUSIC = 6
+    const val FOLDER_RECORDINGS = 7
+    const val FOLDER_APPS = 8
+    const val FOLDER_OTHERS = 9
+    const val FILE_IMAGE = 10
+    const val FILE_AUDIO = 11
+    const val FILE_VIDEO = 12
+    const val FILE_DOC = 13
+    const val FILE_JAVA_CUP = 14
+    const val FILE_ARCHIVE = 15
+    const val FILE_OTHER = 16
+    const val APP_JAVA = 17
+    const val APP_GAME = 18
+}
+
+fun rowIconForFolderKey(folderKey: String): Int {
+    val clean = folderKey.trim().trim('/').lowercase(java.util.Locale.US)
+    return when (clean) {
+        "images", "graphics", "photos" -> NokiaRowIconIds.FOLDER_IMAGES
+        "videos" -> NokiaRowIconIds.FOLDER_VIDEOS
+        "music", "tones" -> NokiaRowIconIds.FOLDER_MUSIC
+        "recordings" -> NokiaRowIconIds.FOLDER_RECORDINGS
+        "apps", "games", "java" -> NokiaRowIconIds.FOLDER_APPS
+        "others", "themes" -> NokiaRowIconIds.FOLDER_OTHERS
+        else -> NokiaRowIconIds.FOLDER
+    }
+}
+
+fun rowIconForFile(name: String, mimeType: String, folder: String = ""): Int {
+    val lower = name.lowercase(java.util.Locale.US)
+    val mime = mimeType.lowercase(java.util.Locale.US)
+    return when {
+        lower.endsWith(".jar") || lower.endsWith(".jad") -> NokiaRowIconIds.FILE_JAVA_CUP
+        mime.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") || lower.endsWith(".gif") || lower.endsWith(".webp") ||
+            lower.endsWith(".bmp") -> NokiaRowIconIds.FILE_IMAGE
+        com.example.engine.FileStorageEngine.isVideoFile(name, mimeType, folder) -> NokiaRowIconIds.FILE_VIDEO
+        com.example.engine.FileStorageEngine.isAudioFile(name, mimeType, folder) -> NokiaRowIconIds.FILE_AUDIO
+        lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") ||
+            lower.endsWith(".tar") || lower.endsWith(".gz") -> NokiaRowIconIds.FILE_ARCHIVE
+        mime.startsWith("text/") || lower.endsWith(".txt") || lower.endsWith(".pdf") ||
+            lower.endsWith(".doc") || lower.endsWith(".docx") || lower.endsWith(".csv") ||
+            lower.endsWith(".xml") || lower.endsWith(".json") || lower.endsWith(".html") ||
+            lower.endsWith(".md") || lower.endsWith(".vcf") -> NokiaRowIconIds.FILE_DOC
+        else -> NokiaRowIconIds.FILE_OTHER
+    }
+}
+
+fun rowIconForJ2meApp(app: J2meAppEntity): Int =
+    if (app.category.equals("Games", ignoreCase = true)) NokiaRowIconIds.APP_GAME
+    else NokiaRowIconIds.APP_JAVA
+
+fun jarIconPathForJ2meApp(app: J2meAppEntity): String {
+    val raw = app.midletClass
+    return if (com.example.engine.FileStorageEngine.isRealFilePath(raw) &&
+        raw.endsWith(".jar", ignoreCase = true)
+    ) raw else ""
+}
+
+fun formatItemCountLabel(count: Int): String = when {
+    count <= 0 -> "Empty"
+    count == 1 -> "1 item"
+    else -> "$count items"
 }
 
 /**
@@ -113,7 +190,7 @@ fun sanitizeNokiaAscii(text: String): String {
 /**
  * Maps Nokia Series 40 screens onto pure C++20 framebuffer payloads using real live state.
  * Returns null only for screens that require Android native surfaces/IME/custom media views
- * (Camera preview, Video playback, WebView, Photo editor/viewer, Text input editors, J2ME canvas, etc.).
+ * (Camera preview, Video playback, Chromium viewport, Photo editor/viewer, Text input editors, J2ME canvas, etc.).
  */
 fun buildCppFbPayload(
     screen: S40Screen,
@@ -143,7 +220,7 @@ fun buildCppFbPayload(
     profileDraft: Pair<S40ProfileId, ProfileConfig>? = null,
     btOn: Boolean = settings.bluetoothOn,
     wifiLabel: String = "Off",
-    engineDiag: String = "WebView",
+    engineDiag: String = "Nokia Chromium",
     standbySoftLeft: String = "Go to",
     standbySoftCenter: String = "Menu",
     standbySoftRight: String = "Names",
@@ -246,8 +323,7 @@ fun buildCppFbPayload(
                 "Screen saver" to settings.screenSaver,
                 "Power saver" to onOff(settings.powerSaver || isOsPowerSaveMode),
                 "App resolution" to NokiaDisplayProfile.fromId(settings.displayResProfile).label,
-                "Game scaling" to NokiaScaleMode.fromId(settings.gameScaleMode).label,
-                "Test Native SDK" to "C++ Live"
+                "Game scaling" to NokiaScaleMode.fromId(settings.gameScaleMode).label
             )
         )
         is S40Screen.DateTimeSettings -> list(
@@ -777,17 +853,38 @@ fun buildCppFbPayload(
             title = "Notes",
             rows = notes.map { it.title.ifBlank { it.body.take(18) } to "" }
         )
-        is S40Screen.ApplicationsHome -> list(
-            title = "Apps",
-            rows = j2meApps.map { it.name to "${it.sizeKb}K" }
+        is S40Screen.ApplicationsHome -> CppFbPayload(
+            mode = 1,
+            headerTitle = "Apps & games",
+            softLeft = screen.leftSoftLabel,
+            softCenter = screen.centerSoftLabel,
+            softRight = screen.rightSoftLabel,
+            rowLabels = Array(j2meApps.size) { j2meApps[it].name },
+            rowValues = Array(j2meApps.size) { "${j2meApps[it].sizeKb}K" },
+            rowIcons = IntArray(j2meApps.size) { rowIconForJ2meApp(j2meApps[it]) },
+            rowIconPaths = Array(j2meApps.size) { jarIconPathForJ2meApp(j2meApps[it]) }
         )
-        is S40Screen.AppCategory -> list(
-            title = screen.category,
-            rows = j2meApps.map { it.name to "${it.sizeKb}K" }
+        is S40Screen.AppCategory -> CppFbPayload(
+            mode = 1,
+            headerTitle = screen.category,
+            softLeft = screen.leftSoftLabel,
+            softCenter = screen.centerSoftLabel,
+            softRight = screen.rightSoftLabel,
+            rowLabels = Array(j2meApps.size) { j2meApps[it].name },
+            rowValues = Array(j2meApps.size) { "${j2meApps[it].sizeKb}K" },
+            rowIcons = IntArray(j2meApps.size) { rowIconForJ2meApp(j2meApps[it]) },
+            rowIconPaths = Array(j2meApps.size) { jarIconPathForJ2meApp(j2meApps[it]) }
         )
-        is S40Screen.PermissionManagerScreen -> list(
-            title = "Permissions",
-            rows = j2meApps.map { it.name to "Manage" }
+        is S40Screen.PermissionManagerScreen -> CppFbPayload(
+            mode = 1,
+            headerTitle = "Permissions",
+            softLeft = screen.leftSoftLabel,
+            softCenter = screen.centerSoftLabel,
+            softRight = screen.rightSoftLabel,
+            rowLabels = Array(j2meApps.size) { j2meApps[it].name },
+            rowValues = Array(j2meApps.size) { "Manage" },
+            rowIcons = IntArray(j2meApps.size) { rowIconForJ2meApp(j2meApps[it]) },
+            rowIconPaths = Array(j2meApps.size) { jarIconPathForJ2meApp(j2meApps[it]) }
         )
         is S40Screen.PermissionHistory -> list(
             title = "Access log",
@@ -857,7 +954,7 @@ fun buildCppFbPayload(
         )
         else -> {
             // Keep Android-surface / live-input hardware views in their specialized views
-            // (Camera, Video, WebView, Image viewer/editor/slideshow)
+            // (Camera, Video, Chromium viewport, Image viewer/editor/slideshow)
             null
         }
     }

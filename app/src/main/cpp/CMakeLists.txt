@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(nokia_s40_os LANGUAGES C CXX)
 
 option(NOKIA_CHROMIUM_ROOT "Path to prebuilt Chromium Content API SDK root" "")
+option(NOKIA_CEF_ROOT "Path to prebuilt CEF C API binary distribution (Linux/OS)" "")
 
 # Shared strict warning baseline without forcing -Werror on downstream BSPs
 add_library(nokia_compiler_warnings INTERFACE)
@@ -44,6 +45,8 @@ add_library(nokia_os_core STATIC
     core/NokiaInputService.cpp
     core/NokiaConnectivityService.cpp
     core/NokiaSettingsService.cpp
+    core/NokiaStrings.cpp
+    core/NokiaLocaleStrings.cpp
     core/NokiaEmergencyAlertService.cpp
     core/NokiaUiEngine.cpp
     core/NokiaFramebufferRenderer.cpp
@@ -52,7 +55,6 @@ add_library(nokia_os_core STATIC
     core/NokiaJvmCore.cpp
     core/NokiaJvmInterpreter.cpp
     core/NokiaGpuEngine.cpp
-    core/NokiaGpuDemo.cpp
     core/NokiaJvmGlesBinding.cpp
 )
 target_include_directories(nokia_os_core PUBLIC
@@ -115,8 +117,144 @@ if(NOKIA_CHROMIUM_ROOT AND EXISTS "${NOKIA_CHROMIUM_ROOT}/include/content/public
     target_include_directories(nokia_browser_chromium PUBLIC "${NOKIA_CHROMIUM_ROOT}/include")
 endif()
 
-# 5. Platform Backends (Android JNI vs Future Embedded Linux / Custom Hardware)
-if(ANDROID)
+if(NOT ANDROID)
+    add_library(nokia_hal_linux STATIC
+        platform/linux/nokia_hal_linux.c
+        platform/linux/nokia_platform_services_linux.c
+    )
+    target_include_directories(nokia_hal_linux PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/hal
+    )
+    target_compile_features(nokia_hal_linux PRIVATE c_std_17)
+    target_compile_definitions(nokia_hal_linux PRIVATE _POSIX_C_SOURCE=200809L)
+    set_target_properties(nokia_hal_linux PROPERTIES
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+        POSITION_INDEPENDENT_CODE ON
+    )
+    find_package(Threads REQUIRED)
+    target_link_libraries(nokia_hal_linux
+        PUBLIC Threads::Threads
+        PRIVATE nokia_compiler_warnings
+    )
+
+    find_library(linux-egl-lib EGL)
+    find_library(linux-gles3-lib GLESv2)
+    find_path(linux-egl-inc EGL/egl.h)
+    find_path(linux-gles3-inc GLES3/gl3.h)
+
+    add_library(nokia_os_linux SHARED
+        platform/linux/nokia_linux_runtime.cpp
+        platform/linux/linux_browser_host.cpp
+        platform/linux/nokia_gpu_linux.cpp
+    )
+    target_compile_features(nokia_os_linux PRIVATE cxx_std_20)
+    set_target_properties(nokia_os_linux PROPERTIES
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(nokia_os_linux
+        PRIVATE
+            nokia_os_core
+            nokia_hal
+            nokia_hal_linux
+            nokia_browser_core
+            nokia_browser_chromium
+            nokia_compiler_warnings
+            ${CMAKE_DL_LIBS}
+    )
+    if(linux-egl-lib AND linux-gles3-lib AND linux-egl-inc AND linux-gles3-inc)
+        target_compile_definitions(nokia_os_linux PRIVATE NOKIA_HAS_LINUX_GLES3=1)
+        target_include_directories(nokia_os_linux PRIVATE ${linux-egl-inc} ${linux-gles3-inc})
+        target_link_libraries(nokia_os_linux PRIVATE ${linux-egl-lib} ${linux-gles3-lib})
+    endif()
+
+    add_executable(nokia_os_runner
+        platform/linux/nokia_linux_main.cpp
+        platform/linux/nokia_gpu_linux.cpp
+    )
+    target_compile_features(nokia_os_runner PRIVATE cxx_std_20)
+    set_target_properties(nokia_os_runner PROPERTIES
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(nokia_os_runner
+        PRIVATE
+            nokia_os_core
+            nokia_hal
+            nokia_hal_linux
+            nokia_compiler_warnings
+    )
+    if(linux-egl-lib AND linux-gles3-lib AND linux-egl-inc AND linux-gles3-inc)
+        target_compile_definitions(nokia_os_runner PRIVATE NOKIA_HAS_LINUX_GLES3=1)
+        target_include_directories(nokia_os_runner PRIVATE ${linux-egl-inc} ${linux-gles3-inc})
+        target_link_libraries(nokia_os_runner PRIVATE ${linux-egl-lib} ${linux-gles3-lib})
+    endif()
+
+    if(NOKIA_CEF_ROOT AND EXISTS "${NOKIA_CEF_ROOT}/include/cef_app.h")
+        add_library(nokia_chromium_content SHARED
+            browser/backends/chromium/wrappers/nokia_cef_wrapper.cpp
+        )
+        target_compile_definitions(nokia_chromium_content PRIVATE NOKIA_HAS_CEF=1)
+        target_compile_features(nokia_chromium_content PRIVATE cxx_std_20)
+        set_target_properties(nokia_chromium_content PROPERTIES
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_include_directories(nokia_chromium_content PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/chromium
+            ${CMAKE_CURRENT_SOURCE_DIR}/hal
+            ${NOKIA_CEF_ROOT}
+        )
+        find_library(cef-lib cef PATHS "${NOKIA_CEF_ROOT}/Release" "${NOKIA_CEF_ROOT}/Debug" "${NOKIA_CEF_ROOT}/lib")
+        find_library(cef-wrapper-lib cef_dll_wrapper PATHS "${NOKIA_CEF_ROOT}/build/libcef_dll_wrapper" "${NOKIA_CEF_ROOT}/Release" "${NOKIA_CEF_ROOT}/lib")
+        target_link_libraries(nokia_chromium_content PRIVATE nokia_hal nokia_compiler_warnings)
+        if(cef-wrapper-lib)
+            target_link_libraries(nokia_chromium_content PRIVATE ${cef-wrapper-lib})
+        endif()
+        if(cef-lib)
+            target_link_libraries(nokia_chromium_content PRIVATE ${cef-lib})
+        endif()
+    endif()
+
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(nokia_os_native_test
+            tests/nokia_os_native_test.cpp
+            platform/linux/nokia_gpu_linux.cpp
+        )
+        target_compile_features(nokia_os_native_test PRIVATE cxx_std_20)
+        set_target_properties(nokia_os_native_test PROPERTIES
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_link_libraries(nokia_os_native_test
+            PRIVATE
+                nokia_os_core
+                nokia_hal
+                nokia_hal_linux
+                nokia_compiler_warnings
+        )
+        add_test(NAME nokia_os_native_test COMMAND nokia_os_native_test)
+
+        add_executable(nokia_browser_native_test
+            tests/nokia_browser_native_test.cpp
+        )
+        target_compile_features(nokia_browser_native_test PRIVATE cxx_std_20)
+        set_target_properties(nokia_browser_native_test PROPERTIES
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+        target_link_libraries(nokia_browser_native_test
+            PRIVATE
+                nokia_browser_core
+                nokia_browser_chromium
+                nokia_hal
+                nokia_compiler_warnings
+        )
+        add_test(NAME nokia_browser_native_test COMMAND nokia_browser_native_test)
+    endif()
+else()
     add_library(nokia_hal_android STATIC
         platform/android/nokia_hal_android.c
     )
@@ -162,88 +300,4 @@ if(ANDROID)
             ${egl-lib}
             ${gles3-lib}
     )
-else()
-    add_library(nokia_hal_linux STATIC
-        platform/linux/nokia_hal_linux.c
-        platform/linux/nokia_platform_services_linux.c
-    )
-    target_include_directories(nokia_hal_linux PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/hal
-    )
-    target_compile_features(nokia_hal_linux PRIVATE c_std_17)
-    target_compile_definitions(nokia_hal_linux PRIVATE _POSIX_C_SOURCE=200809L)
-    set_target_properties(nokia_hal_linux PROPERTIES
-        C_STANDARD_REQUIRED ON
-        C_EXTENSIONS OFF
-        POSITION_INDEPENDENT_CODE ON
-    )
-    target_link_libraries(nokia_hal_linux PRIVATE nokia_compiler_warnings)
-
-    find_library(linux-egl-lib EGL)
-    find_library(linux-gles3-lib GLESv2)
-    find_path(linux-egl-inc EGL/egl.h)
-    find_path(linux-gles3-inc GLES3/gl3.h)
-
-    add_library(nokia_os_linux SHARED
-        platform/linux/nokia_linux_runtime.cpp
-        platform/linux/linux_browser_host.cpp
-        platform/linux/nokia_gpu_linux.cpp
-    )
-    target_compile_features(nokia_os_linux PRIVATE cxx_std_20)
-    set_target_properties(nokia_os_linux PROPERTIES
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    target_link_libraries(nokia_os_linux
-        PRIVATE
-            nokia_os_core
-            nokia_hal
-            nokia_hal_linux
-            nokia_browser_core
-            nokia_browser_chromium
-            nokia_compiler_warnings
-    )
-    if(linux-egl-lib AND linux-gles3-lib AND linux-egl-inc AND linux-gles3-inc)
-        target_compile_definitions(nokia_os_linux PRIVATE NOKIA_HAS_LINUX_GLES3=1)
-        target_include_directories(nokia_os_linux PRIVATE ${linux-egl-inc} ${linux-gles3-inc})
-        target_link_libraries(nokia_os_linux PRIVATE ${linux-egl-lib} ${linux-gles3-lib})
-    endif()
-
-    include(CTest)
-    if(BUILD_TESTING)
-        add_executable(nokia_os_native_test
-            tests/nokia_os_native_test.cpp
-            platform/linux/nokia_gpu_linux.cpp
-        )
-        target_compile_features(nokia_os_native_test PRIVATE cxx_std_20)
-        set_target_properties(nokia_os_native_test PROPERTIES
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
-        target_link_libraries(nokia_os_native_test
-            PRIVATE
-                nokia_os_core
-                nokia_hal
-                nokia_hal_linux
-                nokia_compiler_warnings
-        )
-        add_test(NAME nokia_os_native_test COMMAND nokia_os_native_test)
-
-        add_executable(nokia_browser_native_test
-            tests/nokia_browser_native_test.cpp
-        )
-        target_compile_features(nokia_browser_native_test PRIVATE cxx_std_20)
-        set_target_properties(nokia_browser_native_test PROPERTIES
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
-        target_link_libraries(nokia_browser_native_test
-            PRIVATE
-                nokia_browser_core
-                nokia_browser_chromium
-                nokia_hal
-                nokia_compiler_warnings
-        )
-        add_test(NAME nokia_browser_native_test COMMAND nokia_browser_native_test)
-    endif()
 endif()

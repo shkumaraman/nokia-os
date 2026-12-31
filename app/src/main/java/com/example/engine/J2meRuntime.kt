@@ -26,7 +26,6 @@ data class J2meCanvasSnapshot(
     val state: MidletState,
     val midletClass: String,
     val viewport: AdaptiveViewport = AdaptiveViewport(),
-    val nativeTick: Int = 0,
     val infoLines: List<String> = emptyList(),
     val statusText: String = "MIDlet running"
 )
@@ -100,18 +99,8 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
         val targetH = if (displayProfile.baseH > 0) displayProfile.baseH else 160
         activeViewport = NokiaNativeBridge.resolveViewport(targetW, targetH, scaleMode)
 
-        _snapshot.value = when (midletClass) {
-            "NativeDisplayMidlet" -> J2meCanvasSnapshot(
-                appId = appId,
-                appName = appName,
-                state = MidletState.ACTIVE,
-                midletClass = midletClass,
-                viewport = activeViewport,
-                nativeTick = 0,
-                statusText = "GLES 3.0 • ${activeViewport.logicalW}x${activeViewport.logicalH} (${activeViewport.scalePercent}%)"
-            )
-            else -> {
-                val jarFile = java.io.File(midletClass.removePrefix("file://"))
+        _snapshot.value = run {
+            val jarFile = java.io.File(midletClass.removePrefix("file://"))
                 if (jarFile.exists() && midletClass.endsWith(".jar", true)) {
                     val info = FileStorageEngine.parseJarFile(jarFile)
                     val engine = MidletVmEngine(
@@ -185,7 +174,6 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                         statusText = "No executable .jar attached"
                     )
                 }
-            }
         }
     }
 
@@ -230,15 +218,6 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
     fun tick() {
         if (activeVmEngine != null) {
             syncVmFlows()
-            return
-        }
-        val cur = _snapshot.value
-        if (cur.state != MidletState.ACTIVE) return
-        if (cur.midletClass == "NativeDisplayMidlet") {
-            _snapshot.value = cur.copy(
-                nativeTick = cur.nativeTick + 1,
-                statusText = "GLES 3.0 • ${cur.viewport.logicalW}x${cur.viewport.logicalH} (${cur.viewport.scalePercent}%)"
-            )
         }
     }
 

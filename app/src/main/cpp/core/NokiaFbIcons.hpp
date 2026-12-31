@@ -23,6 +23,50 @@ void drawNokiaMenuIconGlossy(
     uint32_t focusAccentArgb
 ) noexcept;
 
+/**
+ * Pure C++20 row icon identifiers for File Manager, Gallery, Installer,
+ * and installed Applications & Games lists. Keep values synced with Kotlin NokiaRowIconIds.
+ */
+enum class NokiaRowIcon : int32_t {
+    NONE = 0,
+    DRIVE_PHONE = 1,
+    DRIVE_SD = 2,
+    FOLDER = 3,
+    FOLDER_IMAGES = 4,
+    FOLDER_VIDEOS = 5,
+    FOLDER_MUSIC = 6,
+    FOLDER_RECORDINGS = 7,
+    FOLDER_APPS = 8,
+    FOLDER_OTHERS = 9,
+    FILE_IMAGE = 10,
+    FILE_AUDIO = 11,
+    FILE_VIDEO = 12,
+    FILE_DOC = 13,
+    FILE_JAVA_CUP = 14,
+    FILE_ARCHIVE = 15,
+    FILE_OTHER = 16,
+    APP_JAVA = 17,
+    APP_GAME = 18
+};
+
+/**
+ * Pure C++20 anti-aliased multi-color glossy Nokia Series 40 row icon renderer.
+ * Draws storage drives, golden S40 folders, file-type badges, classic steaming
+ * Java coffee cup (blue cup + saucer + red steam), and game controller badges
+ * directly into a caller-owned RGBA_8888 pixel buffer with zero Android deps.
+ */
+void drawNokiaRowIcon(
+    uint32_t* pixels,
+    int32_t stridePx,
+    int32_t bufW,
+    int32_t bufH,
+    float cx,
+    float cy,
+    float size,
+    NokiaRowIcon icon,
+    bool focused
+) noexcept;
+
 } // namespace nokia
 
 #endif // NOKIA_FB_ICONS_HPP

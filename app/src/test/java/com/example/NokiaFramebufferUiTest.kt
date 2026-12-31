@@ -138,8 +138,12 @@ class NokiaFramebufferUiTest {
             lockedEmergencyBuf = "",
             inCall = InCallState(number = "100", contactName = "Police", isConnected = true, durationSeconds = 65)
         )
-        assertEquals("01:05", callPayload?.heroValue)
+        assertEquals("Police", callPayload?.heroValue)
+        assertEquals("100", callPayload?.heroSub)
         assertEquals("CONNECTED", callPayload?.heroStatus)
+        val timeIdx = callPayload?.rowLabels?.indexOf("Time") ?: -1
+        assertTrue(timeIdx >= 0)
+        assertEquals("01:05", callPayload?.rowValues?.get(timeIdx))
 
         val lockedPayload = buildCppFbOverlayPayload(
             settings = st12,
@@ -218,7 +222,7 @@ class NokiaFramebufferUiTest {
             stereoWidening = false
         )
         assertNotNull(payload)
-        assertEquals(15, payload?.rowLabels?.size)
+        assertEquals(14, payload?.rowLabels?.size)
         assertEquals("Screen timeout", payload?.rowLabels?.get(8))
         assertEquals("30 sec", payload?.rowValues?.get(8))
         assertEquals("Always-on display", payload?.rowLabels?.get(9))
@@ -269,7 +273,11 @@ class NokiaFramebufferUiTest {
 
         val dial = buildFor(S40Screen.Dialer)
         assertEquals(3, dial?.mode)
+        assertEquals("", dial?.headerTitle)
+        assertEquals("DIALER", dial?.heroStatus)
         assertEquals("121", dial?.heroValue)
+        assertEquals("", dial?.bodyText)
+        assertEquals("Clear", dial?.softRight)
 
         assertNull(buildFor(S40Screen.CameraApp))
         assertNull(buildFor(S40Screen.VideoPlayer(1L)))
@@ -688,25 +696,7 @@ class NokiaFramebufferUiTest {
         assertEquals("Resume", pausedPayload?.softCenter)
         assertEquals("Back", pausedPayload?.softRight)
 
-        // 3. NativeDisplayMidlet renders inside C++20 HAL canvas (mode 7, j2meNativeDemo=1)
-        val nativeDemo = buildJ2me(
-            appId = "native_sdk_preview",
-            snap = com.example.engine.J2meCanvasSnapshot(
-                appId = "native_sdk_preview",
-                appName = "Native Display",
-                state = com.example.engine.MidletState.ACTIVE,
-                midletClass = "NativeDisplayMidlet",
-                nativeTick = 14
-            ),
-            vmUi = com.example.j2me.MidletUiSnapshot()
-        )
-        assertEquals(7, nativeDemo?.mode)
-        assertTrue(nativeDemo?.j2meNativeDemo == true)
-        assertEquals(1, nativeDemo?.extraInts()?.get(7))
-        assertEquals(14, nativeDemo?.extraInts()?.get(11))
-        assertEquals("Back", nativeDemo?.softRight)
-
-        // 4. VM Error surfaces directly on Nokia OS (mode 3 VM ERROR) with zero fake bitmap fallback
+        // 3. VM Error surfaces directly on Nokia OS (mode 3 VM ERROR) with zero fake bitmap fallback
         val errPayload = buildJ2me(
             vmUi = com.example.j2me.MidletUiSnapshot(
                 running = false,
@@ -812,5 +802,203 @@ class NokiaFramebufferUiTest {
         assertEquals("VM ERROR", errDiagPayload?.heroStatus)
         assertTrue(errDiagPayload?.bodyText?.contains("Steps: 4200") == true)
         assertTrue(errDiagPayload?.bodyText?.contains("Unsupported APIs (1):") == true)
+    }
+
+    @Test
+    fun fileManagerAndAppsPayloads_showRealStorageNoBracketsAndAuthenticIcons() {
+        val st = S40Settings()
+        val phoneStats = com.example.engine.DeviceStorageStats(
+            totalBytes = 64L * 1024 * 1024 * 1024,
+            freeBytes = 48L * 1024 * 1024 * 1024,
+            usedBytes = 16L * 1024 * 1024 * 1024
+        )
+        val homeRows = listOf(
+            com.example.ui.screens.FileManagerHomeRow.StorageDrive("Phone", "Phone memory", isRemovable = false),
+            com.example.ui.screens.FileManagerHomeRow.FolderRow("Images", "Images", isCustom = false),
+            com.example.ui.screens.FileManagerHomeRow.FolderRow("Apps", "Apps & games", isCustom = false),
+            com.example.ui.screens.FileManagerHomeRow.FolderRow("MyDocs", "MyDocs", isCustom = true)
+        )
+        val fmHome = buildCppFbExtraPayload(
+            screen = S40Screen.FileManagerHome,
+            settings = st,
+            nowMillis = 1_767_123_900_000L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = emptyList(),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = homeRows,
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone",
+            phoneStorageStats = phoneStats,
+            sdCard = null,
+            folderItemCounts = mapOf("Images" to 0, "Apps" to 1, "MyDocs" to 5)
+        )
+        assertNotNull(fmHome)
+        assertEquals("Phone memory", fmHome?.rowLabels?.get(0))
+        assertFalse(fmHome?.rowValues?.get(0)?.equals("Phone") == true)
+        assertTrue(fmHome?.rowValues?.get(0)?.contains("16.0 GB / 64.0 GB") == true)
+        assertTrue(fmHome?.rowValues?.get(0)?.contains("48.0 GB free") == true)
+        assertEquals(25, fmHome?.rowBarPercents?.get(0))
+        assertEquals(-1, fmHome?.rowBarPercents?.get(1))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.DRIVE_PHONE, fmHome?.rowIcons?.get(0))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FOLDER_IMAGES, fmHome?.rowIcons?.get(1))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FOLDER_APPS, fmHome?.rowIcons?.get(2))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FOLDER, fmHome?.rowIcons?.get(3))
+        assertEquals("Empty", fmHome?.rowValues?.get(1))
+        assertEquals("1 item", fmHome?.rowValues?.get(2))
+        assertEquals("5 items", fmHome?.rowValues?.get(3))
+
+        val jarEntity = com.example.data.FileItemEntity(
+            id = 7L,
+            name = "OperaMini.jar",
+            folder = "Apps",
+            mimeType = "application/java-archive",
+            sizeKb = 250,
+            resourceKey = "/data/user/0/com.example/files/s40_files/Apps/OperaMini.jar"
+        )
+        val jadEntity = com.example.data.FileItemEntity(
+            id = 8L,
+            name = "OperaMini.jad",
+            folder = "Apps",
+            mimeType = "text/vnd.sun.j2me.app-descriptor",
+            sizeKb = 2,
+            resourceKey = "/data/user/0/com.example/files/s40_files/Apps/OperaMini.jad"
+        )
+        val folderEntries = listOf(
+            com.example.engine.FileBrowserEntry.Directory(
+                name = "Music",
+                relPath = "Music",
+                storage = "Phone",
+                childCount = 2,
+                modifiedAt = 0L,
+                isBuiltIn = true
+            ),
+            com.example.engine.FileBrowserEntry.FileItem(
+                entity = jarEntity,
+                relPath = "Apps/OperaMini.jar",
+                existsOnDisk = true
+            ),
+            com.example.engine.FileBrowserEntry.FileItem(
+                entity = jadEntity,
+                relPath = "Apps/OperaMini.jad",
+                existsOnDisk = true
+            )
+        )
+        val fmFolder = buildCppFbExtraPayload(
+            screen = S40Screen.FileManagerFolder(folder = "", storage = "MemoryCard"),
+            settings = st,
+            nowMillis = 1_767_123_900_000L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = listOf(jarEntity, jadEntity),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = folderEntries,
+            activeFileStorage = "MemoryCard",
+            sdCard = null
+        )
+        assertNotNull(fmFolder)
+        // SD unmounted fallback header must show Phone memory, not SD card
+        assertEquals("Phone memory", fmFolder?.headerTitle)
+        // No square brackets around directory names
+        assertEquals("Music", fmFolder?.rowLabels?.get(0))
+        assertFalse(fmFolder?.rowLabels?.get(0)?.contains('[') == true)
+        assertEquals("2 items", fmFolder?.rowValues?.get(0))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FOLDER_MUSIC, fmFolder?.rowIcons?.get(0))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FILE_JAVA_CUP, fmFolder?.rowIcons?.get(1))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.FILE_JAVA_CUP, fmFolder?.rowIcons?.get(2))
+        assertEquals(jarEntity.resourceKey, fmFolder?.rowIconPaths?.get(1))
+        assertEquals("", fmFolder?.rowIconPaths?.get(2))
+
+        val installedApps = listOf(
+            com.example.data.J2meAppEntity(
+                id = "snake_classic",
+                name = "Snake Classic",
+                vendor = "Nokia",
+                version = "1.0",
+                jarName = "Snake.jar",
+                jadMeta = "MIDlet-1: Snake",
+                sizeKb = 48,
+                description = "Classic arcade game",
+                midletClass = "/data/user/0/com.example/files/s40_files/Apps/Snake.jar",
+                category = "Games"
+            ),
+            com.example.data.J2meAppEntity(
+                id = "opera_mini",
+                name = "Opera Mini",
+                vendor = "Opera",
+                version = "4.2",
+                jarName = "Opera.jar",
+                jadMeta = "MIDlet-1: Opera",
+                sizeKb = 180,
+                description = "Mobile browser",
+                midletClass = "/data/user/0/com.example/files/s40_files/Apps/Opera.jar",
+                category = "Collection"
+            )
+        )
+        val appsHome = com.example.ui.components.buildCppFbPayload(
+            screen = S40Screen.ApplicationsHome,
+            settings = st,
+            isOsPowerSaveMode = false,
+            showSimServices = false,
+            contacts = emptyList(),
+            messages = emptyList(),
+            callLogs = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            alarms = emptyList(),
+            bookmarks = emptyList(),
+            downloads = emptyList(),
+            tabs = emptyList(),
+            j2meApps = installedApps,
+            permLogs = emptyList(),
+            stkMenu = "" to emptyList(),
+            emergencyHistoryLines = emptyList(),
+            deviceInfoRows = emptyList(),
+            memoryStatusRows = emptyList(),
+            swUpdateRows = emptyList(),
+            pageInfoText = "",
+            eqPreset = "Normal",
+            stereoWidening = false
+        )
+        assertEquals("Apps & games", appsHome?.headerTitle)
+        assertEquals(com.example.ui.components.NokiaRowIconIds.APP_GAME, appsHome?.rowIcons?.get(0))
+        assertEquals(com.example.ui.components.NokiaRowIconIds.APP_JAVA, appsHome?.rowIcons?.get(1))
+        assertEquals(installedApps[0].midletClass, appsHome?.rowIconPaths?.get(0))
+        assertEquals(installedApps[1].midletClass, appsHome?.rowIconPaths?.get(1))
     }
 }

@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.webkit.ValueCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -194,7 +193,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val isStandby = screen is S40Screen.Standby
 
     var pendingImport by remember { mutableStateOf<PendingImportRequest?>(null) }
-    var pendingBrowserFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
     val handleImportedUri: (Uri?) -> Unit = { uri ->
         val req = pendingImport
@@ -218,27 +216,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = handleImportedUri
     )
-
-    val browserChooserLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val callback = pendingBrowserFileCallback
-        pendingBrowserFileCallback = null
-        if (callback != null) {
-            val uris = S40FilePicker.parseFileChooserResult(result.resultCode, result.data)
-            callback.onReceiveValue(uris)
-        }
-    }
-
-    val isInBrowser = screen is S40Screen.WebBrowserView
-    DisposableEffect(isInBrowser) {
-        onDispose {
-            if (!isInBrowser) {
-                pendingBrowserFileCallback?.onReceiveValue(null)
-                pendingBrowserFileCallback = null
-            }
-        }
-    }
 
     // In-OS CameraX permission & live viewfinder triggers (zero external Android Camera app)
     val hasHardwareCamera = remember(context) {
@@ -380,7 +357,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 "message", "profile_message" -> com.example.engine.ProfileConfig.MESSAGE_TONES.size
                 else -> com.example.engine.SoundEngine.RINGTONE_NAMES.size
             }
-            is S40Screen.DisplaySettings -> 15
+            is S40Screen.DisplaySettings -> 14
             is S40Screen.DateTimeSettings -> 5
             is S40Screen.ShortcutsSettings -> 6
             is S40Screen.DualSimSettings -> 6
@@ -2786,7 +2763,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         val nextScale = com.example.sdk.NokiaScaleMode.next(curScale)
                         vm.setSetting("game_scale_mode", nextScale.id)
                     }
-                    14 -> vm.navigateTo(S40Screen.J2meRunner("native_sdk_preview"))
                 }
             }
             is S40Screen.DateTimeSettings -> {
@@ -3025,7 +3001,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         vm.setSetting("config_apn_auth", auths[(auths.indexOf(settings.configApnAuth).coerceAtLeast(0) + 1) % auths.size])
                     }
                     6 -> {
-                        val engines = listOf("Chromium WebView", "Nokia Proxy", "Lite Data")
+                        val engines = listOf("Nokia Chromium", "Nokia Proxy", "Lite Data")
                         vm.setSetting("config_preferred_browser", engines[(engines.indexOf(settings.configPreferredBrowser).coerceAtLeast(0) + 1) % engines.size])
                     }
                     7 -> vm.setSetting("config_tls_required", (!settings.configTlsRequired).toString())
@@ -3629,7 +3605,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
             if (v.isNotBlank() && v.all { it.code in 32..126 }) v else fallback
 
         val cppStorageStats = remember(bootState, screen, storageRevision) {
-            if (bootState == S40BootState.STANDBY && screen is S40Screen.MemoryStatus) com.example.engine.S40SystemActions.readDeviceStorageStats() else null
+            if (bootState == S40BootState.STANDBY &&
+                (screen is S40Screen.MemoryStatus || screen is S40Screen.FileManagerHome)
+            ) com.example.engine.S40SystemActions.readDeviceStorageStats() else null
+        }
+        val cppSdCard = remember(bootState, screen, activeFileStorage, storageRevision) {
+            if (bootState == S40BootState.STANDBY &&
+                (screen is S40Screen.FileManagerHome || screen is S40Screen.FileManagerFolder)
+            ) com.example.engine.S40SystemActions.readRemovableSdCard(context) else null
         }
         val cppAppUsedBytes = remember(bootState, screen, files, storageRevision) {
             if (bootState == S40BootState.STANDBY && screen is S40Screen.MemoryStatus) FileStorageEngine.totalUsedBytes(context) else 0L
@@ -3656,19 +3639,35 @@ fun S40DisplayHost(vm: S40ViewModel) {
             if (bootState == S40BootState.STANDBY && screen is S40Screen.BrowserSettings) {
                 NokiaBrowserFacade.engineDiagnosticSummary(context)
             } else {
-                "WebView"
+                "Nokia Chromium"
             }
         }
-        val cppFileMgrHomeRows = remember(bootState, screen, activeFileStorage, storageRevision) {
+        val cppFileMgrHomeRows = remember(bootState, screen, activeFileStorage, cppSdCard, storageRevision) {
             if (bootState == S40BootState.STANDBY && screen is S40Screen.FileManagerHome) {
-                val sdCard = com.example.engine.S40SystemActions.readRemovableSdCard(context)
-                val effStorage = if (activeFileStorage == "MemoryCard" && sdCard != null) "MemoryCard" else "Phone"
-                com.example.ui.screens.buildFileManagerHomeRows(context, effStorage, sdCard)
+                val effStorage = if (activeFileStorage == "MemoryCard" && cppSdCard != null) "MemoryCard" else "Phone"
+                com.example.ui.screens.buildFileManagerHomeRows(context, effStorage, cppSdCard)
             } else {
                 emptyList()
             }
         }
-        val cppFileMgrFolderEntries = remember(bootState, screen, files, fileSortMode, fileSearchQuery, storageRevision) {
+        val cppFolderItemCounts = remember(bootState, screen, cppFileMgrHomeRows, activeFileStorage, cppSdCard, files, storageRevision) {
+            if (bootState == S40BootState.STANDBY && screen is S40Screen.FileManagerHome) {
+                val effStorage = if (activeFileStorage == "MemoryCard" && cppSdCard != null) "MemoryCard" else "Phone"
+                buildMap {
+                    cppFileMgrHomeRows.forEach { row ->
+                        if (row is com.example.ui.screens.FileManagerHomeRow.FolderRow) {
+                            put(
+                                row.folderKey,
+                                FileStorageEngine.countItemsInFolder(context, row.folderKey, effStorage, files)
+                            )
+                        }
+                    }
+                }
+            } else {
+                emptyMap()
+            }
+        }
+        val cppFileMgrFolderEntries = remember(bootState, screen, files, fileSortMode, fileSearchQuery, cppSdCard, storageRevision) {
             val folderScreen = screen as? S40Screen.FileManagerFolder
             if (bootState == S40BootState.STANDBY && folderScreen != null) {
                 FileStorageEngine.listDirectoryEntries(
@@ -3790,7 +3789,10 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 highlightedIsJavaPkg = highlightedIsJavaPkg,
                 j2meSnap = j2meSnap,
                 j2meVmUi = j2meVmUi,
-                j2meVmFrame = j2meVmFrame
+                j2meVmFrame = j2meVmFrame,
+                phoneStorageStats = cppStorageStats,
+                sdCard = cppSdCard,
+                folderItemCounts = cppFolderItemCounts
             )
         } else null
 
@@ -3949,6 +3951,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     cppScreenPayload.calEventMask +
                                     cppScreenPayload.rowLabels.contentHashCode() +
                                     cppScreenPayload.rowValues.contentHashCode() +
+                                    cppScreenPayload.rowIcons.contentHashCode() +
+                                    cppScreenPayload.rowBarPercents.contentHashCode() +
+                                    cppScreenPayload.rowIconPaths.contentHashCode() +
                                     cppScreenPayload.bodyText.hashCode() +
                                     (inCall?.durationSeconds ?: 0) +
                                     (if (screen is S40Screen.Stopwatch) (org.swMillis / 100L).toInt() else 0) +
@@ -3956,8 +3961,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                     (if (screen is S40Screen.VoiceRecorder) media.recordingSeconds else 0) +
                                     (if (screen is S40Screen.MusicPlayer) media.musicPositionMs / 1000 else 0) +
                                     (if (screen is S40Screen.J2meRunner) {
-                                        j2meSnap.nativeTick * 7 +
-                                            j2meSnap.state.ordinal * 11 +
+                                        j2meSnap.state.ordinal * 11 +
                                             j2meSnap.viewport.hashCode() +
                                             j2meSnap.statusText.hashCode() +
                                             j2meVmUi.frameSeq.toInt() * 13 +
@@ -4277,20 +4281,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                             onFocusNodesScanned = { vm.onBrowserFocusNodesScanned(it) },
                                             onDownloadRequested = { fileName, dlUrl, mime, bytes, referer, ua ->
                                                 vm.recordBrowserDownload(fileName, dlUrl, mime, bytes, referer, ua)
-                                            },
-                                            onShowFileChooser = { callback, params ->
-                                                pendingBrowserFileCallback?.onReceiveValue(null)
-                                                pendingBrowserFileCallback = callback
-                                                val chooserIntent = S40FilePicker.buildBrowserChooserIntent(params)
-                                                try {
-                                                    browserChooserLauncher.launch(chooserIntent)
-                                                    true
-                                                } catch (_: Exception) {
-                                                    pendingBrowserFileCallback = null
-                                                    callback.onReceiveValue(null)
-                                                    vm.showToast("No file picker available")
-                                                    true
-                                                }
                                             },
                                             onEditableActivated = { fieldLabel, initialValue, htmlInputType ->
                                                 vm.openBrowserEditableInputDialog(fieldLabel, initialValue, htmlInputType)

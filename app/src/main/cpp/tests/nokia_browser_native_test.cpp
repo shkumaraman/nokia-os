@@ -111,6 +111,104 @@ int main() {
     const auto ptrHover = ctrl.pointerState();
     assert(ptrHover.hoveredRect.w <= 0.16f);
 
+    // 9. Prebuilt Chromium/CEF C ABI v1 validation & honest dispatch
+    {
+        ChromiumContentEngine unbound;
+        assert(unbound.backendKind() == EngineBackendKind::UNBOUND);
+        assert(!unbound.isNativeChromiumReady());
+
+        NokiaChromiumApiTable badAbi{};
+        badAbi.abi_version = 999u;
+        badAbi.struct_size = sizeof(NokiaChromiumApiTable);
+        assert(!unbound.attachPrebuiltApi(&badAbi));
+        assert(!unbound.isNativeChromiumReady());
+
+        struct StubApiState {
+            bool initialized = false;
+            bool surfaceAttached = false;
+            int loads = 0;
+            int pressure = -1;
+            int zooms = 0;
+            int scrolls = 0;
+            int evictedKeep = -1;
+            int keys = 0;
+            int pointers = 0;
+            int cleared = 0;
+            bool callbacksSet = false;
+            std::string lastUrl;
+        };
+        NokiaChromiumApiTable validAbi{};
+        validAbi.abi_version = NOKIA_CHROMIUM_C_API_VERSION;
+        validAbi.struct_size = sizeof(NokiaChromiumApiTable);
+        validAbi.create = []() -> void* { return new StubApiState{}; };
+        validAbi.destroy = [](void* ctx) { delete static_cast<StubApiState*>(ctx); };
+        validAbi.version_string = [](void*) -> const char* { return "Prebuilt CEF Test ABI v1"; };
+        validAbi.initialize = [](void* ctx, const NokiaChromiumConfigV1* c) -> bool {
+            if (!c || c->max_active_renderers != 1) return false;
+            static_cast<StubApiState*>(ctx)->initialized = true;
+            return true;
+        };
+        validAbi.shutdown = [](void* ctx) { static_cast<StubApiState*>(ctx)->initialized = false; };
+        validAbi.set_callbacks = [](void* ctx, const NokiaChromiumHostCallbacksV1* cb) {
+            static_cast<StubApiState*>(ctx)->callbacksSet = (cb != nullptr);
+        };
+        validAbi.attach_surface = [](void* ctx, void*, int32_t w, int32_t h) -> bool {
+            static_cast<StubApiState*>(ctx)->surfaceAttached = (w > 0 && h > 0);
+            return static_cast<StubApiState*>(ctx)->surfaceAttached;
+        };
+        validAbi.detach_surface = [](void* ctx) {
+            static_cast<StubApiState*>(ctx)->surfaceAttached = false;
+        };
+        validAbi.copy_frame_rgba = [](void*, uint8_t* dst, int32_t stride, int32_t w, int32_t h) -> bool {
+            if (!dst || stride < w * 4 || w <= 0 || h <= 0) return false;
+            dst[0] = 0x11;
+            dst[1] = 0x22;
+            dst[2] = 0x33;
+            dst[3] = 0xFF;
+            return true;
+        };
+        validAbi.apply_memory_pressure = [](void* ctx, int32_t lvl) { static_cast<StubApiState*>(ctx)->pressure = lvl; };
+        validAbi.clear_browsing_data = [](void* ctx) { ++static_cast<StubApiState*>(ctx)->cleared; };
+        validAbi.load_url = [](void* ctx, int32_t, const char* u) -> bool {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->loads;
+            s->lastUrl = u ? u : "";
+            return true;
+        };
+        validAbi.evict_background_renderers = [](void* ctx, int32_t keep) { static_cast<StubApiState*>(ctx)->evictedKeep = keep; };
+        validAbi.send_key_event = [](void* ctx, int32_t, int32_t, bool, bool) { ++static_cast<StubApiState*>(ctx)->keys; };
+        validAbi.send_pointer_event = [](void* ctx, int32_t, float, float, int32_t) { ++static_cast<StubApiState*>(ctx)->pointers; };
+        validAbi.scroll_by = [](void* ctx, int32_t, int32_t, int32_t) { ++static_cast<StubApiState*>(ctx)->scrolls; };
+        validAbi.set_zoom_percent = [](void* ctx, int32_t, int32_t, int32_t) { ++static_cast<StubApiState*>(ctx)->zooms; };
+
+        ChromiumContentEngine bound;
+        assert(bound.attachPrebuiltApi(&validAbi));
+        assert(bound.backendKind() == EngineBackendKind::CHROMIUM_CONTENT_API);
+        assert(bound.engineVersionString() == "Prebuilt CEF Test ABI v1");
+        assert(!bound.isNativeChromiumReady());
+        assert(bound.initialize(mem512, sec, cfg));
+        assert(bound.isNativeChromiumReady());
+
+        NokiaChromiumHostCallbacksV1 hostCb{};
+        bound.setHostCallbacks(&hostCb);
+        assert(bound.attachSurface(nullptr, 480, 600));
+        uint8_t px[16]{};
+        assert(bound.copyFrameRgba(px, 8, 2, 2));
+        assert(px[0] == 0x11 && px[1] == 0x22 && px[2] == 0x33 && px[3] == 0xFF);
+        bound.detachSurface();
+        bound.sendKeyEvent(1, NOKIA_KEY_DOWN, true, false);
+        bound.sendPointerEvent(1, 0.5f, 0.5f, NOKIA_CHROMIUM_POINTER_DOWN);
+        bound.clearBrowsingData();
+
+        assert(bound.loadUrl(1, "https://example.org"));
+        bound.applyMemoryPressure(MemoryPressureLevel::CRITICAL);
+        bound.evictBackgroundRenderers(1);
+        bound.scrollBy(1, 0, 120);
+        bound.setZoomPercent(1, 130, 100);
+        bound.shutdown();
+        assert(!bound.isNativeChromiumReady());
+    }
+
     std::cout << "NokiaBrowser C++20 native tests PASSED\n";
     return 0;
 }

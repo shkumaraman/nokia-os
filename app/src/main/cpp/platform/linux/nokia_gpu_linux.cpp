@@ -242,6 +242,8 @@ void linux_draw_el(void*, uint32_t m, int32_t c, uint32_t t, size_t off) { glDra
 NokiaGpuStatus linux_read_rgba(void* raw, uint32_t* out, int32_t w, int32_t h) {
     auto* c = asCtx(raw);
     if (!c || !out || w <= 0 || h <= 0) return NOKIA_GPU_ERR_INVALID_ARG;
+    if (c->context == EGL_NO_CONTEXT || c->surface == EGL_NO_SURFACE) return NOKIA_GPU_ERR_NO_CONTEXT;
+    if (w > c->width || h > c->height) return NOKIA_GPU_ERR_INVALID_ARG;
     c->flipScratch.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
     glFinish();
     while (glGetError() != GL_NO_ERROR) {}
@@ -337,8 +339,13 @@ void nokia_hal_destroy_gpu_ops(NokiaHalGpuOps* ops) {
     if (!ops) return;
 #ifdef NOKIA_HAS_LINUX_GLES3
     if (ops->ctx) {
+        auto* c = asCtx(ops->ctx);
         linux_destroy(ops->ctx);
-        delete asCtx(ops->ctx);
+        if (c->display != EGL_NO_DISPLAY) {
+            eglTerminate(c->display);
+            c->display = EGL_NO_DISPLAY;
+        }
+        delete c;
         ops->ctx = nullptr;
     }
 #endif

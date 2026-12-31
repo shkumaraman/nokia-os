@@ -2,6 +2,7 @@
 #include "../../browser/backends/chromium/ChromiumMemoryPolicy.hpp"
 #include "../../browser/include/NokiaBrowserEngine.hpp"
 #include "../../core/NokiaOsCore.hpp"
+#include "../common/ChromiumDynamicLoader.hpp"
 
 #include <memory>
 
@@ -15,7 +16,12 @@ class LinuxBrowserHost {
 public:
     LinuxBrowserHost()
         : osCore_(nokia_hal_create_platform_device()),
-          browser_(std::make_unique<nokia::browser::ChromiumContentEngine>()) {}
+          chromiumLoader_(),
+          browser_([this] {
+              auto engine = std::make_unique<nokia::browser::ChromiumContentEngine>();
+              chromiumLoader_.loadAndAttach(*engine);
+              return engine;
+          }()) {}
 
     bool start(int32_t targetRamMb, const std::string& initialUrl) {
         osCore_.initialize(0, 0, 160);
@@ -34,10 +40,23 @@ public:
     void pollHardwareKeypad() {
         NokiaHalKeyEvent ev{};
         while (osCore_.pollKey(ev)) {
+            browser_.sendKeyEvent(ev.code, ev.pressed, false);
             if (ev.pressed) {
                 browser_.handleKey(ev.code, false, 0);
             }
         }
+    }
+
+    bool copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx) {
+        return browser_.copyFrameRgba(dstRgba, dstStrideBytes, widthPx, heightPx);
+    }
+
+    void sendPointerEvent(float normX, float normY, int32_t eventKind) {
+        browser_.sendPointerEvent(normX, normY, eventKind);
+    }
+
+    void clearBrowsingData() {
+        browser_.clearBrowsingData();
     }
 
     bool openGmailApp(const std::string& gmailUrl = "https://mail.google.com/") {
@@ -53,8 +72,17 @@ public:
         return nokia::browser::NokiaBrowserController::resolveCursorKind(isLoading, isEditable, isInteractive);
     }
 
+    [[nodiscard]] bool isChromiumReady() const noexcept {
+        return browser_.isNativeChromiumLoaded();
+    }
+
+    [[nodiscard]] const std::string& chromiumLoadStatus() const noexcept {
+        return chromiumLoader_.lastStatus();
+    }
+
 private:
     nokia::NokiaOsCore osCore_;
+    nokia::platform::ChromiumDynamicLoader chromiumLoader_;
     nokia::browser::NokiaBrowserController browser_;
 };
 

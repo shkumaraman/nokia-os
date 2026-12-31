@@ -6,7 +6,6 @@
 #include <mutex>
 #include <string>
 #include "NokiaDisplayEngine.hpp"
-#include "NokiaGpuDemo.hpp"
 #include "NokiaCameraService.hpp"
 #include "NokiaFileManagerService.hpp"
 #include "NokiaMailService.hpp"
@@ -18,6 +17,7 @@
 #include "NokiaThemeService.hpp"
 #include "NokiaProfileService.hpp"
 #include "NokiaInputService.hpp"
+#include "NokiaLocaleStrings.hpp"
 #include "NokiaConnectivityService.hpp"
 #include "NokiaSettingsService.hpp"
 #include "NokiaEmergencyAlertService.hpp"
@@ -390,6 +390,7 @@ public:
     [[nodiscard]] static std::string settingsNormalizeLanguageCode(const std::string& rawCode);
     [[nodiscard]] static std::string settingsLanguageLabel(const std::string& rawCode);
     [[nodiscard]] static bool settingsIsRtlLanguage(const std::string& rawCode);
+    [[nodiscard]] static const NokiaLocaleStrings& localeStringsFor(std::string_view langCode) noexcept;
     [[nodiscard]] static std::string settingsNormalizeDateFormat(const std::string& rawFormat);
     [[nodiscard]] static std::string settingsFormatTimeHm(int32_t hour24, int32_t minute, bool time24h);
     [[nodiscard]] static bool settingsIsValidApn(const std::string& rawApn) noexcept;
@@ -563,7 +564,6 @@ private:
     NokiaEmergencyAlertService emergencyAlertService_{};
     NokiaAccessibility accessibilityService_{};
     NokiaUiEngine uiEngine_{};
-    mutable std::unique_ptr<NokiaGpuDemo> gpuDemo_{};
     mutable bool gpuVersionProbed_ = false;
     mutable std::string cachedGpuVersion_;
     OsLifecycleState state_ = OsLifecycleState::BOOTING;

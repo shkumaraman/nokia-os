@@ -415,6 +415,8 @@ void gpu_draw_elements(void*, uint32_t mode, int32_t count, uint32_t type, size_
 NokiaGpuStatus gpu_read_rgba(void* raw, uint32_t* outRgba, int32_t w, int32_t h) {
     auto* c = asCtx(raw);
     if (!c || !outRgba || w <= 0 || h <= 0) return NOKIA_GPU_ERR_INVALID_ARG;
+    if (c->context == EGL_NO_CONTEXT || c->surface == EGL_NO_SURFACE) return NOKIA_GPU_ERR_NO_CONTEXT;
+    if (w > c->width || h > c->height) return NOKIA_GPU_ERR_INVALID_ARG;
     const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
     c->flipScratch.resize(total);
     glFinish();
@@ -490,8 +492,13 @@ NokiaHalGpuOps nokia_hal_create_gpu_ops(void) {
 
 void nokia_hal_destroy_gpu_ops(NokiaHalGpuOps* ops) {
     if (!ops || !ops->ctx) return;
+    auto* c = asCtx(ops->ctx);
     gpu_destroy_context(ops->ctx);
-    delete asCtx(ops->ctx);
+    if (c->display != EGL_NO_DISPLAY) {
+        eglTerminate(c->display);
+        c->display = EGL_NO_DISPLAY;
+    }
+    delete c;
     ops->ctx = nullptr;
 }
 

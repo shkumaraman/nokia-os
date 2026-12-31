@@ -395,11 +395,16 @@ class BrowserAndTorchFixesTest {
     }
 
     @Test
-    fun noImeWebViewBlocksSystemKeyboardAndKeepsMailProfileFlagSafe() {
-        val webView = com.example.browser.ui.NoImeWebView(app)
-        assertFalse("WebView must never report itself as an Android text editor", webView.onCheckIsTextEditor())
-        assertNull("WebView must return null InputConnection so phone keyboard never opens", webView.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
-        assertFalse(webView.isFocusableInTouchMode)
+    fun chromiumFacadeReportsUnboundWithoutWebViewAndClearsSafely() {
+        assertFalse(
+            "Without libnokia_chromium_content.so, Chromium must never report ready",
+            com.example.browser.NokiaBrowserFacade.isChromiumContentApiActive
+        )
+        assertTrue(
+            com.example.engine.BrowserEnvironment.engineSummary(app).contains("Chromium")
+        )
+        // Must never throw even when no Chromium wrapper binary is bundled
+        com.example.engine.BrowserEnvironment.clearChromiumData()
     }
 
     @Test

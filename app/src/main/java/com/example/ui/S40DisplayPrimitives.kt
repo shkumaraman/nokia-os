@@ -92,6 +92,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
@@ -2550,36 +2551,42 @@ fun S40ActiveCallOverlay(
         participants.size > 1 -> "2 calls (${if (call.isHeld) "On hold" else "Active / Held"})"
         call.isHeld -> "Call on hold"
         call.isConnected -> "Active call"
+        call.isIncoming -> "Incoming call"
         else -> call.statusNote.ifBlank { "Calling..." }
+    }
+    val callBgTop = lerp(theme.headerBgBottom, theme.statusBarBg, 0.30f)
+    val callBgBottom = lerp(theme.statusBarBg, Color(0xFF030711), 0.55f)
+    val callAvatarBg = lerp(theme.accent, Color.White, 0.16f)
+    val callSubText = lerp(Color.White, theme.accent, 0.22f)
+    val callFlagText = lerp(Color.White, theme.accent, 0.38f)
+    val callHighlightCol = lerp(theme.accent, Color(0xFFFFD54F), 0.45f)
+    val callerInitial = remember(call.contactName, call.number) {
+        call.contactName.ifBlank { call.number }.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(theme.screenBg)
+            .background(Brush.verticalGradient(listOf(callBgTop, callBgBottom)))
             .testTag("nokia_active_call_screen")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Classic Nokia S40 top call banner (no icons)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(theme.headerBgTop.copy(alpha = 0.14f))
-                    .border(1.dp, theme.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = headerStatus,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (call.isHeld) Color(0xFFD97706) else theme.textPrimary
+                    color = if (call.isHeld) callHighlightCol else Color.White.copy(alpha = 0.92f)
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -2589,233 +2596,227 @@ fun S40ActiveCallOverlay(
                         if (call.statusNote.isNotBlank() && call.isConnected) add(call.statusNote)
                     }.joinToString(" • "),
                     fontSize = 10.5.sp,
-                    color = theme.textSecondary,
+                    color = callSubText.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Classic Nokia S40: when user dials DTMF digits mid-call (e.g. IVR menu), display digits prominently;
-            // clearing back to empty restores normal Calling / Active call view cleanly.
-            if (call.dtmfBuffer.isNotEmpty()) {
+            if (participants.size <= 1) {
+                val hasDtmf = call.dtmfBuffer.isNotEmpty()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (hasDtmf) 4.dp else 6.dp)
                 ) {
+                    if (!hasDtmf) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(callAvatarBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = callerInitial,
+                                fontSize = 38.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Text(
-                        text = if (call.contactName != call.number) "${call.contactName} • ${call.number}" else call.number,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = theme.textSecondary,
-                        maxLines = 1,
+                        text = call.contactName,
+                        fontSize = if (hasDtmf) 20.sp else 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = if (hasDtmf) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(4.dp))
+                    if (call.contactName != call.number && !call.callerIdHidden) {
+                        Text(
+                            text = call.number,
+                            fontSize = if (hasDtmf) 12.5.sp else 14.sp,
+                            fontFamily = S40Mono,
+                            color = callSubText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = when {
                             call.isHeld -> "On hold • ${S40ViewModel.formatDuration(call.durationSeconds)}"
                             call.isConnected -> S40ViewModel.formatDuration(call.durationSeconds)
+                            call.isIncoming -> "Incoming call"
                             else -> "Calling..."
                         },
-                        fontSize = 12.sp,
+                        fontSize = if (hasDtmf) 14.sp else 16.sp,
                         fontFamily = S40Mono,
                         fontWeight = FontWeight.Bold,
-                        color = if (call.isHeld) Color(0xFFD97706) else theme.accent
+                        color = if (call.isHeld) callHighlightCol else Color.White
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(theme.screenBg)
-                            .border(1.5.dp, theme.accent, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("in_call_dtmf_display"),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                    if (hasDtmf) {
+                        Spacer(Modifier.height(6.dp))
                         val dtmfText = call.dtmfBuffer
                         val dtmfFontSize = when {
-                            dtmfText.length <= 10 -> 24.sp
-                            dtmfText.length <= 16 -> 19.sp
-                            else -> 15.sp
+                            dtmfText.length <= 12 -> 24.sp
+                            dtmfText.length <= 16 -> 18.sp
+                            else -> 14.sp
                         }
-                        var dtmfTextLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                        var dtmfTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                         Text(
                             text = dtmfText,
                             fontFamily = S40Mono,
                             fontWeight = FontWeight.Bold,
                             fontSize = dtmfFontSize,
-                            color = theme.textPrimary,
-                            textAlign = TextAlign.End,
-                            maxLines = 2,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             onTextLayout = { dtmfTextLayout = it },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("in_call_dtmf_display")
                                 .s40CaretOverlay(
                                     textLayout = dtmfTextLayout,
                                     visible = true,
                                     caretOffset = dtmfText.length,
-                                    color = theme.accent
+                                    color = callHighlightCol
                                 )
                         )
-                        Spacer(Modifier.height(4.dp))
+                    }
+                    val activeFlags = buildList {
+                        if (call.isMuted) add("Mic muted")
+                        if (call.isSpeaker) add("Loudspeaker on")
+                    }.joinToString(", ")
+                    if (activeFlags.isNotEmpty()) {
                         Text(
-                            text = "Keypad tone input • Right key: Clear",
-                            fontSize = 10.5.sp,
-                            color = theme.textSecondary
+                            text = activeFlags,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = callFlagText,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
-            } else if (participants.size <= 1) {
+            } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp),
+                        .weight(1f, fill = false),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = call.contactName,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = theme.textPrimary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (call.contactName != call.number) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        itemsIndexed(participants) { _, member ->
+                            val legStatus = when {
+                                !member.isConnected -> "Calling..."
+                                call.isConference && member.isInConference ->
+                                    if (call.conferenceHeld) "Conf. hold" else "Conference"
+                                member.isHeld -> "On hold"
+                                else -> "Active"
+                            }
+                            val isLegActive = member.isConnected && !member.isHeld && !(call.isConference && call.conferenceHeld)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isLegActive) Color.White.copy(alpha = 0.14f)
+                                        else Color.Black.copy(alpha = 0.22f)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = member.contactName,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = member.number,
+                                        fontSize = 10.5.sp,
+                                        fontFamily = S40Mono,
+                                        color = callSubText,
+                                        maxLines = 1
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = legStatus,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isLegActive) Color.White else callHighlightCol
+                                    )
+                                    Text(
+                                        text = S40ViewModel.formatDuration(member.durationSeconds),
+                                        fontSize = 11.sp,
+                                        fontFamily = S40Mono,
+                                        color = callSubText
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (call.dtmfBuffer.isNotEmpty()) {
+                        val dtmfText = call.dtmfBuffer
+                        val dtmfFontSize = when {
+                            dtmfText.length <= 12 -> 20.sp
+                            dtmfText.length <= 16 -> 16.sp
+                            else -> 13.sp
+                        }
+                        var dtmfTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = call.number,
-                            fontSize = 13.sp,
+                            text = dtmfText,
                             fontFamily = S40Mono,
-                            color = theme.textSecondary
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = when {
-                            call.isHeld -> "On hold • ${S40ViewModel.formatDuration(call.durationSeconds)}"
-                            call.isConnected -> S40ViewModel.formatDuration(call.durationSeconds)
-                            else -> "Calling..."
-                        },
-                        fontSize = 16.sp,
-                        fontFamily = S40Mono,
-                        fontWeight = FontWeight.Bold,
-                        color = if (call.isHeld) Color(0xFFD97706) else theme.accent
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .padding(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    itemsIndexed(participants) { _, member ->
-                        val legStatus = when {
-                            !member.isConnected -> "Calling..."
-                            call.isConference && member.isInConference ->
-                                if (call.conferenceHeld) "Conf. hold" else "Conference"
-                            member.isHeld -> "On hold"
-                            else -> "Active"
-                        }
-                        val isLegActive = member.isConnected && !member.isHeld && !(call.isConference && call.conferenceHeld)
-                        Row(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = dtmfFontSize,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { dtmfTextLayout = it },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(
-                                    if (isLegActive) theme.accent.copy(alpha = 0.12f)
-                                    else theme.dividerColor.copy(alpha = 0.25f)
+                                .testTag("in_call_dtmf_display")
+                                .s40CaretOverlay(
+                                    textLayout = dtmfTextLayout,
+                                    visible = true,
+                                    caretOffset = dtmfText.length,
+                                    color = callHighlightCol
                                 )
-                                .border(
-                                    width = if (isLegActive) 1.dp else 0.7.dp,
-                                    color = if (isLegActive) theme.accent else theme.dividerColor,
-                                    shape = RoundedCornerShape(9.dp)
-                                )
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = member.contactName,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = theme.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = member.number,
-                                    fontSize = 10.5.sp,
-                                    fontFamily = S40Mono,
-                                    color = theme.textSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = legStatus,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isLegActive) theme.accent else Color(0xFFD97706)
-                                )
-                                Text(
-                                    text = S40ViewModel.formatDuration(member.durationSeconds),
-                                    fontSize = 11.sp,
-                                    fontFamily = S40Mono,
-                                    color = theme.textSecondary
-                                )
-                            }
-                        }
+                        )
                     }
                 }
             }
 
-            // Bottom audio/mode indicators + hardware red-key hint (zero icons)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (call.isMuted || call.isSpeaker) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (call.isMuted) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFFD97706).copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text("Muted", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
-                            }
-                        }
-                        if (call.isSpeaker) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(theme.accent.copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text("Loudspeaker", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = theme.accent)
-                            }
-                        }
-                    }
-                }
                 Text(
                     text = if (call.dtmfBuffer.isNotEmpty()) {
-                        "Right key: Clear digit • Hold: Clear all"
+                        "Right key: Clear"
                     } else {
                         "End call: Press red key"
                     },
                     fontSize = 11.sp,
-                    color = theme.textSecondary.copy(alpha = 0.85f)
+                    color = callSubText.copy(alpha = 0.78f)
                 )
             }
         }

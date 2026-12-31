@@ -33,7 +33,7 @@ struct NokiaFbRenderState {
     bool isRtl = false;
 
     // Dynamic screen override (allows rendering live OS screens directly in C++20)
-    int32_t mode = 0; // 0 = engine default, 1 = list, 2 = doc, 3 = hero/card, 4 = calculator, 5 = calendar grid, 6 = screen-off / always-on display, 7 = J2ME / Native HAL canvas
+    int32_t mode = 0; // 0 = engine default, 1 = list, 2 = doc, 3 = hero/card, 4 = calculator, 5 = calendar grid, 6 = screen-off / always-on display, 7 = J2ME canvas
     std::string headerTitle;
     std::string headerBadge;
     std::string softLeft;
@@ -45,6 +45,8 @@ struct NokiaFbRenderState {
     bool showMainMenuIcons = false;
     std::vector<std::string> rowLabels;
     std::vector<std::string> rowValues;
+    std::vector<int32_t> rowIcons;       // Optional NokiaRowIcon int per row (0/absent = none)
+    std::vector<int32_t> rowBarPercents; // Optional usage bar per row (-1/absent = hidden, 0..100 = bar)
     std::vector<std::string> contextLabels;
     std::string bodyText;
     std::string dialogMessage;
@@ -62,12 +64,11 @@ struct NokiaFbRenderState {
     int32_t calTodayDay = 0;     // 0 = none
     uint32_t calEventMask = 0u;  // bit (day-1) set when day has event
 
-    // Mode 7 (J2ME MIDlet & Native HAL live canvas)
+    // Mode 7 (J2ME MIDlet live canvas)
     const uint32_t* j2mePixels = nullptr; // Source RGBA_8888 pixel buffer
     int32_t j2meStridePx = 0;
     int32_t j2meWidth = 0;
     int32_t j2meHeight = 0;
-    bool j2meNativeDemo = false;          // true -> render live C++20/C17 HAL adaptive canvas
     int32_t j2meScaleMode = 0;            // 0=ADAPTIVE, 1=ASPECT_FIT, 2=INTEGER, 3=STRETCH
     int32_t j2meTargetW = 128;
     int32_t j2meTargetH = 160;

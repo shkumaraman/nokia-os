@@ -9,12 +9,15 @@ import com.example.data.J2meAppEntity
 import com.example.data.MessageEntity
 import com.example.data.NoteEntity
 import com.example.data.PermissionRecordEntity
+import com.example.engine.DeviceStorageStats
+import com.example.engine.DeviceStorageVolume
 import com.example.engine.FileBrowserEntry
 import com.example.engine.FileStorageEngine
 import com.example.engine.J2meCanvasSnapshot
 import com.example.engine.MidletState
 import com.example.engine.PermissionManager
 import com.example.engine.S40Settings
+import com.example.engine.S40SystemActions
 import com.example.j2me.MidletUiSnapshot
 import com.example.model.AlarmRingingState
 import com.example.model.InCallState
@@ -87,6 +90,7 @@ fun buildCppFbOverlayPayload(
             inCall.contactName.ifBlank { inCall.number }.ifBlank { "Call" }
         }
         val rows = buildList {
+            add("Time" to dur)
             if (inCall.dtmfBuffer.isNotEmpty()) {
                 add("DTMF" to inCall.dtmfBuffer)
             }
@@ -97,19 +101,28 @@ fun buildCppFbOverlayPayload(
         }
         return CppFbPayload(
             mode = 3,
-            headerTitle = "Active call",
+            headerTitle = "",
             headerBadge = inCall.simSlot,
-            softLeft = "Options",
+            softLeft = if (inCall.isIncoming && !inCall.isConnected) "Answer" else "Options",
             softCenter = when {
+                inCall.isIncoming && !inCall.isConnected -> ""
                 inCall.participants.size > 1 && !inCall.isConference -> "Swap"
                 inCall.isMuted -> "Unmute"
                 else -> "Mute"
             },
-            softRight = if (inCall.dtmfBuffer.isNotEmpty()) "Clear" else if (inCall.isSpeaker) "Handset" else "Loudsp.",
+            softRight = if (inCall.isIncoming && !inCall.isConnected) {
+                "Silent"
+            } else if (inCall.dtmfBuffer.isNotEmpty()) {
+                "Clear"
+            } else if (inCall.isSpeaker) {
+                "Handset"
+            } else {
+                "Loudsp."
+            },
             heroStatus = statusLabel,
-            heroValue = if (inCall.isConnected) dur else mainTitle.take(12),
-            heroSub = if (inCall.isConnected) mainTitle else inCall.number,
-            heroBars = if (inCall.isConnected && !inCall.isMuted) 4 else 1,
+            heroValue = mainTitle,
+            heroSub = if (inCall.contactName != inCall.number && !inCall.callerIdHidden) inCall.number else "",
+            heroBars = 0,
             heroDarkSurface = true,
             rowLabels = Array(rows.size) { rows[it].first },
             rowValues = Array(rows.size) { rows[it].second }
@@ -161,7 +174,7 @@ fun buildCppFbOverlayPayload(
 /**
  * Pure C++20 framebuffer payloads for the remaining OS screens (Dialer, Media, Organiser,
  * Files, Gallery, Apps Installer/Permissions, J2ME VM/HAL runner, Editors, and Address Bar).
- * Returns null only for hardware/native Android views (Camera, Video, WebView, image viewer/editor/slideshow).
+ * Returns null only for hardware/native Android views (Camera, Video, Chromium viewport, image viewer/editor/slideshow).
  */
 fun buildCppFbExtraPayload(
     screen: S40Screen,
@@ -194,7 +207,10 @@ fun buildCppFbExtraPayload(
     highlightedIsJavaPkg: Boolean = false,
     j2meSnap: J2meCanvasSnapshot = J2meCanvasSnapshot("", "", MidletState.IDLE, ""),
     j2meVmUi: MidletUiSnapshot = MidletUiSnapshot(),
-    j2meVmFrame: Bitmap? = null
+    j2meVmFrame: Bitmap? = null,
+    phoneStorageStats: DeviceStorageStats? = null,
+    sdCard: DeviceStorageVolume? = null,
+    folderItemCounts: Map<String, Int> = emptyMap()
 ): CppFbPayload? {
     fun list(
         title: String,
@@ -226,14 +242,13 @@ fun buildCppFbExtraPayload(
             }?.name
             CppFbPayload(
                 mode = 3,
-                headerTitle = "Dial",
+                headerTitle = "",
                 softLeft = screen.leftSoftLabel,
-                softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
-                heroStatus = if (matched != null) "MATCH" else "KEYPAD",
-                heroValue = dialBuffer.ifBlank { "_" },
-                heroSub = matched ?: if (dialBuffer.isBlank()) "Type number to dial" else "Press Call to connect",
-                bodyText = "Use keypad 0-9, *, # to enter a number. Press Call or center key to dial."
+                softCenter = if (dialBuffer.isNotEmpty()) screen.centerSoftLabel else "",
+                softRight = if (dialBuffer.isNotEmpty()) screen.rightSoftLabel else "Back",
+                heroStatus = "DIALER",
+                heroValue = dialBuffer,
+                heroSub = matched ?: ""
             )
         }
         is S40Screen.MusicPlayer -> {
@@ -420,51 +435,146 @@ fun buildCppFbExtraPayload(
                     FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) ||
                     it.mimeType.startsWith("image/")
             }
-            list(
-                title = "Gallery",
-                rows = mediaItems.map { it.name to FileStorageEngine.formatSize(it.sizeKb) }
+            CppFbPayload(
+                mode = 1,
+                headerTitle = "Gallery",
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(mediaItems.size) { mediaItems[it].name },
+                rowValues = Array(mediaItems.size) { FileStorageEngine.formatSize(mediaItems[it].sizeKb) },
+                rowIcons = IntArray(mediaItems.size) {
+                    val f = mediaItems[it]
+                    rowIconForFile(f.name, f.mimeType, f.folder)
+                },
+                rowIconPaths = Array(mediaItems.size) {
+                    val f = mediaItems[it]
+                    if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
+                }
             )
         }
         is S40Screen.GalleryFolder -> {
             val items = files.filter {
                 it.folder == screen.folder && (fileSearchQuery.isBlank() || it.name.contains(fileSearchQuery, ignoreCase = true))
             }
-            list(
-                title = screen.folder,
-                rows = items.map { it.name to FileStorageEngine.formatSize(it.sizeKb) },
-                center = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel
+            CppFbPayload(
+                mode = 1,
+                headerTitle = screen.folder,
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(items.size) { items[it].name },
+                rowValues = Array(items.size) { FileStorageEngine.formatSize(items[it].sizeKb) },
+                rowIcons = IntArray(items.size) {
+                    val f = items[it]
+                    rowIconForFile(f.name, f.mimeType, f.folder)
+                },
+                rowIconPaths = Array(items.size) {
+                    val f = items[it]
+                    if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
+                }
             )
         }
         is S40Screen.FileManagerHome -> {
-            val rows = fileMgrHomeRows.map { r ->
+            val labels = Array(fileMgrHomeRows.size) { idx -> fileMgrHomeRows[idx].let { r ->
                 when (r) {
-                    is FileManagerHomeRow.StorageDrive -> r.label to if (r.isRemovable) "SD" else "Phone"
-                    is FileManagerHomeRow.FolderRow -> r.label to if (r.isCustom) "Folder" else ""
+                    is FileManagerHomeRow.StorageDrive -> r.label
+                    is FileManagerHomeRow.FolderRow -> r.label
+                }
+            } }
+            val values = Array(fileMgrHomeRows.size) { idx ->
+                when (val r = fileMgrHomeRows[idx]) {
+                    is FileManagerHomeRow.StorageDrive -> {
+                        val total = if (r.isRemovable) (sdCard?.totalBytes ?: 0L) else (phoneStorageStats?.totalBytes ?: 0L)
+                        val used = if (r.isRemovable) (sdCard?.usedBytes ?: 0L) else (phoneStorageStats?.usedBytes ?: 0L)
+                        val free = if (r.isRemovable) (sdCard?.freeBytes ?: 0L) else (phoneStorageStats?.freeBytes ?: 0L)
+                        if (total > 0L) {
+                            "${S40SystemActions.formatBytes(used)} / ${S40SystemActions.formatBytes(total)} (${S40SystemActions.formatBytes(free)} free)"
+                        } else {
+                            "Storage unavailable"
+                        }
+                    }
+                    is FileManagerHomeRow.FolderRow -> {
+                        val cnt = folderItemCounts[r.folderKey]
+                        if (cnt != null) formatItemCountLabel(cnt) else ""
+                    }
                 }
             }
-            list(
-                title = if (activeFileStorage == "MemoryCard") "Files (SD)" else "Files",
-                rows = rows
+            val icons = IntArray(fileMgrHomeRows.size) { idx ->
+                when (val r = fileMgrHomeRows[idx]) {
+                    is FileManagerHomeRow.StorageDrive ->
+                        if (r.isRemovable) NokiaRowIconIds.DRIVE_SD else NokiaRowIconIds.DRIVE_PHONE
+                    is FileManagerHomeRow.FolderRow -> rowIconForFolderKey(r.folderKey)
+                }
+            }
+            val bars = IntArray(fileMgrHomeRows.size) { idx ->
+                when (val r = fileMgrHomeRows[idx]) {
+                    is FileManagerHomeRow.StorageDrive -> {
+                        val total = if (r.isRemovable) (sdCard?.totalBytes ?: 0L) else (phoneStorageStats?.totalBytes ?: 0L)
+                        val used = if (r.isRemovable) (sdCard?.usedBytes ?: 0L) else (phoneStorageStats?.usedBytes ?: 0L)
+                        if (total > 0L) ((used * 100L) / total).toInt().coerceIn(0, 100) else -1
+                    }
+                    is FileManagerHomeRow.FolderRow -> -1
+                }
+            }
+            val effSdTitle = activeFileStorage == "MemoryCard" && (sdCard != null || fileMgrHomeRows.any { it is FileManagerHomeRow.StorageDrive && it.isRemovable })
+            CppFbPayload(
+                mode = 1,
+                headerTitle = if (effSdTitle) "Files (SD)" else "Files",
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                rowLabels = labels,
+                rowValues = values,
+                rowIcons = icons,
+                rowBarPercents = bars
             )
         }
         is S40Screen.FileManagerFolder -> {
             val norm = FileStorageEngine.sanitizeFolderPath(screen.folder)
+            val effSd = screen.storage == "MemoryCard" && sdCard != null
             val title = if (norm.isEmpty()) {
-                if (screen.storage == "MemoryCard") "SD card" else "Phone memory"
+                if (effSd) (sdCard?.label ?: "SD card") else "Phone memory"
             } else {
                 val base = FileStorageEngine.folderDisplayName(norm)
-                if (screen.storage == "MemoryCard") "$base (SD)" else base
+                if (effSd) "$base (SD)" else base
             }
-            val rows = fileMgrFolderEntries.map { entry ->
-                when (entry) {
-                    is FileBrowserEntry.Directory -> "[${entry.name}]" to "${entry.childCount}"
-                    is FileBrowserEntry.FileItem -> entry.name to FileStorageEngine.formatSize(entry.entity.sizeKb)
+            val labels = Array(fileMgrFolderEntries.size) { idx ->
+                when (val entry = fileMgrFolderEntries[idx]) {
+                    is FileBrowserEntry.Directory -> entry.name
+                    is FileBrowserEntry.FileItem -> entry.name
                 }
             }
-            list(
-                title = title,
-                rows = rows,
-                center = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel
+            val values = Array(fileMgrFolderEntries.size) { idx ->
+                when (val entry = fileMgrFolderEntries[idx]) {
+                    is FileBrowserEntry.Directory -> formatItemCountLabel(entry.childCount)
+                    is FileBrowserEntry.FileItem -> FileStorageEngine.formatSize(entry.entity.sizeKb)
+                }
+            }
+            val icons = IntArray(fileMgrFolderEntries.size) { idx ->
+                when (val entry = fileMgrFolderEntries[idx]) {
+                    is FileBrowserEntry.Directory -> rowIconForFolderKey(entry.name)
+                    is FileBrowserEntry.FileItem ->
+                        rowIconForFile(entry.entity.name, entry.entity.mimeType, entry.entity.folder)
+                }
+            }
+            val iconPaths = Array(fileMgrFolderEntries.size) { idx ->
+                val entry = fileMgrFolderEntries[idx]
+                if (entry is FileBrowserEntry.FileItem &&
+                    entry.entity.name.endsWith(".jar", ignoreCase = true) &&
+                    FileStorageEngine.isRealFilePath(entry.entity.resourceKey)
+                ) entry.entity.resourceKey else ""
+            }
+            CppFbPayload(
+                mode = 1,
+                headerTitle = title,
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                rowLabels = labels,
+                rowValues = values,
+                rowIcons = icons,
+                rowIconPaths = iconPaths
             )
         }
         is S40Screen.FileDetail -> {
@@ -501,12 +611,33 @@ fun buildCppFbExtraPayload(
             val pkgFiles = files.filter {
                 it.name.endsWith(".jar", ignoreCase = true) || it.name.endsWith(".jad", ignoreCase = true)
             }
-            val rows = if (pkgFiles.isNotEmpty()) {
-                pkgFiles.map { it.name to FileStorageEngine.formatSize(it.sizeKb) }
+            if (pkgFiles.isNotEmpty()) {
+                CppFbPayload(
+                    mode = 1,
+                    headerTitle = "Install app",
+                    softLeft = screen.leftSoftLabel,
+                    softCenter = "Install",
+                    softRight = screen.rightSoftLabel,
+                    rowLabels = Array(pkgFiles.size) { pkgFiles[it].name },
+                    rowValues = Array(pkgFiles.size) { FileStorageEngine.formatSize(pkgFiles[it].sizeKb) },
+                    rowIcons = IntArray(pkgFiles.size) { NokiaRowIconIds.FILE_JAVA_CUP },
+                    rowIconPaths = Array(pkgFiles.size) {
+                        val f = pkgFiles[it]
+                        if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
+                    }
+                )
             } else {
-                listOf("Open Files -> Apps" to "Browse")
+                CppFbPayload(
+                    mode = 1,
+                    headerTitle = "Install app",
+                    softLeft = screen.leftSoftLabel,
+                    softCenter = screen.centerSoftLabel,
+                    softRight = screen.rightSoftLabel,
+                    rowLabels = arrayOf("Open Files -> Apps"),
+                    rowValues = arrayOf("Browse"),
+                    rowIcons = intArrayOf(NokiaRowIconIds.FOLDER_APPS)
+                )
             }
-            list(title = "Install app", rows = rows)
         }
         is S40Screen.AppPermissionDetail -> {
             val app = j2meApps.find { it.id == screen.appId }
@@ -629,16 +760,15 @@ fun buildCppFbExtraPayload(
             val appName = j2meSnap.appName.ifBlank { j2meVmUi.appName }.ifBlank {
                 j2meApps.find { it.id == screen.appId }?.name ?: screen.title
             }
-            val isNativeDemo = j2meSnap.midletClass == "NativeDisplayMidlet" || screen.appId == "native_sdk_preview"
             val hasErr = j2meVmUi.errorText != null
-            val isMissingJar = !isNativeDemo && !hasErr && j2meSnap.infoLines.isNotEmpty() && j2meVmFrame == null && !j2meVmUi.running
-            val isLcdui = !isNativeDemo && !hasErr && !isMissingJar && j2meVmFrame == null && j2meVmUi.isLcduiScreen
+            val isMissingJar = !hasErr && j2meSnap.infoLines.isNotEmpty() && j2meVmFrame == null && !j2meVmUi.running
+            val isLcdui = !hasErr && !isMissingJar && j2meVmFrame == null && j2meVmUi.isLcduiScreen
             val isPaused = j2meSnap.state == MidletState.PAUSED || j2meVmUi.paused
-            val isVmActiveUnpaused = !isNativeDemo && !isPaused && j2meVmUi.running
+            val isVmActiveUnpaused = !isPaused && j2meVmUi.running
             val leftLbl = if (isVmActiveUnpaused && j2meVmUi.leftCommandLabel.isNotBlank()) j2meVmUi.leftCommandLabel else "Options"
             val centerLbl = if (isPaused) "Resume" else ""
             val rightLbl = when {
-                isPaused || isNativeDemo -> "Back"
+                isPaused -> "Back"
                 j2meVmUi.rightCommandLabel.isNotBlank() -> j2meVmUi.rightCommandLabel
                 else -> "Exit"
             }
@@ -706,11 +836,9 @@ fun buildCppFbExtraPayload(
                     heroValue = appName,
                     heroSub = if (j2meVmUi.isLoading) "Loading..." else j2meVmUi.statusText.ifBlank { j2meSnap.statusText },
                     heroStatus = if (isPaused) "PAUSED" else "",
-                    j2meNativeDemo = isNativeDemo,
                     j2meScaleMode = j2meSnap.viewport.mode.nativeId,
                     j2meTargetW = j2meSnap.viewport.logicalW.coerceAtLeast(64),
                     j2meTargetH = j2meSnap.viewport.logicalH.coerceAtLeast(64),
-                    j2meTick = j2meSnap.nativeTick,
                     j2meBitmap = j2meVmFrame
                 )
             }

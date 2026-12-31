@@ -10,7 +10,6 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import com.example.data.FileItemEntity
 import com.example.nativeos.NokiaNativeBridge
 import com.example.viewmodel.FileSortMode
@@ -911,17 +910,106 @@ object FileStorageEngine {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "file_${System.currentTimeMillis()}"
     }
 
+    private val extToMime = mapOf(
+        "jar" to "application/java-archive",
+        "jad" to "text/vnd.sun.j2me.app-descriptor",
+        "txt" to "text/plain",
+        "html" to "text/html",
+        "htm" to "text/html",
+        "css" to "text/css",
+        "js" to "application/javascript",
+        "json" to "application/json",
+        "xml" to "application/xml",
+        "csv" to "text/csv",
+        "pdf" to "application/pdf",
+        "zip" to "application/zip",
+        "doc" to "application/msword",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" to "application/vnd.ms-excel",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "gif" to "image/gif",
+        "webp" to "image/webp",
+        "bmp" to "image/bmp",
+        "svg" to "image/svg+xml",
+        "mp3" to "audio/mpeg",
+        "wav" to "audio/wav",
+        "ogg" to "audio/ogg",
+        "m4a" to "audio/mp4",
+        "amr" to "audio/amr",
+        "mid" to "audio/midi",
+        "midi" to "audio/midi",
+        "mp4" to "video/mp4",
+        "3gp" to "video/3gpp",
+        "webm" to "video/webm",
+        "mkv" to "video/x-matroska"
+    )
+
+    private val mimeToExt = mapOf(
+        "application/java-archive" to "jar",
+        "text/vnd.sun.j2me.app-descriptor" to "jad",
+        "text/plain" to "txt",
+        "text/html" to "html",
+        "application/json" to "json",
+        "application/pdf" to "pdf",
+        "application/zip" to "zip",
+        "image/jpeg" to "jpg",
+        "image/png" to "png",
+        "image/gif" to "gif",
+        "image/webp" to "webp",
+        "audio/mpeg" to "mp3",
+        "audio/wav" to "wav",
+        "audio/ogg" to "ogg",
+        "audio/mp4" to "m4a",
+        "video/mp4" to "mp4",
+        "video/3gpp" to "3gp",
+        "video/webm" to "webm"
+    )
+
     fun guessMimeFromName(name: String): String? {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-        if (ext == "jar") return "application/java-archive"
-        if (ext == "jad") return "text/vnd.sun.j2me.app-descriptor"
-        if (ext == "txt") return "text/plain"
-        return if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+        return if (ext.isNotEmpty()) extToMime[ext] else null
+    }
+
+    fun guessExtensionFromMime(mime: String?): String? {
+        val clean = mime?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: return null
+        return mimeToExt[clean]
+    }
+
+    fun guessFileName(url: String, contentDisposition: String?, mimeType: String?): String {
+        val cdName = contentDisposition?.let { cd ->
+            val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
+            if (utf8Match != null) {
+                runCatching { java.net.URLDecoder.decode(utf8Match.groupValues[1].trim(), "UTF-8") }.getOrNull()
+            } else {
+                Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
+                    .find(cd)?.groupValues?.get(1)?.trim()
+            }
+        }?.takeIf { it.isNotBlank() }
+
+        val urlName = if (cdName == null) {
+            val noQuery = url.substringBefore('#').substringBefore('?')
+            val last = noQuery.substringAfterLast('/', "")
+            runCatching { java.net.URLDecoder.decode(last, "UTF-8") }.getOrDefault(last)
+                .takeIf { it.isNotBlank() && it != "download" }
+        } else null
+
+        val base = sanitizeFileName(cdName ?: urlName ?: "download")
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US)
+        return if (!base.contains('.') && !cleanMime.isNullOrBlank()) {
+            ensureExtension(base, cleanMime)
+        } else if (!base.contains('.')) {
+            "$base.bin"
+        } else {
+            base
+        }
     }
 
     private fun ensureExtension(name: String, mime: String): String {
         if (name.contains('.')) return name
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        val ext = guessExtensionFromMime(mime)
         return if (!ext.isNullOrBlank()) "$name.$ext" else name
     }
 

@@ -3,26 +3,38 @@
 
 #include "../../include/NokiaBrowserEngine.hpp"
 #include "ChromiumMemoryPolicy.hpp"
+#include "nokia_chromium_c_api.h"
 
 #include <unordered_map>
 
 namespace nokia::browser {
 
 /**
- * Chromium Content API (//content/public) backend isolated behind IBrowserEngine.
+ * Chromium Content API / Prebuilt CEF backend isolated behind IBrowserEngine.
  *
- * When compiled against an external Chromium Content SDK (NOKIA_HAS_CHROMIUM_CONTENT=1),
- * routes all calls to content::WebContents, NavigationController, RenderWidgetHostView,
- * and base::MemoryPressureListener.
+ * Supports two real integration paths:
+ * 1) Prebuilt C ABI wrapper (`nokia_chromium_c_api.h`) attached via attachPrebuiltApi()
+ *    — lets Android/Linux ship a ~100-300 MB prebuilt Chromium/CEF library with no 100+ GB
+ *    Chromium source checkout inside this repository.
+ * 2) Direct //content/public headers when compiled with NOKIA_HAS_CHROMIUM_CONTENT=1.
  *
- * When compiled without external Chromium prebuilts (standalone CMake / host test),
- * enforces identical controller state, memory policies, and switches while reporting
- * isNativeChromiumReady() == false so upper layers never falsely claim Content API execution.
+ * When neither real engine is bound, enforces controller state, memory policies, and
+ * command-line switches while reporting isNativeChromiumReady() == false honestly.
  */
 class ChromiumContentEngine final : public IBrowserEngine {
 public:
     ChromiumContentEngine() = default;
     ~ChromiumContentEngine() override;
+
+    /**
+     * Validates and binds a versioned prebuilt Chromium/CEF C ABI table.
+     * Returns false without modifying state if abi_version, struct_size, or required
+     * lifecycle callbacks are invalid.
+     */
+    bool attachPrebuiltApi(const NokiaChromiumApiTable* api) noexcept;
+    void detachPrebuiltApi() noexcept;
+    void setHostCallbacks(const NokiaChromiumHostCallbacksV1* callbacks) noexcept;
+    [[nodiscard]] static bool isValidApiTable(const NokiaChromiumApiTable* api) noexcept;
 
     [[nodiscard]] EngineBackendKind backendKind() const noexcept override;
     [[nodiscard]] std::string engineVersionString() const override;
@@ -54,6 +66,12 @@ public:
     void activateNode(int32_t tabId, int32_t nodeId, float normX, float normY) override;
     void setZoomPercent(int32_t tabId, int32_t zoomPercent, int32_t textScalePercent) override;
     void setAppProfile(BrowserAppProfile profile) override;
+    bool attachSurface(void* nativeSurface, int32_t widthPx, int32_t heightPx) override;
+    void detachSurface() override;
+    bool copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx) override;
+    void sendKeyEvent(int32_t tabId, int32_t halKeyCode, bool pressed, bool isLongPress) override;
+    void sendPointerEvent(int32_t tabId, float normX, float normY, int32_t eventKind) override;
+    void clearBrowsingData() override;
 
     [[nodiscard]] BrowserAppProfile appProfile() const noexcept { return appProfile_; }
     [[nodiscard]] const std::vector<std::string>& activeSwitches() const noexcept { return activeSwitches_; }
@@ -68,6 +86,11 @@ private:
         int32_t zoomPercent = 100;
     };
 
+    [[nodiscard]] NokiaChromiumConfigV1 buildConfigV1(const std::string& switchesCsv) const noexcept;
+    [[nodiscard]] std::string joinSwitchesCsv() const;
+
+    const NokiaChromiumApiTable* api_ = nullptr;
+    void* apiCtx_ = nullptr;
     BrowserMemoryPolicy memoryPolicy_{};
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};

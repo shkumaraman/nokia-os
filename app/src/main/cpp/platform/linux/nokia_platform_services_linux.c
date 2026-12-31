@@ -1,5 +1,6 @@
 #include "../../hal/nokia_platform_services.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,6 +16,8 @@ typedef struct LinuxClipboardMemState {
     size_t len;
     bool sensitive;
 } LinuxClipboardMemState;
+
+static pthread_mutex_t g_svc_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static LinuxClipboardMemState g_mem_clip = {NULL, 0u, false};
 static bool g_has_custom_clip = false;
@@ -40,6 +43,7 @@ static NokiaServiceStatus mem_clip_write(void* user_data,
     memcpy(next, utf8_text, byte_len);
     next[byte_len] = '\0';
 
+    pthread_mutex_lock(&g_svc_mu);
     if (g_mem_clip.data != NULL) {
         if (g_mem_clip.sensitive) {
             memset(g_mem_clip.data, 0, g_mem_clip.len);
@@ -49,6 +53,7 @@ static NokiaServiceStatus mem_clip_write(void* user_data,
     g_mem_clip.data = next;
     g_mem_clip.len = byte_len;
     g_mem_clip.sensitive = is_sensitive;
+    pthread_mutex_unlock(&g_svc_mu);
     return NOKIA_SVC_OK;
 }
 
@@ -59,30 +64,38 @@ static NokiaServiceStatus mem_clip_read(void* user_data,
                                         bool* out_is_sensitive) {
     (void)user_data;
     if (out_byte_len == NULL) return NOKIA_SVC_INVALID_ARG;
+    pthread_mutex_lock(&g_svc_mu);
     if (g_mem_clip.data == NULL || g_mem_clip.len == 0u) {
         *out_byte_len = 0u;
         if (out_is_sensitive != NULL) *out_is_sensitive = false;
+        pthread_mutex_unlock(&g_svc_mu);
         return NOKIA_SVC_EMPTY;
     }
     *out_byte_len = g_mem_clip.len;
     if (out_is_sensitive != NULL) *out_is_sensitive = g_mem_clip.sensitive;
     if (out_buf == NULL || buf_cap < g_mem_clip.len) {
+        pthread_mutex_unlock(&g_svc_mu);
         return NOKIA_SVC_TOO_LARGE;
     }
     memcpy(out_buf, g_mem_clip.data, g_mem_clip.len);
     if (buf_cap > g_mem_clip.len) {
         out_buf[g_mem_clip.len] = '\0';
     }
+    pthread_mutex_unlock(&g_svc_mu);
     return NOKIA_SVC_OK;
 }
 
 static bool mem_clip_has_text(void* user_data) {
     (void)user_data;
-    return g_mem_clip.data != NULL && g_mem_clip.len > 0u;
+    pthread_mutex_lock(&g_svc_mu);
+    bool has = g_mem_clip.data != NULL && g_mem_clip.len > 0u;
+    pthread_mutex_unlock(&g_svc_mu);
+    return has;
 }
 
 static NokiaServiceStatus mem_clip_clear(void* user_data) {
     (void)user_data;
+    pthread_mutex_lock(&g_svc_mu);
     if (g_mem_clip.data != NULL) {
         if (g_mem_clip.sensitive) {
             memset(g_mem_clip.data, 0, g_mem_clip.len);
@@ -92,6 +105,7 @@ static NokiaServiceStatus mem_clip_clear(void* user_data) {
     }
     g_mem_clip.len = 0u;
     g_mem_clip.sensitive = false;
+    pthread_mutex_unlock(&g_svc_mu);
     return NOKIA_SVC_OK;
 }
 
@@ -166,40 +180,55 @@ static const NokiaAccessibilityOps g_default_a11y_ops = {
 };
 
 void nokia_linux_clipboard_register_provider(const NokiaClipboardOps* ops) {
+    pthread_mutex_lock(&g_svc_mu);
     if (ops != NULL) {
         g_custom_clip = *ops;
         g_has_custom_clip = true;
     } else {
         g_has_custom_clip = false;
     }
+    pthread_mutex_unlock(&g_svc_mu);
 }
 
 const NokiaClipboardOps* nokia_linux_clipboard_ops(void) {
-    return g_has_custom_clip ? &g_custom_clip : &g_default_mem_clip_ops;
+    pthread_mutex_lock(&g_svc_mu);
+    const NokiaClipboardOps* ops = g_has_custom_clip ? &g_custom_clip : &g_default_mem_clip_ops;
+    pthread_mutex_unlock(&g_svc_mu);
+    return ops;
 }
 
 void nokia_linux_share_register_provider(const NokiaShareOps* ops) {
+    pthread_mutex_lock(&g_svc_mu);
     if (ops != NULL) {
         g_custom_share = *ops;
         g_has_custom_share = true;
     } else {
         g_has_custom_share = false;
     }
+    pthread_mutex_unlock(&g_svc_mu);
 }
 
 const NokiaShareOps* nokia_linux_share_ops(void) {
-    return g_has_custom_share ? &g_custom_share : &g_default_share_ops;
+    pthread_mutex_lock(&g_svc_mu);
+    const NokiaShareOps* ops = g_has_custom_share ? &g_custom_share : &g_default_share_ops;
+    pthread_mutex_unlock(&g_svc_mu);
+    return ops;
 }
 
 void nokia_linux_accessibility_register_provider(const NokiaAccessibilityOps* ops) {
+    pthread_mutex_lock(&g_svc_mu);
     if (ops != NULL) {
         g_custom_a11y = *ops;
         g_has_custom_a11y = true;
     } else {
         g_has_custom_a11y = false;
     }
+    pthread_mutex_unlock(&g_svc_mu);
 }
 
 const NokiaAccessibilityOps* nokia_linux_accessibility_ops(void) {
-    return g_has_custom_a11y ? &g_custom_a11y : &g_default_a11y_ops;
+    pthread_mutex_lock(&g_svc_mu);
+    const NokiaAccessibilityOps* ops = g_has_custom_a11y ? &g_custom_a11y : &g_default_a11y_ops;
+    pthread_mutex_unlock(&g_svc_mu);
+    return ops;
 }

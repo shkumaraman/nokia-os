@@ -3,7 +3,10 @@
 #include "../core/NokiaClipboard.hpp"
 #include "../core/NokiaConnectivityService.hpp"
 #include "../core/NokiaDisplayEngine.hpp"
+#include "../core/NokiaFbIcons.hpp"
 #include "../core/NokiaInputService.hpp"
+#include "../core/NokiaStrings.hpp"
+#include "../core/NokiaLocaleStrings.hpp"
 #include "../core/NokiaOsCore.hpp"
 #include "../core/NokiaProfileService.hpp"
 #include "../core/NokiaRadioService.hpp"
@@ -658,11 +661,11 @@ int main() {
     assert(nokia::NokiaOsCore::calcFormatNumber(std::numeric_limits<double>::quiet_NaN()) == "Error");
 
     // Nokia S40 OS Theme & Wallpaper Service (Pure C++20)
-    assert(nokia::NokiaThemeService::resolveId("midnight_red") == "xpress_red");
-    assert(nokia::NokiaThemeService::resolveId("midnight_slate") == "xpress_red");
-    assert(nokia::NokiaThemeService::resolveId("sunset_amber") == "warm_amber");
-    assert(nokia::NokiaThemeService::resolveId("unknown_theme") == "nokia_blue");
-    assert(nokia::NokiaThemeService::matchingWallpaperId("warm_amber") == "warm_amber");
+    assert(nokia::NokiaThemeService::resolveThemeId("midnight_red") == "xpress_red");
+    assert(nokia::NokiaThemeService::resolveThemeId("midnight_slate") == "xpress_red");
+    assert(nokia::NokiaThemeService::resolveThemeId("sunset_amber") == "warm_amber");
+    assert(nokia::NokiaThemeService::resolveThemeId("unknown_theme") == "nokia_blue");
+    assert(nokia::NokiaThemeService::matchingWallpaperForTheme("warm_amber") == "warm_amber");
     assert(nokia::NokiaThemeService::paletteForId("xpress_red").isDark);
     assert(!nokia::NokiaThemeService::paletteForId("nokia_blue").isDark);
     assert(nokia::NokiaThemeService::isStandbyScrimLight("black"));
@@ -673,15 +676,15 @@ int main() {
     assert(core.themeActiveWallpaperId() == "warm_amber");
 
     // Nokia S40 OS Sound Profile Service (Pure C++20)
-    const auto silentProf = nokia::NokiaProfileService::defaultFor("silent");
+    const auto silentProf = nokia::NokiaProfileService::defaultsFor("silent");
     assert(silentProf.ringVolume == 0 && !silentProf.vibratingAlert && silentProf.ringingType == "Silent");
-    const auto meetingProf = nokia::NokiaProfileService::defaultFor("meeting");
+    const auto meetingProf = nokia::NokiaProfileService::defaultsFor("meeting");
     assert(meetingProf.ringVolume == 1 && meetingProf.vibratingAlert && meetingProf.ringingType == "Beep once");
-    const auto outdoorProf = nokia::NokiaProfileService::defaultFor("outdoor");
+    const auto outdoorProf = nokia::NokiaProfileService::defaultsFor("outdoor");
     assert(outdoorProf.ringVolume == 5 && outdoorProf.keypadToneLevel == 3 && outdoorProf.vibratingAlert);
-    const auto pagerProf = nokia::NokiaProfileService::defaultFor("pager");
+    const auto pagerProf = nokia::NokiaProfileService::defaultsFor("pager");
     assert(pagerProf.ringVolume == 0 && pagerProf.vibratingAlert && pagerProf.warningTones);
-    const auto generalProf = nokia::NokiaProfileService::defaultFor("general");
+    const auto generalProf = nokia::NokiaProfileService::defaultsFor("general");
     assert(generalProf.ringVolume == 3 && generalProf.ringingType == "Ringing");
 
     // Nokia S40 OS Multi-Tap & T9 Input Service (Pure C++20)
@@ -1013,14 +1016,40 @@ int main() {
         // Center pixel of game viewport (x=240, y=300) must match blitted game pixel
         assert(fb[static_cast<size_t>(300 * kW + 240)] == 0xFF0000FFu);
 
-        nokia::NokiaFbRenderState fbHal{};
-        fbHal.mode = 7;
-        fbHal.j2meNativeDemo = true;
-        fbHal.j2meTargetW = 128;
-        fbHal.j2meTargetH = 160;
-        fbHal.j2meTick = 12;
-        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbHal));
-        assert(fb[static_cast<size_t>(260 * kW + 240)] != 0xFF0000FFu);
+        // 6b. Clean blank 12-digit Dialer without header bar, card border, or instructions
+        nokia::NokiaFbRenderState fbDialer{};
+        fbDialer.mode = 3;
+        fbDialer.headerTitle = "";
+        fbDialer.heroStatus = "DIALER";
+        fbDialer.heroValue = "987654321012";
+        fbDialer.screenBgArgb = 0xFFF6F9FEu;
+        fbDialer.textPrimaryArgb = 0xFF0D1D34u;
+        fbDialer.accentArgb = 0xFF1472D4u;
+        fbDialer.softLeft = "Options";
+        fbDialer.softCenter = "Call";
+        fbDialer.softRight = "Clear";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbDialer));
+        const uint32_t expectedDialBg = nokia::NokiaFramebufferRenderer::argbToRgba(0xFFF6F9FEu);
+        // Area immediately below status bar (y=60) must be pure theme canvas background (no Dial header bar or card top border)
+        assert(fb[static_cast<size_t>(60 * kW + 240)] == expectedDialBg);
+        assert(fb[static_cast<size_t>(120 * kW + 24)] == expectedDialBg);
+
+        // 6c. Theme-adaptive Calling screen adapts gradient to theme headerArgb/accentArgb & renders DTMF inline
+        nokia::NokiaFbRenderState fbCallRed{};
+        fbCallRed.mode = 3;
+        fbCallRed.heroDarkSurface = true;
+        fbCallRed.heroStatus = "CONNECTED";
+        fbCallRed.heroValue = "Helpline";
+        fbCallRed.heroSub = "198";
+        fbCallRed.headerArgb = 0xFF7D1121u;
+        fbCallRed.accentArgb = 0xFFE63946u;
+        fbCallRed.rowLabels = {"Time", "DTMF", "SIM"};
+        fbCallRed.rowValues = {"00:12", "14*#890123", "SIM 1"};
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbCallRed));
+        const uint32_t edgeCallPx = fb[static_cast<size_t>(70 * kW + 10)];
+        const uint8_t redCh = static_cast<uint8_t>(edgeCallPx & 0xFFu);
+        const uint8_t blueCh = static_cast<uint8_t>((edgeCallPx >> 16) & 0xFFu);
+        assert(redCh > blueCh);
     }
 
     // 7. Pure C++20 OpenGL ES 3.0 GPU Engine & direct GLES30 JVM binding (zero silent fallback)
@@ -1109,6 +1138,105 @@ int main() {
 
         // OpenGL ES version probe returns non-empty live string or explicit "Unavailable"
         assert(!core.gpuOpenGlVersion().empty());
+    }
+
+    // 9. Pure C++20 26-language UI string table & 26-language multi-tap keypad layouts
+    {
+        assert(nokia::nokiaLocaleCount() == 26u);
+        const char* const kAllLangCodes[26] = {
+            "en", "es", "fr", "de",
+            "as", "bn", "brx", "doi", "gu", "hi", "kn", "ks", "kok",
+            "mai", "ml", "mni", "mr", "ne", "or", "pa", "sa", "sat",
+            "sd", "ta", "te", "ur"
+        };
+        for (const char* code : kAllLangCodes) {
+            const auto& ls = nokia::NokiaOsCore::localeStringsFor(code);
+            assert(ls.code != nullptr && std::string_view(ls.code) == code);
+            const char* const fields[24] = {
+                ls.menu, ls.goTo, ls.names, ls.options, ls.back, ls.select,
+                ls.ok, ls.cancel, ls.exit, ls.clear, ls.messaging, ls.contacts,
+                ls.callRegister, ls.settings, ls.gallery, ls.files, ls.media, ls.camera,
+                ls.organiser, ls.games, ls.applications, ls.web, ls.unlock, ls.keypadLocked
+            };
+            for (const char* f : fields) {
+                assert(f != nullptr && f[0] != '\0');
+            }
+        }
+        // Unknown locale code falls back safely to English
+        assert(std::string_view(nokia::NokiaOsCore::localeStringsFor("zz").code) == "en");
+
+        // Multi-tap keypad layouts and native script badges for all 14 newly added languages
+        const char* const kNewMultiTapCodes[14] = {
+            "as", "bn", "mni", "pa", "gu", "or", "ta", "te", "kn", "ml", "sat", "ur", "ks", "sd"
+        };
+        for (const char* code : kNewMultiTapCodes) {
+            const std::string badge = nokia::NokiaInputService::badgeFor(0, code);
+            assert(!badge.empty());
+            const std::string ch = nokia::NokiaInputService::charForMultiTap('2', 0, 0, code);
+            assert(!ch.empty() && ch != "a" && ch != "A");
+        }
+        // Script-specific character checks
+        assert(nokia::NokiaInputService::charForMultiTap('2', 0, 0, "sat") == "ᱚ");
+        bool hasAssameseRra = false;
+        for (int tap = 0; tap < 12; ++tap) {
+            if (nokia::NokiaInputService::charForMultiTap('8', tap, 0, "as") == "ৰ") {
+                hasAssameseRra = true;
+                break;
+            }
+        }
+        assert(hasAssameseRra);
+        bool hasSindhiKaf = false;
+        for (int tap = 0; tap < 12; ++tap) {
+            if (nokia::NokiaInputService::charForMultiTap('6', tap, 0, "sd") == "ڪ") {
+                hasSindhiKaf = true;
+                break;
+            }
+        }
+        assert(hasSindhiKaf);
+    }
+
+    // 10. Pure C++20 File Manager & Java/Game row icons + glossy storage bar card rendering
+    {
+        constexpr int32_t kW = 480;
+        constexpr int32_t kH = 600;
+        std::vector<uint32_t> fbIcons(static_cast<size_t>(kW * kH), 0xFF000000u);
+        nokia::NokiaFbRenderState fbFm{};
+        fbFm.mode = 1;
+        fbFm.headerTitle = "Files";
+        fbFm.softLeft = "Options";
+        fbFm.softCenter = "Open";
+        fbFm.softRight = "Back";
+        fbFm.selectedIndex = 0;
+        fbFm.rowLabels = { "Phone memory", "Apps & games", "Snake.jar", "Bounce" };
+        fbFm.rowValues = { "12.0 GB / 32.0 GB (20.0 GB free)", "3 items", "64 KB", "128 KB" };
+        fbFm.rowIcons = {
+            static_cast<int32_t>(nokia::NokiaRowIcon::DRIVE_PHONE),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FOLDER_APPS),
+            static_cast<int32_t>(nokia::NokiaRowIcon::FILE_JAVA_CUP),
+            static_cast<int32_t>(nokia::NokiaRowIcon::APP_GAME)
+        };
+        fbFm.rowBarPercents = { 37, -1, -1, -1 };
+        assert(core.uiRenderFramebuffer(fbIcons.data(), kW, kW, kH, fbFm));
+
+        // Verify icon column pixels were drawn with varied colors for each row (not flat fill)
+        size_t distinctIconColors = 0;
+        uint32_t prevCol = fbIcons[static_cast<size_t>(110 * kW + 41)];
+        for (int32_t y = 110; y < 340; y += 6) {
+            const uint32_t px = fbIcons[static_cast<size_t>(y * kW + 41)];
+            if (px != prevCol) {
+                ++distinctIconColors;
+                prevCol = px;
+            }
+        }
+        assert(distinctIconColors > 6u);
+    }
+
+    {
+        assert(nokia::nokiaStringLocaleCount() == 26u);
+        const auto& en = nokia::getNokiaStringTable("en");
+        assert(std::string_view(en.menu) == "Menu");
+        assert(std::string_view(nokia::getNokiaString("hi", nokia::NokiaStringId::Settings)).size() > 0u);
+        assert(std::string_view(nokia::getNokiaString("xx", nokia::NokiaStringId::Menu)) == "Menu");
     }
 
     core.shutdownCleanly();

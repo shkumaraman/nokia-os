@@ -3,14 +3,12 @@ package com.example.engine
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.webkit.CookieManager
-import android.webkit.WebSettings
-import android.webkit.WebStorage
-import android.webkit.WebView
+import com.example.browser.NokiaBrowserFacade
 import java.util.Locale
 
 /**
- * Provides strict HTTPS URL normalization, device User-Agent metadata, and Chromium WebView storage helpers.
+ * Provides strict HTTPS URL normalization, device User-Agent metadata, and OS Chromium
+ * browsing-data clearing helpers without any dependency on Android WebView.
  */
 object BrowserEnvironment {
 
@@ -38,17 +36,12 @@ object BrowserEnvironment {
     }
 
     /**
-     * Returns a compatible mobile User-Agent string without leaking Android UI shells.
+     * Returns a compatible mobile User-Agent string without referencing Android WebView.
      */
-    fun realDeviceUserAgent(context: Context): String {
-        return try {
-            val raw = WebSettings.getDefaultUserAgent(context)
-            raw.replace("; wv)", ")").replace("; wv;", ";").trim()
-        } catch (_: Exception) {
-            val model = Build.MODEL.ifBlank { "Nokia" }
-            val release = Build.VERSION.RELEASE.ifBlank { "14" }
-            "Mozilla/5.0 (Linux; Android $release; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-        }
+    fun realDeviceUserAgent(@Suppress("UNUSED_PARAMETER") context: Context): String {
+        val model = Build.MODEL.ifBlank { "Nokia" }
+        val release = Build.VERSION.RELEASE.ifBlank { "14" }
+        return "Mozilla/5.0 (Linux; Android $release; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 
     /**
@@ -62,39 +55,20 @@ object BrowserEnvironment {
     }
 
     /**
-     * Inspects the embedded WebView rendering engine version.
+     * Reports the active OS Chromium backend status without querying Android WebView.
      */
-    fun engineSummary(context: Context): String {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val pkg = WebView.getCurrentWebViewPackage()
-                if (pkg != null) {
-                    val label = if (pkg.packageName.contains("chrome", ignoreCase = true)) "Nokia Web" else "Nokia Web"
-                    "$label ${pkg.versionName ?: ""}".trim()
-                } else {
-                    "Nokia Web Engine"
-                }
-            } else {
-                "Nokia Web Engine"
-            }
-        } catch (_: Exception) {
-            "Nokia Web Engine"
+    fun engineSummary(@Suppress("UNUSED_PARAMETER") context: Context): String {
+        return if (NokiaBrowserFacade.isChromiumContentApiActive) {
+            "Nokia OS Chromium C ABI"
+        } else {
+            "Chromium Engine Not Bundled"
         }
     }
 
     /**
-     * Clears Chromium WebView cookies, localStorage, IndexedDB, and session storage.
+     * Clears browsing cookies/storage inside the attached OS Chromium backend.
      */
     fun clearChromiumData() {
-        try {
-            val cookies = CookieManager.getInstance()
-            cookies.removeAllCookies(null)
-            cookies.flush()
-        } catch (_: Exception) {
-        }
-        try {
-            WebStorage.getInstance().deleteAllData()
-        } catch (_: Exception) {
-        }
+        NokiaBrowserFacade.clearBrowsingData()
     }
 }

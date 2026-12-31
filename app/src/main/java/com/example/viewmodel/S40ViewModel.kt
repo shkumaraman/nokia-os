@@ -1801,13 +1801,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     ((st.theme.accent.green * 255f).toInt() shl 8) or
                     (st.theme.accent.blue * 255f).toInt()
                 )
-            if (screen.appId == "native_sdk_preview") {
+            val app = j2meApps.value.find { it.id == screen.appId }
+            if (app != null) {
+                val declared = PermissionManager.declaredPermissionsFromManifest(app.jadMeta).toSet()
                 j2meRuntime.startApp(
-                    appId = "native_sdk_preview",
-                    appName = "Native C++ SDK",
-                    midletClass = "NativeDisplayMidlet",
-                    initialRmsJson = "{}",
-                    declaredPermissions = emptySet(),
+                    appId = app.id,
+                    appName = app.name,
+                    midletClass = app.midletClass,
+                    initialRmsJson = app.rmsJson,
+                    declaredPermissions = declared,
                     displayProfile = profile,
                     scaleMode = mode,
                     themeHeaderColor = headerColorInt,
@@ -1815,24 +1817,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 )
                 startJ2meLoop()
             } else {
-                val app = j2meApps.value.find { it.id == screen.appId }
-                if (app != null) {
-                    val declared = PermissionManager.declaredPermissionsFromManifest(app.jadMeta).toSet()
-                    j2meRuntime.startApp(
-                        appId = app.id,
-                        appName = app.name,
-                        midletClass = app.midletClass,
-                        initialRmsJson = app.rmsJson,
-                        declaredPermissions = declared,
-                        displayProfile = profile,
-                        scaleMode = mode,
-                        themeHeaderColor = headerColorInt,
-                        themeAccentColor = accentColorInt
-                    )
-                    startJ2meLoop()
-                } else {
-                    j2meRuntime.destroyApp()
-                }
+                j2meRuntime.destroyApp()
             }
         }
     }
@@ -4691,38 +4676,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         })
                     }
                 }
-                if (cur.dtmfBuffer.isNotEmpty()) {
-                    add(ContextOption("clear_dtmf", "Clear DTMF") {
-                        _inCall.value = _inCall.value?.copy(dtmfBuffer = "")
-                    })
-                }
-                add(ContextOption("dtmf", "Send DTMF") {
-                    showDialog(
-                        S40Dialog(
-                            title = "Send DTMF",
-                            message = "Enter tones (0-9, *, #):",
-                            isInput = true,
-                            isNumeric = true,
-                            inputLabel = "DTMF",
-                            inputInitial = "",
-                            onConfirmText = { tones ->
-                                if (tones.isNotBlank()) {
-                                    val curCall = _inCall.value
-                                    if (curCall != null) {
-                                        var buf = curCall.dtmfBuffer
-                                        for (ch in tones) {
-                                            if (NokiaNativeBridge.telIsValidDtmfChar(ch)) {
-                                                buf = NokiaNativeBridge.telAppendDtmfDigit(buf, ch)
-                                            }
-                                        }
-                                        _inCall.value = curCall.copy(dtmfBuffer = buf)
-                                    }
-                                    showToast("Sent DTMF: $tones")
-                                }
-                            }
-                        )
-                    )
-                })
                 if (hasMulti) {
                     add(ContextOption("end_active", "End active call") { endActiveCallLeg() })
                 }
@@ -6547,7 +6500,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                     if (bytes.size > 16 * 1024 * 1024) return@runCatching null
                     val guessedName = if (safeName == "download" || safeName == "download.bin") {
-                        android.webkit.URLUtil.guessFileName("download", null, resolvedMime)
+                        FileStorageEngine.guessFileName("download", null, resolvedMime)
                     } else safeName
                     val folder = FileStorageEngine.inferFolder(guessedName, resolvedMime)
                     val dir = FileStorageEngine.folderDir(ctx, folder)
@@ -6613,9 +6566,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val effectiveUa = userAgent.ifBlank { com.example.engine.BrowserEnvironment.realDeviceUserAgent(ctx) }
-                val cookies = runCatching {
-                    android.webkit.CookieManager.getInstance().getCookie(rawUrl).orEmpty()
-                }.getOrDefault("")
                 val client = okhttp3.OkHttpClient.Builder()
                     .followRedirects(true)
                     .followSslRedirects(true)
@@ -6626,7 +6576,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     .url(rawUrl)
                     .header("User-Agent", effectiveUa)
                     .header("Accept", "*/*")
-                if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
                 if (referer.startsWith("https://", ignoreCase = true) || referer.startsWith("http://", ignoreCase = true)) {
                     reqBuilder.header("Referer", referer)
                 }
@@ -6647,7 +6596,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         ?.takeIf { it.isNotBlank() } ?: safeMime
                     val cd = resp.header("Content-Disposition")
                     val finalName = if (!cd.isNullOrBlank() || safeName == "download.bin" || safeName == "download") {
-                        android.webkit.URLUtil.guessFileName(resp.request.url.toString(), cd, resolvedMime)
+                        FileStorageEngine.guessFileName(resp.request.url.toString(), cd, resolvedMime)
                             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
                             .ifBlank { safeName }
                     } else safeName
@@ -6732,7 +6681,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("No downloadable link")
             return
         }
-        val guessed = android.webkit.URLUtil.guessFileName(
+        val guessed = FileStorageEngine.guessFileName(
             clean,
             null,
             null
@@ -6798,11 +6747,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun clearBrowserCache() {
-        runCatching {
-            android.webkit.WebStorage.getInstance().deleteAllData()
-            android.webkit.CookieManager.getInstance().removeAllCookies(null)
-            android.webkit.CookieManager.getInstance().flush()
-        }
+        com.example.browser.NokiaBrowserFacade.clearBrowsingData()
         setSetting("packet_data_kb", "0")
         showToast("Browser cache & cookies cleared")
     }
@@ -7099,6 +7044,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else {
             repository.addFile(updated.copy(id = 0L))
         }
+        val clip = _fileClipboard.value
+        val normFolder = FileStorageEngine.sanitizeFolderPath(file.folder)
+        val oldRel = FileStorageEngine.relPathForDiskFile(ctx, file.resourceKey, file.storage.ifBlank { "Phone" })
+            ?: if (normFolder.isEmpty()) file.name else "$normFolder/${file.name}"
+        if (clip.hasItem && !clip.isDirectory && storageMatches(clip.storage, file.storage) && clip.relPath == oldRel) {
+            clearFileClipboard()
+        }
         _storageRevision.value++
         showToast("Renamed to $finalName")
     }
@@ -7112,7 +7064,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val srcStorage = file.storage.ifBlank { "Phone" }
         val dstStorage = if (targetStorage == "MemoryCard") "MemoryCard" else "Phone"
         val curFolder = FileStorageEngine.sanitizeFolderPath(file.folder)
-        if (curFolder == normFolder && srcStorage == dstStorage) {
+        if (curFolder == normFolder && storageMatches(srcStorage, dstStorage)) {
             showToast("Already in ${if (normFolder.isEmpty()) "root" else FileStorageEngine.folderDisplayName(normFolder)}")
             return@launch
         }
@@ -7141,6 +7093,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             repository.updateFile(updated)
         } else {
             repository.addFile(updated.copy(id = 0L))
+        }
+        val clip = _fileClipboard.value
+        val oldRel = FileStorageEngine.relPathForDiskFile(ctx, file.resourceKey, srcStorage)
+            ?: if (curFolder.isEmpty()) file.name else "$curFolder/${file.name}"
+        if (clip.hasItem && !clip.isDirectory && storageMatches(clip.storage, srcStorage) && clip.relPath == oldRel) {
+            clearFileClipboard()
         }
         _storageRevision.value++
         val destLabel = if (normFolder.isEmpty()) (if (dstStorage == "MemoryCard") "SD card" else "Phone memory") else FileStorageEngine.folderDisplayName(normFolder)
@@ -7358,7 +7316,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val fNorm = FileStorageEngine.sanitizeFolderPath(f.folder)
             val fRel = FileStorageEngine.relPathForDiskFile(ctx, f.resourceKey, fStorage)
                 ?: if (fNorm.isEmpty()) f.name else "$fNorm/${f.name}"
-            fStorage == clip.storage && fRel == clip.relPath
+            storageMatches(fStorage, clip.storage) && fRel == clip.relPath
         }
         if (clip.op == NokiaNativeBridge.FileClipboardOp.MOVE) {
             if (srcFile != null) {
@@ -8926,10 +8884,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 })
                 val snap = j2meRuntime.snapshot.value
                 val vmUi = j2meRuntime.vmUiState.value
-                val isNativeDemo = appId == "native_sdk_preview" || snap.midletClass == "NativeDisplayMidlet"
-                val hasActiveSession = (isNativeDemo && snap.state != MidletState.DESTROYED && snap.state != MidletState.IDLE) ||
-                    j2meRuntime.isRealJarVmActive
-                if (hasActiveSession) {
+                if (j2meRuntime.isRealJarVmActive) {
                     val isPaused = snap.state == MidletState.PAUSED || vmUi.paused
                     if (isPaused) {
                         add(ContextOption("resume", "Resume") { j2meRuntime.resumeApp() })
@@ -8937,32 +8892,30 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
                     }
                 }
-                if (!isNativeDemo) {
-                    add(ContextOption("diag", "VM diagnostics") {
-                        val curUi = j2meRuntime.vmUiState.value
-                        val modeLabel = when {
-                            curUi.errorText != null -> "Error"
-                            curUi.isLoading -> "Loading"
-                            curUi.isLcduiScreen && curUi.lcduiItems.isNotEmpty() -> "LCDUI List (C++ mode=1)"
-                            curUi.isLcduiScreen -> "LCDUI Screen (C++ mode=2)"
-                            curUi.running -> "Canvas (C++ mode=7)"
-                            else -> "Idle / No JAR"
-                        }
-                        val apiSummary = if (curUi.unsupportedApis.isEmpty()) {
-                            "Unsupported APIs: 0"
-                        } else {
-                            "Unsupported APIs (${curUi.unsupportedApis.size}):\n" +
-                                curUi.unsupportedApis.take(5).joinToString("\n")
-                        }
-                        showDialog(
-                            S40Dialog(
-                                title = "VM diagnostics",
-                                message = "Engine: C++20 NokiaJvmInterpreter\nMode: $modeLabel\nSteps: ${curUi.totalStepsExecuted}\n$apiSummary"
-                            )
+                add(ContextOption("diag", "VM diagnostics") {
+                    val curUi = j2meRuntime.vmUiState.value
+                    val modeLabel = when {
+                        curUi.errorText != null -> "Error"
+                        curUi.isLoading -> "Loading"
+                        curUi.isLcduiScreen && curUi.lcduiItems.isNotEmpty() -> "LCDUI List"
+                        curUi.isLcduiScreen -> "LCDUI Screen"
+                        curUi.running -> "Canvas (C++ Framebuffer)"
+                        else -> "Idle / No JAR"
+                    }
+                    val apiSummary = if (curUi.unsupportedApis.isEmpty()) {
+                        "Unsupported APIs: 0"
+                    } else {
+                        "Unsupported APIs (${curUi.unsupportedApis.size}):\n" +
+                            curUi.unsupportedApis.take(5).joinToString("\n")
+                    }
+                    showDialog(
+                        S40Dialog(
+                            title = "VM diagnostics",
+                            message = "Engine: C++20 NokiaJvmInterpreter\nMode: $modeLabel\nSteps: ${curUi.totalStepsExecuted}\n$apiSummary"
                         )
-                    })
-                    add(ContextOption("perms", "Permissions") { navigateTo(S40Screen.AppPermissionDetail(appId)) })
-                }
+                    )
+                })
+                add(ContextOption("perms", "Permissions") { navigateTo(S40Screen.AppPermissionDetail(appId)) })
                 add(ContextOption("exit", "Exit") { navigateBack() })
             }
         )
