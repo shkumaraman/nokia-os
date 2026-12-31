@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -92,6 +94,8 @@ class MainActivity : ComponentActivity() {
                     suppressSystemIme()
                 }
 
+                var endPowerLongPressTriggered by remember { mutableStateOf(false) }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -108,14 +112,30 @@ class MainActivity : ComponentActivity() {
                                             mapped == S40Key.DPAD_DOWN ||
                                             mapped == S40Key.DPAD_LEFT ||
                                             mapped == S40Key.DPAD_RIGHT
-                                        when {
-                                            event.nativeKeyEvent.isLongPress -> viewModel.onKeyLongPress(mapped, isRepeat = repeat > 1)
-                                            isDirectional && repeat >= 4 && repeat % 2 == 0 -> viewModel.onKeyLongPress(mapped, isRepeat = true)
-                                            repeat == 0 -> viewModel.onKeyPress(mapped)
+                                        if (mapped == S40Key.END_POWER) {
+                                            when {
+                                                repeat == 0 -> endPowerLongPressTriggered = false
+                                                event.nativeKeyEvent.isLongPress || repeat >= 6 || endPowerLongPressTriggered -> {
+                                                    viewModel.onKeyLongPress(mapped, isRepeat = endPowerLongPressTriggered)
+                                                    endPowerLongPressTriggered = true
+                                                }
+                                            }
+                                        } else {
+                                            when {
+                                                event.nativeKeyEvent.isLongPress -> viewModel.onKeyLongPress(mapped, isRepeat = repeat > 1)
+                                                isDirectional && repeat >= 4 && repeat % 2 == 0 -> viewModel.onKeyLongPress(mapped, isRepeat = true)
+                                                repeat == 0 -> viewModel.onKeyPress(mapped)
+                                            }
                                         }
                                         true
                                     }
                                     KeyEventType.KeyUp -> {
+                                        if (mapped == S40Key.END_POWER) {
+                                            if (!endPowerLongPressTriggered) {
+                                                viewModel.onKeyPress(mapped)
+                                            }
+                                            endPowerLongPressTriggered = false
+                                        }
                                         viewModel.onKeyRelease(mapped)
                                         true
                                     }

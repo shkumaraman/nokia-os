@@ -993,13 +993,21 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeFsGetClipboard(
 ) {
     const auto clip = osCore().fsClipboard();
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(5, strCls, nullptr);
     if (arr != nullptr) {
-        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(static_cast<int>(clip.op))));
-        env->SetObjectArrayElement(arr, 1, toJString(env, clip.sourceVolume == nokia::NokiaStorageVolume::MEMORY_CARD ? "MemoryCard" : "Phone"));
-        env->SetObjectArrayElement(arr, 2, toJString(env, clip.sourceRelPath));
-        env->SetObjectArrayElement(arr, 3, toJString(env, clip.displayName));
-        env->SetObjectArrayElement(arr, 4, toJString(env, clip.isDirectory ? "1" : "0"));
+        const std::string fields[5] = {
+            std::to_string(static_cast<int>(clip.op)),
+            clip.sourceVolume == nokia::NokiaStorageVolume::MEMORY_CARD ? "MemoryCard" : "Phone",
+            clip.sourceRelPath,
+            clip.displayName,
+            clip.isDirectory ? "1" : "0"
+        };
+        for (jsize i = 0; i < 5; ++i) {
+            jstring s = toJString(env, fields[i]);
+            env->SetObjectArrayElement(arr, i, s);
+            env->DeleteLocalRef(s);
+        }
     }
     return arr;
 }
@@ -1112,12 +1120,20 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeTelParseMmi(
 ) {
     const auto cmd = nokia::NokiaOsCore::telParseMmiCommand(fromJString(env, rawCode));
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(4, strCls, nullptr);
     if (arr != nullptr) {
-        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(static_cast<int>(cmd.type))));
-        env->SetObjectArrayElement(arr, 1, toJString(env, cmd.arg1));
-        env->SetObjectArrayElement(arr, 2, toJString(env, cmd.arg2));
-        env->SetObjectArrayElement(arr, 3, toJString(env, cmd.arg3));
+        const std::string fields[4] = {
+            std::to_string(static_cast<int>(cmd.type)),
+            cmd.arg1,
+            cmd.arg2,
+            cmd.arg3
+        };
+        for (jsize i = 0; i < 4; ++i) {
+            jstring s = toJString(env, fields[i]);
+            env->SetObjectArrayElement(arr, i, s);
+            env->DeleteLocalRef(s);
+        }
     }
     return arr;
 }
@@ -1368,6 +1384,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeJvmArgTypes(
 ) {
     const auto args = nokia::NokiaOsCore::jvmMethodArgTypes(fromJString(env, descriptor));
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(args.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < args.size(); ++i) {
@@ -1770,6 +1787,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeProfileDefaults(
         d.warningTones ? "1" : "0"
     };
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(7, strCls, nullptr);
     if (arr != nullptr) {
         for (jsize i = 0; i < 7; ++i) {
@@ -1879,6 +1897,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputT9Candidates(
 ) {
     const auto list = nokia::NokiaOsCore::inputT9Candidates(fromJString(env, digits));
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < list.size(); ++i) {
@@ -1916,6 +1935,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputEmojiPalette(
 ) {
     const auto& list = nokia::NokiaOsCore::inputEmojiPalette();
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < list.size(); ++i) {
@@ -1934,6 +1954,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInputSymbolPalette(
 ) {
     const auto& list = nokia::NokiaOsCore::inputSymbolPalette();
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
     if (arr != nullptr) {
         for (size_t i = 0; i < list.size(); ++i) {
@@ -2489,17 +2510,25 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSyncState(
 
 static jobjectArray packAlertRecordToStringArray(JNIEnv* env, const nokia::EmergencyAlertRecord& rec) {
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     jobjectArray arr = env->NewObjectArray(8, strCls, nullptr);
     if (arr != nullptr) {
-        env->SetObjectArrayElement(arr, 0, toJString(env, std::to_string(rec.id)));
-        env->SetObjectArrayElement(arr, 1, toJString(env, std::to_string(rec.channelId)));
         const int32_t catId = static_cast<int32_t>(rec.category);
-        env->SetObjectArrayElement(arr, 2, toJString(env, std::to_string(catId)));
-        env->SetObjectArrayElement(arr, 3, toJString(env, nokia::NokiaOsCore::alertCategoryLabel(catId)));
-        env->SetObjectArrayElement(arr, 4, toJString(env, rec.title));
-        env->SetObjectArrayElement(arr, 5, toJString(env, rec.body));
-        env->SetObjectArrayElement(arr, 6, toJString(env, std::to_string(rec.timestampMs)));
-        env->SetObjectArrayElement(arr, 7, toJString(env, rec.acknowledged ? "1" : "0"));
+        const std::string fields[8] = {
+            std::to_string(rec.id),
+            std::to_string(rec.channelId),
+            std::to_string(catId),
+            nokia::NokiaOsCore::alertCategoryLabel(catId),
+            rec.title,
+            rec.body,
+            std::to_string(rec.timestampMs),
+            rec.acknowledged ? "1" : "0"
+        };
+        for (jsize i = 0; i < 8; ++i) {
+            jstring s = toJString(env, fields[i]);
+            env->SetObjectArrayElement(arr, i, s);
+            env->DeleteLocalRef(s);
+        }
     }
     return arr;
 }
@@ -2644,6 +2673,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeAlertHistoryFields(
 ) {
     const auto list = osCore().alertHistory();
     jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
     const size_t n = list.size();
     jobjectArray arr = env->NewObjectArray(static_cast<jsize>(n * 8u), strCls, nullptr);
     if (arr != nullptr) {
@@ -2686,6 +2716,585 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeAlertClearHistory(
     jobject /* thiz */
 ) {
     osCore().alertClearHistory();
+}
+
+// ==================== Pure C++20 UI Navigation & State Engine (Phase 1) ====================
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiResetToStandby(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().uiResetToStandby();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiPushScreen(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring routeKey,
+    jstring title,
+    jstring leftSoft,
+    jstring centerSoft,
+    jstring rightSoft,
+    jint itemCount,
+    jint initialIndex
+) {
+    osCore().uiPushScreen(
+        fromJString(env, routeKey),
+        fromJString(env, title),
+        fromJString(env, leftSoft),
+        fromJString(env, centerSoft),
+        fromJString(env, rightSoft),
+        static_cast<int32_t>(itemCount),
+        static_cast<int32_t>(initialIndex)
+    );
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiReplaceTop(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring routeKey,
+    jstring title,
+    jstring leftSoft,
+    jstring centerSoft,
+    jstring rightSoft,
+    jint itemCount,
+    jint initialIndex
+) {
+    osCore().uiReplaceTop(
+        fromJString(env, routeKey),
+        fromJString(env, title),
+        fromJString(env, leftSoft),
+        fromJString(env, centerSoft),
+        fromJString(env, rightSoft),
+        static_cast<int32_t>(itemCount),
+        static_cast<int32_t>(initialIndex)
+    );
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiPopBack(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().uiPopBack() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiPopToStandby(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().uiPopToStandby();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiSetSelectedIndex(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint index
+) {
+    osCore().uiSetSelectedIndex(static_cast<int32_t>(index));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiSetItemCount(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint count
+) {
+    osCore().uiSetItemCount(static_cast<int32_t>(count));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiSetMainMenuGridMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean isGrid
+) {
+    osCore().uiSetMainMenuGridMode(isGrid == JNI_TRUE);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiMoveSelection(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint delta,
+    jint itemCount,
+    jboolean wrap
+) {
+    return static_cast<jint>(osCore().uiMoveSelection(
+        static_cast<int32_t>(delta),
+        static_cast<int32_t>(itemCount),
+        wrap == JNI_TRUE
+    ));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiMoveGrid3(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint currentIdx,
+    jint size,
+    jint keyCode
+) {
+    return static_cast<jint>(nokia::NokiaOsCore::uiMoveGrid3(
+        static_cast<int32_t>(currentIdx),
+        static_cast<int32_t>(size),
+        static_cast<int32_t>(keyCode)
+    ));
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiHandleKey(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint keyCode,
+    jint itemCount
+) {
+    const auto res = osCore().uiHandleKey(
+        static_cast<int32_t>(keyCode),
+        static_cast<int32_t>(itemCount)
+    );
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
+    if (arr != nullptr) {
+        jstring s0 = toJString(env, std::to_string(static_cast<int32_t>(res.type)));
+        jstring s1 = toJString(env, std::to_string(res.selectedIndex));
+        jstring s2 = toJString(env, res.targetRoute);
+        env->SetObjectArrayElement(arr, 0, s0);
+        env->SetObjectArrayElement(arr, 1, s1);
+        env->SetObjectArrayElement(arr, 2, s2);
+        env->DeleteLocalRef(s0);
+        env->DeleteLocalRef(s1);
+        env->DeleteLocalRef(s2);
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCurrentRoute(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().uiCurrentRoute());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCurrentTitle(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().uiCurrentTitle());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCurrentSelectedIndex(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiCurrentSelectedIndex());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCurrentItemCount(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiCurrentItemCount());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiBackstackDepth(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiBackstackDepth());
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCurrentSoftkeys(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto sk = osCore().uiCurrentSoftkeys();
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
+    if (arr != nullptr) {
+        jstring s0 = toJString(env, sk.left);
+        jstring s1 = toJString(env, sk.center);
+        jstring s2 = toJString(env, sk.right);
+        env->SetObjectArrayElement(arr, 0, s0);
+        env->SetObjectArrayElement(arr, 1, s1);
+        env->SetObjectArrayElement(arr, 2, s2);
+        env->DeleteLocalRef(s0);
+        env->DeleteLocalRef(s1);
+        env->DeleteLocalRef(s2);
+    }
+    return arr;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiBackstackRoutes(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto routes = osCore().uiBackstackRoutes();
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(routes.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < routes.size(); ++i) {
+            jstring s = toJString(env, routes[i]);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiMainMenuRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiMainMenuRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiSettingsHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiSettingsHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiStatusSummary(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().uiStatusSummary());
+}
+
+// ==================== Phase 2: Overlays, Messages, Call Register, Profiles ====================
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiOpenContextMenu(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint itemCount,
+    jint initialIndex
+) {
+    osCore().uiOpenContextMenu(static_cast<int32_t>(itemCount), static_cast<int32_t>(initialIndex));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCloseContextMenu(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().uiCloseContextMenu();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiOpenDialog(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jboolean isConfirm,
+    jboolean confirmOnRight,
+    jstring title
+) {
+    osCore().uiOpenDialog(isConfirm == JNI_TRUE, confirmOnRight == JNI_TRUE, fromJString(env, title));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCloseDialog(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().uiCloseDialog();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiActiveOverlay(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiActiveOverlay());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiContextMenuIndex(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiContextMenuIndex());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiContextMenuCount(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().uiContextMenuCount());
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiHandleOverlayKey(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint keyCode
+) {
+    const auto res = osCore().uiHandleOverlayKey(static_cast<int32_t>(keyCode));
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
+    if (arr != nullptr) {
+        jstring s0 = toJString(env, std::to_string(static_cast<int32_t>(res.type)));
+        jstring s1 = toJString(env, std::to_string(res.selectedIndex));
+        jstring s2 = toJString(env, res.targetRoute);
+        env->SetObjectArrayElement(arr, 0, s0);
+        env->SetObjectArrayElement(arr, 1, s1);
+        env->SetObjectArrayElement(arr, 2, s2);
+        env->DeleteLocalRef(s0);
+        env->DeleteLocalRef(s1);
+        env->DeleteLocalRef(s2);
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiMessagingHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiMessagingHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiCallRegisterHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiCallRegisterHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiProfileIdForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiProfileIdForIndex(static_cast<int32_t>(index)));
+}
+
+// ==================== Phase 3: Media, Organiser, Browser & Shortcuts Hubs ====================
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiMediaHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiMediaHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiOrganiserHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiOrganiserHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiWebHomeRouteForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiWebHomeRouteForIndex(static_cast<int32_t>(index)));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiShortcutIdForIndex(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint index
+) {
+    return toJString(env, nokia::NokiaOsCore::uiShortcutIdForIndex(static_cast<int32_t>(index)));
+}
+
+// ==================== Pure C++20 Pixel Framebuffer UI Renderer ====================
+
+static std::vector<std::string> fromJStringArray(JNIEnv* env, jobjectArray arr) {
+    std::vector<std::string> out;
+    if (env == nullptr || arr == nullptr) return out;
+    const jsize len = env->GetArrayLength(arr);
+    if (len <= 0) return out;
+    out.reserve(static_cast<size_t>(len));
+    for (jsize i = 0; i < len; ++i) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+        out.push_back(fromJString(env, item));
+        if (item != nullptr) {
+            env->DeleteLocalRef(item);
+        }
+    }
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap,
+    jint accentArgb,
+    jint headerArgb,
+    jint screenBgArgb,
+    jint textPrimaryArgb,
+    jint textSecondaryArgb,
+    jstring clockText,
+    jstring dateText,
+    jstring operatorName,
+    jstring profileLabel,
+    jint signalBars,
+    jint batteryPercent,
+    jboolean charging,
+    jboolean silent,
+    jboolean torchOn,
+    jint unreadCount,
+    jint mode,
+    jstring headerTitle,
+    jstring headerBadge,
+    jstring softLeft,
+    jstring softCenter,
+    jstring softRight,
+    jint selectedIndex,
+    jint activeRowIndex,
+    jboolean showRadioDots,
+    jboolean showMainMenuIcons,
+    jobjectArray rowLabels,
+    jobjectArray rowValues,
+    jobjectArray contextLabels,
+    jstring bodyText,
+    jstring dialogMessage,
+    jstring heroValue,
+    jstring heroSub,
+    jstring heroStatus,
+    jboolean heroDarkSurface,
+    jintArray extraInts,
+    jobject j2meBitmap
+) {
+    if (bitmap == nullptr) return JNI_FALSE;
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        return JNI_FALSE;
+    }
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || pixels == nullptr) {
+        return JNI_FALSE;
+    }
+
+    nokia::NokiaFbRenderState state;
+    state.accentArgb = static_cast<uint32_t>(accentArgb);
+    state.headerArgb = static_cast<uint32_t>(headerArgb);
+    state.screenBgArgb = static_cast<uint32_t>(screenBgArgb);
+    state.textPrimaryArgb = static_cast<uint32_t>(textPrimaryArgb);
+    state.textSecondaryArgb = static_cast<uint32_t>(textSecondaryArgb);
+    state.clockText = fromJString(env, clockText);
+    state.dateText = fromJString(env, dateText);
+    state.operatorName = fromJString(env, operatorName);
+    state.profileLabel = fromJString(env, profileLabel);
+    state.signalBars = static_cast<int32_t>(signalBars);
+    state.batteryPercent = static_cast<int32_t>(batteryPercent);
+    state.charging = (charging == JNI_TRUE);
+    state.silent = (silent == JNI_TRUE);
+    state.torchOn = (torchOn == JNI_TRUE);
+    state.unreadCount = static_cast<int32_t>(unreadCount);
+    state.mode = static_cast<int32_t>(mode);
+    state.headerTitle = fromJString(env, headerTitle);
+    state.headerBadge = fromJString(env, headerBadge);
+    state.softLeft = fromJString(env, softLeft);
+    state.softCenter = fromJString(env, softCenter);
+    state.softRight = fromJString(env, softRight);
+    state.selectedIndex = static_cast<int32_t>(selectedIndex);
+    state.activeRowIndex = static_cast<int32_t>(activeRowIndex);
+    state.showRadioDots = (showRadioDots == JNI_TRUE);
+    state.showMainMenuIcons = (showMainMenuIcons == JNI_TRUE);
+    state.rowLabels = fromJStringArray(env, rowLabels);
+    state.rowValues = fromJStringArray(env, rowValues);
+    state.contextLabels = fromJStringArray(env, contextLabels);
+    state.bodyText = fromJString(env, bodyText);
+    state.dialogMessage = fromJString(env, dialogMessage);
+    state.heroValue = fromJString(env, heroValue);
+    state.heroSub = fromJString(env, heroSub);
+    state.heroStatus = fromJString(env, heroStatus);
+    state.heroDarkSurface = (heroDarkSurface == JNI_TRUE);
+    if (extraInts != nullptr) {
+        const jsize len = env->GetArrayLength(extraInts);
+        if (len > 0) {
+            jint buf[12]{-1, 0, 2026, 0, 1, 0, 0, 0, 0, 128, 160, 0};
+            const jsize copyLen = len < 12 ? len : 12;
+            env->GetIntArrayRegion(extraInts, 0, copyLen, buf);
+            state.heroProgress = static_cast<int32_t>(buf[0]);
+            state.heroBars = static_cast<int32_t>(buf[1]);
+            state.calYear = static_cast<int32_t>(buf[2]);
+            state.calMonth = static_cast<int32_t>(buf[3]);
+            state.calSelectedDay = static_cast<int32_t>(buf[4]);
+            state.calTodayDay = static_cast<int32_t>(buf[5]);
+            state.calEventMask = static_cast<uint32_t>(buf[6]);
+            state.j2meNativeDemo = (buf[7] != 0);
+            state.j2meScaleMode = static_cast<int32_t>(buf[8]);
+            state.j2meTargetW = static_cast<int32_t>(buf[9]);
+            state.j2meTargetH = static_cast<int32_t>(buf[10]);
+            state.j2meTick = static_cast<int32_t>(buf[11]);
+        }
+    }
+
+    bool j2meLocked = false;
+    if (j2meBitmap != nullptr) {
+        AndroidBitmapInfo jInfo{};
+        void* jPixels = nullptr;
+        if (AndroidBitmap_getInfo(env, j2meBitmap, &jInfo) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            jInfo.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+            jInfo.width > 0 &&
+            jInfo.height > 0 &&
+            AndroidBitmap_lockPixels(env, j2meBitmap, &jPixels) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            jPixels != nullptr) {
+            j2meLocked = true;
+            state.j2mePixels = static_cast<const uint32_t*>(jPixels);
+            state.j2meStridePx = static_cast<int32_t>(jInfo.stride / 4U);
+            state.j2meWidth = static_cast<int32_t>(jInfo.width);
+            state.j2meHeight = static_cast<int32_t>(jInfo.height);
+        }
+    }
+
+    const int32_t stridePx = static_cast<int32_t>(info.stride / 4U);
+    const bool ok = osCore().uiRenderFramebuffer(
+        static_cast<uint32_t*>(pixels),
+        stridePx,
+        static_cast<int32_t>(info.width),
+        static_cast<int32_t>(info.height),
+        state
+    );
+    if (j2meLocked) {
+        AndroidBitmap_unlockPixels(env, j2meBitmap);
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

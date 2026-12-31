@@ -20,6 +20,8 @@
 #include "NokiaSettingsService.hpp"
 #include "NokiaEmergencyAlertService.hpp"
 #include "NokiaAccessibility.hpp"
+#include "NokiaUiEngine.hpp"
+#include "NokiaFramebufferRenderer.hpp"
 #include "NokiaJvmCore.hpp"
 #include "NokiaJvmInterpreter.hpp"
 #include "../hal/nokia_hal.h"
@@ -465,6 +467,76 @@ public:
         int32_t tick
     );
 
+    // Pure C++20 UI Navigation & State Engine (Phase 1)
+    void uiResetToStandby();
+    void uiPushScreen(
+        const std::string& routeKey,
+        const std::string& title = "",
+        const std::string& leftSoft = "",
+        const std::string& centerSoft = "",
+        const std::string& rightSoft = "Back",
+        int32_t itemCount = 0,
+        int32_t initialIndex = 0
+    );
+    void uiReplaceTop(
+        const std::string& routeKey,
+        const std::string& title = "",
+        const std::string& leftSoft = "",
+        const std::string& centerSoft = "",
+        const std::string& rightSoft = "Back",
+        int32_t itemCount = 0,
+        int32_t initialIndex = 0
+    );
+    bool uiPopBack();
+    void uiPopToStandby();
+    void uiSetSelectedIndex(int32_t index);
+    void uiSetItemCount(int32_t count);
+    void uiSetMainMenuGridMode(bool isGrid);
+    void uiOpenContextMenu(int32_t itemCount, int32_t initialIndex = 0);
+    void uiCloseContextMenu();
+    void uiOpenDialog(bool isConfirm, bool confirmOnRight, const std::string& title = "");
+    void uiCloseDialog();
+    [[nodiscard]] int32_t uiActiveOverlay() const;
+    [[nodiscard]] int32_t uiContextMenuIndex() const;
+    [[nodiscard]] int32_t uiContextMenuCount() const;
+    int32_t uiMoveSelection(int32_t delta, int32_t itemCount, bool wrap = true);
+    [[nodiscard]] static int32_t uiMoveGrid3(int32_t currentIdx, int32_t size, int32_t keyCode) noexcept;
+    [[nodiscard]] NokiaUiActionResult uiHandleKey(int32_t keyCode, int32_t itemCount);
+    [[nodiscard]] NokiaUiActionResult uiHandleOverlayKey(int32_t keyCode);
+    [[nodiscard]] std::string uiCurrentRoute() const;
+    [[nodiscard]] std::string uiCurrentTitle() const;
+    [[nodiscard]] int32_t uiCurrentSelectedIndex() const;
+    [[nodiscard]] int32_t uiCurrentItemCount() const;
+    [[nodiscard]] int32_t uiBackstackDepth() const;
+    [[nodiscard]] NokiaUiSoftkeys uiCurrentSoftkeys() const;
+    [[nodiscard]] std::vector<std::string> uiBackstackRoutes() const;
+    [[nodiscard]] static int32_t uiMainMenuItemCount() noexcept;
+    [[nodiscard]] static std::string uiMainMenuRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiSettingsHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiSettingsHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiMessagingHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiMessagingHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiCallRegisterHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiCallRegisterHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiProfilesItemCount() noexcept;
+    [[nodiscard]] static std::string uiProfileIdForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiMediaHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiMediaHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiOrganiserHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiOrganiserHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiWebHomeItemCount() noexcept;
+    [[nodiscard]] static std::string uiWebHomeRouteForIndex(int32_t index);
+    [[nodiscard]] static int32_t uiShortcutsItemCount() noexcept;
+    [[nodiscard]] static std::string uiShortcutIdForIndex(int32_t index);
+    [[nodiscard]] std::string uiStatusSummary() const;
+    bool uiRenderFramebuffer(
+        uint32_t* pixels,
+        int32_t stridePx,
+        int32_t width,
+        int32_t height,
+        const NokiaFbRenderState& state
+    ) const;
+
     [[nodiscard]] std::string telemetrySummary() const;
 
 private:
@@ -487,6 +559,7 @@ private:
     NokiaSettingsService settingsService_{};
     NokiaEmergencyAlertService emergencyAlertService_{};
     NokiaAccessibility accessibilityService_{};
+    NokiaUiEngine uiEngine_{};
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
     NokiaBootMode activeBootMode_ = NokiaBootMode::NORMAL;
     uint32_t bootFailureCount_ = 0;

@@ -552,6 +552,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     init {
         NokiaNativeBridge.initialize()
+        NokiaNativeBridge.uiResetToStandby()
+        NokiaNativeBridge.uiSetMainMenuGridMode(settings.value.menuLayout == "grid")
         NokiaNativeBridge.musicResetSessionDefaults()
         soundEngine.setMusicInterruptedListener {
             val cur = _mediaState.value
@@ -610,6 +612,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     configActive = updated.configActive
                 )
                 NokiaBrowserFacade.setPointerSpeed(updated.a11yPointerSpeed)
+                NokiaNativeBridge.uiSetMainMenuGridMode(updated.menuLayout == "grid")
                 syncEmergencyAlertsToOs(updated)
                 soundEngine.setMusicVolume(_mediaState.value.musicVolumePercent, silent = updated.isSilent)
             }
@@ -722,28 +725,34 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                 }
 
-                // Auto Keyguard & Screen Saver / Sleep Mode idle trigger
+                // Auto Keyguard & Screen timeout (Always-on display / Screen off) idle trigger
                 val idleMs = System.currentTimeMillis() - lastInteractionMillis
                 val timeoutMs = st.backlightTimeoutSec.coerceAtLeast(15) * 1000L
-                val isIdleStandby = _bootState.value == S40BootState.STANDBY &&
-                    currentScreen.value is S40Screen.Standby &&
+                val curScreen = currentScreen.value
+                val isMediaActive = curScreen is S40Screen.CameraApp ||
+                    curScreen is S40Screen.VideoRecorder ||
+                    (curScreen is S40Screen.VideoPlayer && media.videoPlaying) ||
+                    (curScreen is S40Screen.Slideshow && _slideshowState.value.isPlaying)
+                val canSleepIdle = _bootState.value == S40BootState.STANDBY &&
+                    !isMediaActive &&
                     _inCall.value == null &&
                     _ringingAlarm.value == null &&
-                    _dialog.value == null &&
+                    _activeEmergencyAlert.value == null &&
                     _pendingPermission.value == null &&
                     !_usbPromptVisible.value &&
                     _shareSheetRequest.value == null &&
                     _installOverlay.value == null &&
                     _simPickerPrompt.value == null &&
-                    _contextMenu.value.isEmpty()
-                if (isIdleStandby && idleMs >= timeoutMs) {
-                    if (st.autoKeyguard && !_keyguardLocked.value) {
+                    _symbolPicker.value == null &&
+                    (_dialog.value?.isInput != true)
+                if (canSleepIdle && idleMs >= timeoutMs) {
+                    if (st.autoKeyguard && !_keyguardLocked.value && curScreen !is S40Screen.J2meRunner) {
                         _keyguardLocked.value = true
                     }
-                    if ((st.screenSaver != "None" || st.sleepMode) && !_isScreenSaverActive.value) {
+                    if (!_isScreenSaverActive.value) {
                         _isScreenSaverActive.value = true
                     }
-                } else if (!isIdleStandby && _isScreenSaverActive.value) {
+                } else if (!canSleepIdle && _isScreenSaverActive.value) {
                     _isScreenSaverActive.value = false
                 }
             }
@@ -789,6 +798,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.clear()
         _selectionHistory.add(0)
         _selectedIndex.value = 0
+        NokiaNativeBridge.uiResetToStandby()
         _contextMenu.value = emptyList()
         _simPickerPrompt.value = null
         _dialog.value = null
@@ -1504,23 +1514,152 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_bootState.value == S40BootState.SHUTTING_DOWN || _bootState.value == S40BootState.OFF) return
         bootJob?.cancel()
         j2meJob?.cancel()
+        callSessionJob?.cancel()
+        _inCall.value = null
+        _ringingAlarm.value = null
+        _activeEmergencyAlert.value = null
+        _isScreenSaverActive.value = false
+        _keyguardLocked.value = false
+        _lockedEmergencyBuffer.value = ""
         soundEngine.stopMelody()
         closeCameraSession()
         setFlashlight(enabled = false, silent = true)
         BootCrashManager.markCleanShutdown(getApplication())
         _bootState.value = S40BootState.SHUTTING_DOWN
         _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
         _dialog.value = null
+        NokiaNativeBridge.uiCloseContextMenu()
+        NokiaNativeBridge.uiCloseDialog()
         bootJob = viewModelScope.launch {
             soundEngine.playShutdownChime(settings.value.bootSoundEnabled)
             delay(1600L)
+            NokiaNativeBridge.shutdownCleanly()
             _bootState.value = S40BootState.OFF
         }
+    }
+
+    fun restartPhoneSequence() {
+        if (_bootState.value == S40BootState.OFF || _bootState.value == S40BootState.SHUTTING_DOWN) return
+        bootJob?.cancel()
+        j2meJob?.cancel()
+        callSessionJob?.cancel()
+        val cur = currentScreen.value
+        if (cur is S40Screen.J2meRunner) {
+            permissionManager.clearSessionForApp(cur.appId)
+            j2meRuntime.destroyApp()
+        }
+        _inCall.value = null
+        _ringingAlarm.value = null
+        _activeEmergencyAlert.value = null
+        _isScreenSaverActive.value = false
+        _keyguardLocked.value = false
+        _lockedEmergencyBuffer.value = ""
+        soundEngine.stopMelody()
+        closeCameraSession()
+        setFlashlight(enabled = false, silent = true)
+        BootCrashManager.markCleanShutdown(getApplication())
+        _bootState.value = S40BootState.SHUTTING_DOWN
+        _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
+        _dialog.value = null
+        NokiaNativeBridge.uiCloseContextMenu()
+        NokiaNativeBridge.uiCloseDialog()
+        bootJob = viewModelScope.launch {
+            soundEngine.playShutdownChime(settings.value.bootSoundEnabled)
+            delay(1100L)
+            startBootSequence(ignoreCrashOnce = true, forceFastBoot = false)
+        }
+    }
+
+    fun forceShutdownSequence() {
+        if (_bootState.value == S40BootState.OFF) return
+        bootJob?.cancel()
+        j2meJob?.cancel()
+        callSessionJob?.cancel()
+        val cur = currentScreen.value
+        if (cur is S40Screen.J2meRunner) {
+            permissionManager.clearSessionForApp(cur.appId)
+            j2meRuntime.destroyApp()
+        }
+        _inCall.value = null
+        _ringingAlarm.value = null
+        _activeEmergencyAlert.value = null
+        _installOverlay.value = null
+        _progressOverlay.value = null
+        _pendingPermission.value = null
+        _usbPromptVisible.value = false
+        _shareSheetRequest.value = null
+        _simPickerPrompt.value = null
+        _symbolPicker.value = null
+        _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
+        _dialog.value = null
+        _dialBuffer.value = ""
+        _isScreenSaverActive.value = false
+        _keyguardLocked.value = false
+        _lockedEmergencyBuffer.value = ""
+        soundEngine.stopMelody()
+        closeCameraSession()
+        setFlashlight(enabled = false, silent = true)
+        NokiaNativeBridge.uiCloseContextMenu()
+        NokiaNativeBridge.uiCloseDialog()
+        NokiaNativeBridge.uiResetToStandby()
+        BootCrashManager.markCleanShutdown(getApplication())
+        NokiaNativeBridge.shutdownCleanly()
+        val st = settings.value
+        soundEngine.vibrate(80L, st.hapticFeedback && !st.batterySaver)
+        _bootState.value = S40BootState.OFF
+    }
+
+    fun openPowerOptionsMenu() {
+        if (_bootState.value != S40BootState.STANDBY) return
+        wakeScreen()
+        _ringingAlarm.value = null
+        soundEngine.stopMelody()
+        _dialog.value = null
+        _symbolPicker.value = null
+        _simPickerPrompt.value = null
+        _pendingPermission.value = null
+        _usbPromptVisible.value = false
+        _shareSheetRequest.value = null
+        _installOverlay.value = null
+        _activeEmergencyAlert.value = null
+        NokiaNativeBridge.uiCloseDialog()
+        setContextMenu(
+            listOf(
+                ContextOption("power_switch_off", "Switch off") {
+                    showDialog(
+                        S40Dialog(
+                            title = "Switch off?",
+                            message = "Switch off phone?",
+                            isConfirm = true,
+                            leftSoftLabel = "Yes",
+                            rightSoftLabel = "Cancel",
+                            onConfirm = { startShutdownSequence() }
+                        )
+                    )
+                },
+                ContextOption("power_restart", "Restart") {
+                    showDialog(
+                        S40Dialog(
+                            title = "Restart?",
+                            message = "Restart phone?",
+                            isConfirm = true,
+                            leftSoftLabel = "Yes",
+                            rightSoftLabel = "Cancel",
+                            onConfirm = { restartPhoneSequence() }
+                        )
+                    )
+                }
+            )
+        )
     }
 
     // Navigation helpers
     fun navigateTo(screen: S40Screen) {
         _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
         val curDepth = _backstack.value.lastIndex.coerceAtLeast(0)
         while (_selectionHistory.size <= curDepth) _selectionHistory.add(0)
         _selectionHistory[curDepth] = _selectedIndex.value
@@ -1528,6 +1667,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.add(0)
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
+        NokiaNativeBridge.uiPushScreen(
+            routeKey = s40OsRouteKey(screen),
+            title = screen.title,
+            leftSoft = screen.leftSoftLabel,
+            centerSoft = screen.centerSoftLabel,
+            rightSoft = screen.rightSoftLabel,
+            itemCount = 0,
+            initialIndex = 0
+        )
         if (screen is S40Screen.MessageCompose) {
             recipientEditor.setText(screen.initialRecipient, recordUndo = false)
             bodyEditor.setText(screen.initialBody, recordUndo = false)
@@ -1585,6 +1733,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             val idx = tones.indexOfFirst { it.equals(currentTone, ignoreCase = true) }.coerceAtLeast(0)
             _selectedIndex.value = idx
+            NokiaNativeBridge.uiSetSelectedIndex(idx)
             if (_selectionHistory.isNotEmpty()) _selectionHistory[_selectionHistory.lastIndex] = idx
         } else if (screen is S40Screen.WebBrowserView) {
             val normalized = NokiaBrowserFacade.normalizeInput(screen.initialUrl, settings.value)
@@ -1680,14 +1829,27 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         themeAccentColor = accentColorInt
                     )
                     startJ2meLoop()
+                } else {
+                    j2meRuntime.destroyApp()
                 }
             }
         }
     }
 
     fun replaceTopScreen(screen: S40Screen) {
+        _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
         val stack = _backstack.value
         _backstack.value = if (stack.isNotEmpty()) stack.dropLast(1) + screen else listOf(screen)
+        NokiaNativeBridge.uiReplaceTop(
+            routeKey = s40OsRouteKey(screen),
+            title = screen.title,
+            leftSoft = screen.leftSoftLabel,
+            centerSoft = screen.centerSoftLabel,
+            rightSoft = screen.rightSoftLabel,
+            itemCount = 0,
+            initialIndex = _selectedIndex.value
+        )
         if (screen is S40Screen.FileDetail) resetViewer()
         if (screen is S40Screen.WebBrowserView) {
             NokiaBrowserFacade.setAppProfile(screen.isMailApp)
@@ -1696,9 +1858,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun replaceCurrentScreen(screen: S40Screen) {
+        _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
         val stack = _backstack.value
         if (stack.isNotEmpty()) {
             _backstack.value = stack.dropLast(1) + screen
+            NokiaNativeBridge.uiReplaceTop(
+                routeKey = s40OsRouteKey(screen),
+                title = screen.title,
+                leftSoft = screen.leftSoftLabel,
+                centerSoft = screen.centerSoftLabel,
+                rightSoft = screen.rightSoftLabel,
+                itemCount = 0,
+                initialIndex = _selectedIndex.value
+            )
         }
     }
 
@@ -1736,6 +1909,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         if (_contextMenu.value.isNotEmpty()) {
             _contextMenu.value = emptyList()
+            _contextMenuIdx.value = 0
+            NokiaNativeBridge.uiCloseContextMenu()
             return
         }
         val cur = currentScreen.value
@@ -1746,6 +1921,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (cur is S40Screen.SimServices && _stkPath.value.isNotEmpty()) {
             _stkPath.value = _stkPath.value.dropLast(1)
             _selectedIndex.value = 0
+            NokiaNativeBridge.uiSetSelectedIndex(0)
             return
         }
         if (cur is S40Screen.ProfileEdit) {
@@ -1765,10 +1941,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val stack = _backstack.value
         if (stack.size > 1) {
             _backstack.value = stack.dropLast(1)
+            NokiaNativeBridge.uiPopBack()
             if (_selectionHistory.size >= stack.size) {
                 _selectionHistory.removeAt(_selectionHistory.lastIndex)
             }
             _selectedIndex.value = _selectionHistory.lastOrNull() ?: 0
+            NokiaNativeBridge.uiSetSelectedIndex(_selectedIndex.value)
         }
     }
 
@@ -1793,11 +1971,131 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.add(0)
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
+        NokiaNativeBridge.uiPopToStandby()
     }
 
     fun setSelectedIndex(idx: Int) {
         wakeScreen()
-        _selectedIndex.value = idx.coerceAtLeast(0)
+        val clamped = idx.coerceAtLeast(0)
+        _selectedIndex.value = clamped
+        NokiaNativeBridge.uiSetSelectedIndex(clamped)
+    }
+
+    fun osUiStatusSummary(): String = NokiaNativeBridge.uiStatusSummary()
+
+    private fun s40OsRouteKey(screen: S40Screen): String = when (screen) {
+        S40Screen.Standby -> "standby"
+        S40Screen.MainMenu -> "main_menu"
+        S40Screen.MessagingHome -> "messaging_home"
+        S40Screen.MailHome -> "mail_home"
+        S40Screen.ContactsList -> "contacts_list"
+        S40Screen.CallRegisterHome -> "call_register_home"
+        S40Screen.GalleryHome -> "gallery_home"
+        S40Screen.FileManagerHome -> "file_manager"
+        S40Screen.MediaHome -> "media_home"
+        S40Screen.OrganiserHome -> "organiser_home"
+        S40Screen.CalendarMonth -> "calendar_month"
+        S40Screen.Calculator -> "calculator"
+        S40Screen.ApplicationsHome -> "applications_home"
+        S40Screen.AlarmClock -> "alarm_clock"
+        S40Screen.CameraApp -> "camera_app"
+        S40Screen.WebHome -> "web_home"
+        S40Screen.SimServices -> "sim_services"
+        S40Screen.SettingsHome -> "settings_home"
+        S40Screen.ProfilesList -> "profiles_list"
+        is S40Screen.ProfileEdit -> "profile_edit"
+        S40Screen.TonesSettings -> "tones_settings"
+        S40Screen.DisplaySettings -> "display_settings"
+        S40Screen.DateTimeSettings -> "date_time_settings"
+        S40Screen.ShortcutsSettings -> "shortcuts_settings"
+        S40Screen.ConnectivitySettings -> "connectivity_settings"
+        S40Screen.LocationSettings -> "location_settings"
+        S40Screen.CallSettings -> "call_settings"
+        S40Screen.DualSimSettings -> "dual_sim_settings"
+        S40Screen.PhoneSettings -> "phone_settings"
+        S40Screen.LanguagePicker -> "language_picker"
+        S40Screen.EnhancementsSettings -> "enhancements_settings"
+        S40Screen.ConfigSettings -> "config_settings"
+        S40Screen.SecuritySettings -> "security_settings"
+        S40Screen.AccessibilitySettings -> "accessibility_settings"
+        S40Screen.EmergencyAlertsSettings -> "emergency_alerts_settings"
+        S40Screen.PermissionManagerScreen -> "permission_manager"
+        S40Screen.SoftwareUpdate -> "software_update"
+        S40Screen.MemoryStatus -> "memory_status"
+        S40Screen.DeviceInfo -> "device_info"
+        S40Screen.RestoreFactory -> "restore_factory"
+        S40Screen.ThemePicker -> "theme_picker"
+        S40Screen.WallpaperPicker -> "wallpaper_picker"
+        // Phase 2: Contacts
+        is S40Screen.ContactDetail -> "contact_detail"
+        is S40Screen.ContactEdit -> "contact_edit"
+        S40Screen.ContactGroups -> "contact_groups"
+        S40Screen.SpeedDial -> "speed_dial"
+        S40Screen.BusinessCard -> "business_card"
+        S40Screen.ContactMemory -> "contact_memory"
+        // Phase 2: Messages
+        S40Screen.EmailSettings -> "email_settings"
+        is S40Screen.MessageCompose -> "message_compose"
+        is S40Screen.MessageSendTo -> "message_send_to"
+        is S40Screen.MessageFolder -> "message_folder"
+        is S40Screen.MessageRead -> "message_read"
+        S40Screen.MessageTemplates -> "message_templates"
+        S40Screen.MessageSettings -> "message_settings"
+        S40Screen.ServiceCommands -> "service_commands"
+        S40Screen.InstantMessaging -> "instant_messaging"
+        S40Screen.VoiceMailbox -> "voice_mailbox"
+        // Phase 2: Call Register
+        is S40Screen.CallLogList -> "call_log_list"
+        S40Screen.CallTimers -> "call_timers"
+        S40Screen.DataCounters -> "data_counters"
+        S40Screen.MessageLog -> "message_log"
+        S40Screen.PositioningLog -> "positioning_log"
+        // Phase 3: Top-level & remaining Settings
+        S40Screen.GoToShortcuts -> "go_to_shortcuts"
+        S40Screen.Dialer -> "dialer"
+        S40Screen.ActiveCall -> "active_call"
+        is S40Screen.TonePicker -> "tone_picker"
+        S40Screen.BluetoothManager -> "bluetooth_manager"
+        S40Screen.WifiHotspot -> "wifi_hotspot"
+        S40Screen.CallDivertSettings -> "call_divert_settings"
+        S40Screen.CallBarringSettings -> "call_barring_settings"
+        S40Screen.AccessCodesSettings -> "access_codes_settings"
+        S40Screen.BootSettings -> "boot_settings"
+        S40Screen.EmergencyAlertsHistory -> "emergency_alerts_history"
+        // Phase 3: Gallery & File Manager
+        is S40Screen.GalleryFolder -> "gallery_folder"
+        is S40Screen.FileManagerFolder -> "file_manager_folder"
+        is S40Screen.FileDetail -> "file_detail"
+        is S40Screen.ImageEditor -> "image_editor"
+        is S40Screen.Slideshow -> "slideshow"
+        // Phase 3: Media
+        S40Screen.VideoRecorder -> "video_recorder"
+        is S40Screen.VideoPlayer -> "video_player"
+        S40Screen.MusicPlayer -> "music_player"
+        S40Screen.EqualizerSettings -> "equalizer_settings"
+        S40Screen.FmRadio -> "fm_radio"
+        S40Screen.VoiceRecorder -> "voice_recorder"
+        // Phase 3: Organiser
+        S40Screen.ToDoList -> "to_do_list"
+        S40Screen.NotesList -> "notes_list"
+        is S40Screen.NoteEdit -> "note_edit"
+        S40Screen.CountdownTimer -> "countdown_timer"
+        S40Screen.Stopwatch -> "stopwatch"
+        // Phase 3: Applications & J2ME
+        is S40Screen.AppCategory -> "app_category"
+        is S40Screen.J2meRunner -> "j2me_runner"
+        S40Screen.J2meInstaller -> "j2me_installer"
+        S40Screen.J2meCompatReport -> "j2me_compat_report"
+        is S40Screen.AppPermissionDetail -> "app_permission_detail"
+        S40Screen.PermissionHistory -> "permission_history"
+        // Phase 3: Browser
+        is S40Screen.BrowserAddressBar -> "browser_address_bar"
+        is S40Screen.WebBrowserView -> "web_browser_view"
+        is S40Screen.BookmarksList -> "bookmarks_list"
+        S40Screen.BrowserDownloads -> "browser_downloads"
+        S40Screen.BrowserTabs -> "browser_tabs"
+        S40Screen.BrowserPageInfo -> "browser_page_info"
+        S40Screen.BrowserSettings -> "browser_settings"
     }
 
     fun setComposeRecipient(text: String) {
@@ -2165,8 +2463,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun setContextMenu(options: List<ContextOption>) {
         _contextMenu.value = options
         _contextMenuIdx.value = 0
+        NokiaNativeBridge.uiOpenContextMenu(options.size, 0)
     }
-    fun closeContextMenu() { _contextMenu.value = emptyList() }
+    fun closeContextMenu() {
+        _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
+        NokiaNativeBridge.uiCloseContextMenu()
+    }
+    fun executeContextOption(index: Int) {
+        val opts = _contextMenu.value
+        if (opts.isEmpty()) return
+        val chosen = opts.getOrNull(index.coerceIn(0, opts.lastIndex)) ?: return
+        closeContextMenu()
+        chosen.action()
+    }
     fun moveSimPicker(delta: Int) {
         val cur = _simPickerPrompt.value ?: return
         if (cur.options.isEmpty()) return
@@ -2208,11 +2518,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _dialogInput.value = dialog.inputInitial
         }
         _dialog.value = dialog
+        NokiaNativeBridge.uiOpenDialog(dialog.isConfirm, dialog.confirmOnRight, dialog.title)
     }
     fun dismissDialog() {
         _symbolPicker.value = null
         val d = _dialog.value
         _dialog.value = null
+        NokiaNativeBridge.uiCloseDialog()
         d?.onDismiss?.invoke()
     }
     fun confirmDialog() {
@@ -2226,10 +2538,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 return
             }
             _dialog.value = null
+            NokiaNativeBridge.uiCloseDialog()
             d.onConfirmText?.invoke(normalized)
             return
         }
         _dialog.value = null
+        NokiaNativeBridge.uiCloseDialog()
         if (d.isInput) d.onConfirmText?.invoke(inputVal) else d.onConfirm?.invoke()
     }
 
@@ -2286,10 +2600,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         if (_bootState.value == S40BootState.SHUTTING_DOWN) return
 
-        // Wake screen saver / sleep mode cleanly on first key press
+        // Wake screen off / Always-on display cleanly on first key press (including Power key)
         val wasSleeping = _isScreenSaverActive.value
         wakeScreen()
-        if (wasSleeping && key != S40Key.END_POWER) {
+        if (wasSleeping) {
             return
         }
 
@@ -2534,16 +2848,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     }
                     else -> Unit
                 }
-            } else if (activeDialog.confirmOnRight) {
-                when (key) {
-                    S40Key.SOFT_LEFT, S40Key.END_POWER -> dismissDialog()
-                    S40Key.SOFT_RIGHT, S40Key.SELECT -> confirmDialog()
-                    else -> Unit
-                }
             } else {
-                when (key) {
-                    S40Key.SOFT_LEFT, S40Key.SELECT -> confirmDialog()
-                    S40Key.SOFT_RIGHT, S40Key.END_POWER -> dismissDialog()
+                val uiKey = when (key) {
+                    S40Key.SOFT_LEFT -> NokiaNativeBridge.UiKey.SOFT_LEFT
+                    S40Key.SOFT_RIGHT -> NokiaNativeBridge.UiKey.SOFT_RIGHT
+                    S40Key.SELECT -> NokiaNativeBridge.UiKey.SELECT
+                    S40Key.END_POWER -> NokiaNativeBridge.UiKey.END_POWER
+                    else -> NokiaNativeBridge.UiKey.NONE
+                }
+                if (NokiaNativeBridge.uiActiveOverlay() != NokiaNativeBridge.UiOverlayType.DIALOG) {
+                    NokiaNativeBridge.uiOpenDialog(activeDialog.isConfirm, activeDialog.confirmOnRight, activeDialog.title)
+                }
+                when (NokiaNativeBridge.uiHandleOverlayKey(uiKey).type) {
+                    NokiaNativeBridge.UiActionType.CONFIRM_DIALOG -> confirmDialog()
+                    NokiaNativeBridge.UiActionType.DISMISS_OVERLAY -> dismissDialog()
                     else -> Unit
                 }
             }
@@ -2600,19 +2918,37 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Context options menu overlay
+        // Context options menu overlay (backed by pure C++20 NokiaUiEngine)
         if (_contextMenu.value.isNotEmpty()) {
             val opts = _contextMenu.value
-            when (key) {
-                S40Key.DPAD_UP -> _contextMenuIdx.value = (_contextMenuIdx.value - 1 + opts.size) % opts.size
-                S40Key.DPAD_DOWN -> _contextMenuIdx.value = (_contextMenuIdx.value + 1) % opts.size
-                S40Key.SELECT, S40Key.SOFT_LEFT -> {
-                    val chosen = opts[_contextMenuIdx.value]
+            val uiKey = when (key) {
+                S40Key.DPAD_UP -> NokiaNativeBridge.UiKey.UP
+                S40Key.DPAD_DOWN -> NokiaNativeBridge.UiKey.DOWN
+                S40Key.SELECT -> NokiaNativeBridge.UiKey.SELECT
+                S40Key.SOFT_LEFT -> NokiaNativeBridge.UiKey.SOFT_LEFT
+                S40Key.SOFT_RIGHT -> NokiaNativeBridge.UiKey.SOFT_RIGHT
+                S40Key.END_POWER -> NokiaNativeBridge.UiKey.END_POWER
+                else -> NokiaNativeBridge.UiKey.NONE
+            }
+            if (NokiaNativeBridge.uiActiveOverlay() != NokiaNativeBridge.UiOverlayType.CONTEXT_MENU ||
+                NokiaNativeBridge.uiContextMenuCount() != opts.size
+            ) {
+                NokiaNativeBridge.uiOpenContextMenu(opts.size, _contextMenuIdx.value.coerceIn(0, opts.lastIndex))
+            }
+            val res = NokiaNativeBridge.uiHandleOverlayKey(uiKey)
+            when (res.type) {
+                NokiaNativeBridge.UiActionType.SELECTION_CHANGED -> _contextMenuIdx.value = res.selectedIndex
+                NokiaNativeBridge.UiActionType.SELECT_CONTEXT_OPTION -> {
+                    val chosen = opts.getOrNull(res.selectedIndex.coerceIn(0, opts.lastIndex))
                     _contextMenu.value = emptyList()
-                    chosen.action()
+                    _contextMenuIdx.value = 0
+                    chosen?.action?.invoke()
                 }
-                S40Key.SOFT_RIGHT -> _contextMenu.value = emptyList()
-                S40Key.END_POWER -> goHomeStandby()
+                NokiaNativeBridge.UiActionType.DISMISS_OVERLAY -> {
+                    _contextMenu.value = emptyList()
+                    _contextMenuIdx.value = 0
+                }
+                NokiaNativeBridge.UiActionType.GO_STANDBY -> goHomeStandby()
                 else -> Unit
             }
             return
@@ -2688,7 +3024,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 key == S40Key.SOFT_LEFT -> {
                     menuPressedAt = System.currentTimeMillis()
                     _lockedEmergencyBuffer.value = ""
-                    showToast("Now press * to unlock")
                 }
                 key == S40Key.STAR && System.currentTimeMillis() - menuPressedAt < 2500L -> {
                     _lockedEmergencyBuffer.value = ""
@@ -2697,12 +3032,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 digit != null -> {
                     val next = (_lockedEmergencyBuffer.value + digit).takeLast(6)
                     _lockedEmergencyBuffer.value = next
-                    if (NokiaNativeBridge.telIsEmergency(next)) {
-                        val svc = NokiaNativeBridge.telEmergencyServiceLabel(next).ifBlank { "Emergency" }
-                        showToast("$next ($svc) • Press Call", 1600L)
-                    } else {
-                        showToast("Emergency dial: $next", 1000L)
-                    }
                 }
                 key == S40Key.SOFT_RIGHT && _lockedEmergencyBuffer.value.isNotEmpty() -> {
                     _lockedEmergencyBuffer.value = _lockedEmergencyBuffer.value.dropLast(1)
@@ -2712,13 +3041,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     _lockedEmergencyBuffer.value = ""
                     if (NokiaNativeBridge.telIsEmergency(candidate)) {
                         placeCall(candidate)
-                    } else {
-                        showToast("Keypad locked. Emergency only (112)", 1400L)
                     }
                 }
-                else -> {
-                    showToast("Keypad locked. Press Menu+*")
-                }
+                else -> Unit
             }
             return
         }
@@ -2729,14 +3054,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             when (key) {
                 S40Key.END_POWER -> requestGameExitConfirmation(screen.appId)
                 S40Key.SOFT_RIGHT -> {
-                    if (j2meRuntime.isRealJarVmActive) {
-                        j2meRuntime.handleKey(key)
-                    } else {
-                        navigateBack()
+                    val vmUi = j2meRuntime.vmUiState.value
+                    when {
+                        j2meRuntime.isVmActiveAndUnpaused && vmUi.rightCommandLabel.isNotBlank() ->
+                            j2meRuntime.handleKey(key)
+                        j2meRuntime.isVmActiveAndUnpaused ->
+                            requestGameExitConfirmation(screen.appId)
+                        else -> navigateBack()
                     }
                 }
                 S40Key.SOFT_LEFT -> {
-                    if (j2meRuntime.isRealJarVmActive) {
+                    val vmUi = j2meRuntime.vmUiState.value
+                    if (j2meRuntime.isVmActiveAndUnpaused && vmUi.leftCommandLabel.isNotBlank()) {
                         j2meRuntime.handleKey(key)
                     } else {
                         openJ2meOptions(screen.appId)
@@ -3100,6 +3429,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
                     _contactSearch.value = applyMultiTap(_contactSearch.value, key, mode)
                     _selectedIndex.value = 0
+                    NokiaNativeBridge.uiSetSelectedIndex(0)
                     return
                 }
                 S40Key.HASH -> {
@@ -3118,10 +3448,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     if (_inputMode.value == TextInputMode.NUMERIC) {
                         _contactSearch.value += "+"
                         _selectedIndex.value = 0
+                        NokiaNativeBridge.uiSetSelectedIndex(0)
                     } else {
                         openSymbolPicker { chosen ->
                             _contactSearch.value += chosen
                             _selectedIndex.value = 0
+                            NokiaNativeBridge.uiSetSelectedIndex(0)
                         }
                     }
                     return
@@ -3131,6 +3463,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     if (_contactSearch.value.isNotEmpty()) {
                         _contactSearch.value = _contactSearch.value.dropLast(1)
                         _selectedIndex.value = 0
+                        NokiaNativeBridge.uiSetSelectedIndex(0)
                     } else {
                         navigateBack()
                     }
@@ -3258,42 +3591,45 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
-        // Global navigation for grid/list/custom screens
+        // Global navigation for grid/list/custom screens (backed by pure C++20 NokiaUiEngine)
         val isGridMenu = screen is S40Screen.MainMenu && settings.value.menuLayout == "grid"
         val itemCount = activeScreenItemCount?.invoke()?.coerceAtLeast(0) ?: 0
         when (key) {
             S40Key.DPAD_UP -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
-                if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(12)
-                    val cur = _selectedIndex.value.coerceIn(0, count - 1)
-                    _selectedIndex.value = (cur - 3 + count) % count
+                val nextIdx = if (isGridMenu) {
+                    val count = itemCount.coerceAtLeast(15)
+                    NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.UP)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
-                    _selectedIndex.value = (cur - 1 + itemCount) % itemCount
+                    (cur - 1 + itemCount) % itemCount
                 } else {
-                    _selectedIndex.value = (_selectedIndex.value - 1).coerceAtLeast(0)
+                    (_selectedIndex.value - 1).coerceAtLeast(0)
                 }
+                _selectedIndex.value = nextIdx
+                NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
             }
             S40Key.DPAD_DOWN -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
-                if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(12)
-                    val cur = _selectedIndex.value.coerceIn(0, count - 1)
-                    _selectedIndex.value = (cur + 3) % count
+                val nextIdx = if (isGridMenu) {
+                    val count = itemCount.coerceAtLeast(15)
+                    NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.DOWN)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
-                    _selectedIndex.value = (cur + 1) % itemCount
+                    (cur + 1) % itemCount
                 } else {
-                    _selectedIndex.value = _selectedIndex.value + 1
+                    _selectedIndex.value + 1
                 }
+                _selectedIndex.value = nextIdx
+                NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
             }
             S40Key.DPAD_LEFT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(12)
-                    val cur = _selectedIndex.value.coerceIn(0, count - 1)
-                    _selectedIndex.value = (cur - 1 + count) % count
+                    val count = itemCount.coerceAtLeast(15)
+                    val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.LEFT)
+                    _selectedIndex.value = nextIdx
+                    NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
                 } else if (screen is S40Screen.FmRadio) {
                     stepRadioStation(-1)
                 }
@@ -3302,9 +3638,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_RIGHT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(12)
-                    val cur = _selectedIndex.value.coerceIn(0, count - 1)
-                    _selectedIndex.value = (cur + 1) % count
+                    val count = itemCount.coerceAtLeast(15)
+                    val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.RIGHT)
+                    _selectedIndex.value = nextIdx
+                    NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
                 } else if (screen is S40Screen.FmRadio) {
                     stepRadioStation(+1)
                 }
@@ -3334,9 +3671,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     var activeScreenDirectionAction: ((S40Key) -> Boolean)? = null
     var activeScreenLongPressAction: ((S40Key, Boolean) -> Boolean)? = null
 
+    private var endPowerLongStartedAt: Long = 0L
+    private var endPowerForceFired: Boolean = false
+    private var endPowerStartedWhileOff: Boolean = false
+
     fun onKeyRelease(key: S40Key) {
         if (key == S40Key.DPAD_UP) {
             torchHoldLocked = false
+        }
+        if (key == S40Key.END_POWER) {
+            endPowerLongStartedAt = 0L
+            endPowerForceFired = false
+            endPowerStartedWhileOff = false
         }
         if (currentScreen.value is S40Screen.J2meRunner) {
             j2meRuntime.handleKeyRelease(key)
@@ -3347,18 +3693,36 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    // Hardware Long-Press Shortcuts (authentic Nokia S40 behaviors!)
-    fun onKeyLongPress(key: S40Key, isRepeat: Boolean = false) {
+    // Hardware Long-Press Shortcuts (authentic Nokia S40 behaviors + Power Options & Force Switch Off!)
+    fun onKeyLongPress(key: S40Key, isRepeat: Boolean = false, nowMillis: Long = System.currentTimeMillis()) {
         val st = settings.value
+        lastInteractionMillis = nowMillis
         if (!isRepeat) {
             soundEngine.vibrate(45L, st.hapticFeedback && !st.batterySaver)
         }
-        if (_bootState.value == S40BootState.OFF) {
-            when (key) {
-                S40Key.STAR -> startBootSequence(forceRecovery = true)
-                S40Key.END_POWER -> startBootSequence()
-                else -> Unit
+        if (key == S40Key.END_POWER) {
+            if (_bootState.value == S40BootState.OFF) {
+                if (!isRepeat) {
+                    endPowerStartedWhileOff = true
+                    startBootSequence()
+                }
+                return
             }
+            if (endPowerStartedWhileOff || endPowerForceFired) return
+            if (!isRepeat || endPowerLongStartedAt <= 0L) {
+                endPowerLongStartedAt = nowMillis
+                wakeScreen()
+                if (_bootState.value == S40BootState.STANDBY) {
+                    openPowerOptionsMenu()
+                }
+            } else if ((nowMillis - endPowerLongStartedAt) >= 2300L) {
+                endPowerForceFired = true
+                forceShutdownSequence()
+            }
+            return
+        }
+        if (_bootState.value == S40BootState.OFF) {
+            if (key == S40Key.STAR) startBootSequence(forceRecovery = true)
             return
         }
         if (_bootState.value == S40BootState.BOOTING && key == S40Key.STAR) {
@@ -3368,14 +3732,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_bootState.value == S40BootState.RECOVERY || _bootState.value == S40BootState.CRASH_RECOVERY) {
             return
         }
-        if (key == S40Key.END_POWER) {
-            startShutdownSequence()
-            return
-        }
         _inCall.value?.let { call ->
             if (key == S40Key.SOFT_RIGHT && call.dtmfBuffer.isNotEmpty()) {
                 _inCall.value = call.copy(dtmfBuffer = "")
-                showToast("DTMF cleared")
                 return
             }
         }
@@ -3391,14 +3750,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val cur = settings.value.activeProfile
                     val next = if (cur == S40ProfileId.SILENT) S40ProfileId.GENERAL else S40ProfileId.SILENT
                     setSetting("active_profile", next.id)
-                    showToast(if (next == S40ProfileId.SILENT) "Silent profile activated" else "General profile activated")
                 }
                 S40Key.STAR -> {
                     if (_keyguardLocked.value) {
                         unlockKeypadWithSecurityCheck()
                     } else {
                         _keyguardLocked.value = true
-                        showToast("Keypad locked")
                     }
                 }
                 S40Key.NUM_1 -> {
@@ -3704,16 +4061,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 if (entered == settings.value.securityCode) {
                     _keyguardLocked.value = false
                     _lockedEmergencyBuffer.value = ""
-                    showToast("Keypad unlocked")
                 } else {
                     soundEngine.playWarningTone(settings.value.isSilent, settings.value.effectiveWarningTones)
-                    showToast("Wrong security code")
                 }
             }))
         } else {
             _keyguardLocked.value = false
             _lockedEmergencyBuffer.value = ""
-            showToast("Keypad unlocked")
         }
     }
 
@@ -4431,6 +4785,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             SimToolkitAction.OPEN_SUBMENU -> {
                 _stkPath.value = _stkPath.value + item.id
                 _selectedIndex.value = 0
+                NokiaNativeBridge.uiSetSelectedIndex(0)
             }
             SimToolkitAction.SHOW_INFO -> {
                 showDialog(S40Dialog(item.title, item.payload))
@@ -5038,11 +5393,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             if (popTwice && _backstack.value.size >= 3) {
                 // Pop both SendTo and MessageCompose screens back to Messaging / Inbox
                 _contextMenu.value = emptyList()
+                _contextMenuIdx.value = 0
+                NokiaNativeBridge.uiCloseContextMenu()
                 _backstack.value = _backstack.value.dropLast(2)
                 repeat(2) {
+                    NokiaNativeBridge.uiPopBack()
                     if (_selectionHistory.size > 1) _selectionHistory.removeAt(_selectionHistory.lastIndex)
                 }
                 _selectedIndex.value = _selectionHistory.lastOrNull() ?: 0
+                NokiaNativeBridge.uiSetSelectedIndex(_selectedIndex.value)
             } else {
                 navigateBack()
             }
@@ -5553,6 +5912,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     // Settings
     fun setSetting(key: String, value: String) {
+        lastInteractionMillis = System.currentTimeMillis()
         if (key == "fast_boot") {
             BootCrashManager.setFastBootPreferred(getApplication(), value.toBoolean())
         } else if (key == "crash_recovery") {
@@ -5920,7 +6280,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 val count = activeScreenItemCount?.invoke()?.coerceAtLeast(0) ?: 0
                 if (count > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, count - 1)
-                    _selectedIndex.value = if (key == S40Key.DPAD_UP) (cur - 1 + count) % count else (cur + 1) % count
+                    val nextIdx = if (key == S40Key.DPAD_UP) (cur - 1 + count) % count else (cur + 1) % count
+                    _selectedIndex.value = nextIdx
+                    NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
                 }
             }
             S40Key.DPAD_LEFT -> {
@@ -6455,6 +6817,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _writingLanguage.value = null
         _standbyFocusIdx.value = -1
         _backstack.value = listOf(S40Screen.Standby)
+        NokiaNativeBridge.uiResetToStandby()
         showToast("Factory settings restored")
         startBootSequence(ignoreCrashOnce = true, forceFastBoot = false)
     }
@@ -6476,6 +6839,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _textBuffer.value = ""
         _dialBuffer.value = ""
         _backstack.value = listOf(S40Screen.Standby)
+        NokiaNativeBridge.uiResetToStandby()
         showToast("All data erased")
         startBootSequence(ignoreCrashOnce = true, forceFastBoot = false)
     }
@@ -8115,6 +8479,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun selectCalDay(day: Int) {
+        wakeScreen()
         val maxDay = daysInCalendarMonth()
         _organizerState.value = _organizerState.value.copy(selectedCalDay = day.coerceIn(1, maxDay))
     }
@@ -8291,6 +8656,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun setCalcOp(op: String) {
+        wakeScreen()
         val org = _organizerState.value
         if (org.calcDisplay == "Error") {
             _organizerState.value = org.copy(
@@ -8331,6 +8697,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun evalCalc() {
+        wakeScreen()
         val org = _organizerState.value
         val a = org.calcPrev ?: return
         val op = org.calcOp ?: return
@@ -8543,7 +8910,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val targetH = if (curProfile.baseH > 0) curProfile.baseH else 160
                     val vp = NokiaNativeBridge.resolveViewport(targetW, targetH, next)
                     j2meRuntime.onViewportChanged(vp)
-                    showToast("Scale: ${next.label}")
                 })
                 add(ContextOption("res", "Res: ${curProfile.label}") {
                     val next = NokiaDisplayProfile.next(curProfile)
@@ -8552,7 +8918,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val targetH = if (next.baseH > 0) next.baseH else 160
                     val vp = NokiaNativeBridge.resolveViewport(targetW, targetH, curMode)
                     j2meRuntime.onViewportChanged(vp)
-                    showToast("Resolution: ${next.label}")
                 })
                 add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
                 add(ContextOption("resume", "Resume") { j2meRuntime.resumeApp() })

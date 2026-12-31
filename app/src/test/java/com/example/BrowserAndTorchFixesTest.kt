@@ -281,7 +281,7 @@ class BrowserAndTorchFixesTest {
         val dlg = vm.dialog.value
         assertTrue(dlg != null && dlg.isInput)
         dlg?.onConfirmText?.invoke("nokia s40")
-        assertEquals("nokia s40", vm.browserInjectTextEvent.value?.second)
+        assertEquals("nokia s40", vm.browserInjectTextEvent.value.second)
     }
 
     @Test

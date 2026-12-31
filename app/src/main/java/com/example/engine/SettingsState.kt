@@ -46,12 +46,13 @@ data class S40Settings(
     val standbyFontColor: String = "white", // white, black, cyan
     val showNavKeyIcons: Boolean = false,
     val screenSaver: String = "Digital clock",
+    val alwaysOnDisplay: Boolean = true,
     val powerSaver: Boolean = true,
     val sleepMode: Boolean = false,
     val fontSize: String = "Medium", // Small, Medium, Large
     val displayResProfile: String = "auto", // auto, 128x160, 240x320, 512x640
     val gameScaleMode: String = "adaptive", // adaptive, aspect_fit, integer, stretch
-    val time24h: Boolean = true,
+    val time24h: Boolean = false,
     val dateFormat: String = "dd.MM.yyyy",
     val autoTimeUpdate: Boolean = true,
     val timeZone: String = "GMT+00:00",
@@ -243,7 +244,18 @@ data class S40Settings(
         }
     }
 
+    fun formatBacklightTimeout(): String = Companion.formatBacklightTimeout(backlightTimeoutSec)
+
     companion object {
+        fun formatBacklightTimeout(sec: Int): String = when (sec) {
+            15 -> "15 sec"
+            30 -> "30 sec"
+            60 -> "1 min"
+            120 -> "2 min"
+            300 -> "5 min"
+            else -> if (sec >= 60 && sec % 60 == 0) "${sec / 60} min" else "${sec} sec"
+        }
+
         fun fromMap(map: Map<String, String>): S40Settings {
             val model = S40ModelProfile.NOKIA_112FE
             val hotspotOn = (map["wifi_hotspot_on"] ?: "false").toBoolean()
@@ -291,12 +303,14 @@ data class S40Settings(
                 standbyFontColor = map["standby_font_color"] ?: "white",
                 showNavKeyIcons = (map["show_nav_icons"] ?: "false").toBoolean(),
                 screenSaver = map["screen_saver"] ?: "Digital clock",
+                alwaysOnDisplay = map["always_on_display"]?.toBooleanStrictOrNull()
+                    ?: !(map["sleep_mode"] ?: "false").toBoolean(),
                 powerSaver = (map["power_saver"] ?: "true").toBoolean(),
                 sleepMode = (map["sleep_mode"] ?: "false").toBoolean(),
                 fontSize = map["font_size"] ?: "Medium",
                 displayResProfile = map["display_res_profile"] ?: "auto",
                 gameScaleMode = map["game_scale_mode"] ?: "adaptive",
-                time24h = (map["time_24h"] ?: "true").toBoolean(),
+                time24h = (map["time_24h"] ?: "false").toBoolean(),
                 dateFormat = map["date_format"] ?: "dd.MM.yyyy",
                 autoTimeUpdate = (map["auto_time_update"] ?: "true").toBoolean(),
                 timeZone = map["time_zone"] ?: "GMT+05:30",

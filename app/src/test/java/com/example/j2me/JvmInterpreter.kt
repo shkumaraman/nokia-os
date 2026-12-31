@@ -1,35 +1,9 @@
 package com.example.j2me
 
-import kotlin.math.abs
-
 /**
- * Callback interface allowing the bytecode interpreter to invoke host-provided
- * CLDC 1.1 / MIDP 2.0 / Nokia UI API methods natively.
- */
-interface HostMethodHandler {
-    fun invokeHostMethod(
-        owner: String,
-        name: String,
-        descriptor: String,
-        receiver: Any?,
-        args: Array<Any?>,
-        isStatic: Boolean,
-        isSpecial: Boolean
-    ): HostCallResult
-
-    fun readHostStaticField(owner: String, name: String, descriptor: String): HostCallResult
-    fun onUnsupportedCall(owner: String, name: String, descriptor: String)
-}
-
-sealed class HostCallResult {
-    data object NotHandled : HostCallResult()
-    data class Handled(val returnValue: Any?) : HostCallResult()
-}
-
-/**
- * Pure-Kotlin stack-based JVM bytecode interpreter supporting CLDC 1.1 / MIDP 2.0 opcodes,
- * static initializers (`<clinit>`), virtual/interface/special/static dispatch,
- * arrays (including multi-dimensional), and full exception table unwinding.
+ * Test-only pure-Kotlin JVM bytecode interpreter used exclusively by local Robolectric
+ * JVM unit tests when `libnokia_os.so` is not built for the desktop JVM host.
+ * Production Android builds execute bytecode strictly via C++20 [NativeJvmEngine].
  */
 class JvmInterpreter(
     val loader: JarClassLoader,
@@ -161,7 +135,6 @@ class JvmInterpreter(
         val targetOwner = if (!isStatic && !isSpecial && receiver is JvmObject) receiver.className else owner
         if (isStatic) ensureClassInitialized(owner, budget)
 
-        // Check if user JAR overrides or implements this method directly
         val resolved = if (isSpecial) {
             findMethodInHierarchy(owner, name, descriptor)
         } else if (isStatic) {
@@ -179,11 +152,9 @@ class JvmInterpreter(
             return executeMethodInternal(resolved.first, resolved.second, receiver, args, budget)
         }
 
-        // Delegate to host CLDC / MIDP / Nokia UI bridge
         val hostRes = host.invokeHostMethod(owner, name, descriptor, receiver, args, isStatic, isSpecial)
         if (hostRes is HostCallResult.Handled) return hostRes.returnValue
 
-        // Try superclass owner if a subclass inherited a host method (e.g. FullCanvas.repaint -> Canvas.repaint)
         if (!isStatic && receiver is JvmObject) {
             var sup: String? = loader.loadClass(owner)?.superName ?: owner
             val seen = HashSet<String>()
@@ -194,7 +165,6 @@ class JvmInterpreter(
             }
         }
 
-        // Gracefully tolerate constructors of Object / host classes and void hooks
         if (name == "<init>" || name == "<clinit>") return null
         host.onUnsupportedCall(owner, name, descriptor)
         return JvmDescriptors.defaultValue(JvmDescriptors.returnType(descriptor))
@@ -220,7 +190,7 @@ class JvmInterpreter(
             locals[localIdx++] = v
             val ch = argTypes.getOrNull(i)?.firstOrNull() ?: 'I'
             if (JvmDescriptors.isWideArg(ch)) {
-                localIdx++ // long & double occupy 2 local slots
+                localIdx++
             }
         }
 
@@ -259,38 +229,38 @@ class JvmInterpreter(
             val op = u1(pc++)
             try {
                 when (op) {
-                    0x00 -> Unit // nop
-                    0x01 -> push(null) // aconst_null
-                    0x02 -> push(-1) // iconst_m1
+                    0x00 -> Unit
+                    0x01 -> push(null)
+                    0x02 -> push(-1)
                     0x03 -> push(0); 0x04 -> push(1); 0x05 -> push(2)
                     0x06 -> push(3); 0x07 -> push(4); 0x08 -> push(5)
                     0x09 -> push(0L); 0x0A -> push(1L)
                     0x0B -> push(0f); 0x0C -> push(1f); 0x0D -> push(2f)
                     0x0E -> push(0.0); 0x0F -> push(1.0)
-                    0x10 -> { push(s1(pc)); pc += 1 } // bipush
-                    0x11 -> { push(s2(pc)); pc += 2 } // sipush
+                    0x10 -> { push(s1(pc)); pc += 1 }
+                    0x11 -> { push(s2(pc)); pc += 2 }
                     0x12 -> {
                         val v = cf.resolveLdc(u1(pc))
                         push(if (v is JvmClassToken) JvmObject("java/lang/Class", nativeData = v.className) else v)
                         pc += 1
-                    } // ldc
+                    }
                     0x13, 0x14 -> {
                         val v = cf.resolveLdc(u2(pc))
                         push(if (v is JvmClassToken) JvmObject("java/lang/Class", nativeData = v.className) else v)
                         pc += 2
-                    } // ldc_w / ldc2_w
+                    }
 
-                    0x15, 0x16, 0x17, 0x18, 0x19 -> { push(locals[u1(pc)]); pc += 1 } // xload
+                    0x15, 0x16, 0x17, 0x18, 0x19 -> { push(locals[u1(pc)]); pc += 1 }
                     0x1A, 0x1E, 0x22, 0x26, 0x2A -> push(locals[0])
                     0x1B, 0x1F, 0x23, 0x27, 0x2B -> push(locals[1])
                     0x1C, 0x20, 0x24, 0x28, 0x2C -> push(locals[2])
                     0x1D, 0x21, 0x25, 0x29, 0x2D -> push(locals[3])
 
-                    0x2E -> { val i = JvmConvert.toInt(pop()); val a = pop() as IntArray; push(a[i]) } // iaload
-                    0x2F -> { val i = JvmConvert.toInt(pop()); val a = pop() as LongArray; push(a[i]) } // laload
-                    0x30 -> { val i = JvmConvert.toInt(pop()); val a = pop() as FloatArray; push(a[i]) } // faload
-                    0x31 -> { val i = JvmConvert.toInt(pop()); val a = pop() as DoubleArray; push(a[i]) } // daload
-                    0x32 -> { val i = JvmConvert.toInt(pop()); val a = pop() as Array<*>; push(a[i]) } // aaload
+                    0x2E -> { val i = JvmConvert.toInt(pop()); val a = pop() as IntArray; push(a[i]) }
+                    0x2F -> { val i = JvmConvert.toInt(pop()); val a = pop() as LongArray; push(a[i]) }
+                    0x30 -> { val i = JvmConvert.toInt(pop()); val a = pop() as FloatArray; push(a[i]) }
+                    0x31 -> { val i = JvmConvert.toInt(pop()); val a = pop() as DoubleArray; push(a[i]) }
+                    0x32 -> { val i = JvmConvert.toInt(pop()); val a = pop() as Array<*>; push(a[i]) }
                     0x33 -> {
                         val i = JvmConvert.toInt(pop())
                         val v = when (val a = pop()) {
@@ -299,21 +269,21 @@ class JvmInterpreter(
                             else -> 0
                         }
                         push(v)
-                    } // baload
-                    0x34 -> { val i = JvmConvert.toInt(pop()); val a = pop() as CharArray; push(a[i].code) } // caload
-                    0x35 -> { val i = JvmConvert.toInt(pop()); val a = pop() as ShortArray; push(a[i].toInt()) } // saload
+                    }
+                    0x34 -> { val i = JvmConvert.toInt(pop()); val a = pop() as CharArray; push(a[i].code) }
+                    0x35 -> { val i = JvmConvert.toInt(pop()); val a = pop() as ShortArray; push(a[i].toInt()) }
 
-                    0x36, 0x37, 0x38, 0x39, 0x3A -> { locals[u1(pc)] = pop(); pc += 1 } // xstore
+                    0x36, 0x37, 0x38, 0x39, 0x3A -> { locals[u1(pc)] = pop(); pc += 1 }
                     0x3B, 0x3F, 0x43, 0x47, 0x4B -> locals[0] = pop()
                     0x3C, 0x40, 0x44, 0x48, 0x4C -> locals[1] = pop()
                     0x3D, 0x41, 0x45, 0x49, 0x4D -> locals[2] = pop()
                     0x3E, 0x42, 0x46, 0x4A, 0x4E -> locals[3] = pop()
 
-                    0x4F -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as IntArray)[i] = v } // iastore
-                    0x50 -> { val v = JvmConvert.toLong(pop()); val i = JvmConvert.toInt(pop()); (pop() as LongArray)[i] = v } // lastore
-                    0x51 -> { val v = JvmConvert.toFloat(pop()); val i = JvmConvert.toInt(pop()); (pop() as FloatArray)[i] = v } // fastore
-                    0x52 -> { val v = JvmConvert.toDouble(pop()); val i = JvmConvert.toInt(pop()); (pop() as DoubleArray)[i] = v } // dastore
-                    0x53 -> { @Suppress("UNCHECKED_CAST") val v = pop(); val i = JvmConvert.toInt(pop()); (pop() as Array<Any?>)[i] = v } // aastore
+                    0x4F -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as IntArray)[i] = v }
+                    0x50 -> { val v = JvmConvert.toLong(pop()); val i = JvmConvert.toInt(pop()); (pop() as LongArray)[i] = v }
+                    0x51 -> { val v = JvmConvert.toFloat(pop()); val i = JvmConvert.toInt(pop()); (pop() as FloatArray)[i] = v }
+                    0x52 -> { val v = JvmConvert.toDouble(pop()); val i = JvmConvert.toInt(pop()); (pop() as DoubleArray)[i] = v }
+                    0x53 -> { @Suppress("UNCHECKED_CAST") val v = pop(); val i = JvmConvert.toInt(pop()); (pop() as Array<Any?>)[i] = v }
                     0x54 -> {
                         val v = JvmConvert.toInt(pop())
                         val i = JvmConvert.toInt(pop())
@@ -321,21 +291,21 @@ class JvmInterpreter(
                             is ByteArray -> a[i] = v.toByte()
                             is BooleanArray -> a[i] = (v and 1) != 0
                         }
-                    } // bastore
-                    0x55 -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as CharArray)[i] = v.toChar() } // castore
-                    0x56 -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as ShortArray)[i] = v.toShort() } // sastore
+                    }
+                    0x55 -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as CharArray)[i] = v.toChar() }
+                    0x56 -> { val v = JvmConvert.toInt(pop()); val i = JvmConvert.toInt(pop()); (pop() as ShortArray)[i] = v.toShort() }
 
-                    0x57 -> sp-- // pop
-                    0x58 -> { // pop2
+                    0x57 -> sp--
+                    0x58 -> {
                         val top = stack[--sp]
                         if (top !is Long && top !is Double && sp > 0) sp--
                     }
-                    0x59 -> { val v = stack[sp - 1]; push(v) } // dup
-                    0x5A -> { // dup_x1
+                    0x59 -> { val v = stack[sp - 1]; push(v) }
+                    0x5A -> {
                         val v1 = pop(); val v2 = pop()
                         push(v1); push(v2); push(v1)
                     }
-                    0x5B -> { // dup_x2
+                    0x5B -> {
                         val v1 = pop(); val v2 = pop()
                         if (v2 is Long || v2 is Double) {
                             push(v1); push(v2); push(v1)
@@ -344,7 +314,7 @@ class JvmInterpreter(
                             push(v1); push(v3); push(v2); push(v1)
                         }
                     }
-                    0x5C -> { // dup2
+                    0x5C -> {
                         val v1 = stack[sp - 1]
                         if (v1 is Long || v1 is Double) {
                             push(v1)
@@ -353,7 +323,7 @@ class JvmInterpreter(
                             push(v2); push(v1)
                         }
                     }
-                    0x5D -> { // dup2_x1
+                    0x5D -> {
                         val v1 = pop()
                         if (v1 is Long || v1 is Double) {
                             val v2 = pop()
@@ -363,7 +333,7 @@ class JvmInterpreter(
                             push(v2); push(v1); push(v3); push(v2); push(v1)
                         }
                     }
-                    0x5E -> { // dup2_x2
+                    0x5E -> {
                         val v1 = pop()
                         if (v1 is Long || v1 is Double) {
                             val v2 = pop()
@@ -383,7 +353,7 @@ class JvmInterpreter(
                             }
                         }
                     }
-                    0x5F -> { val a = pop(); val b = pop(); push(a); push(b) } // swap
+                    0x5F -> { val a = pop(); val b = pop(); push(a); push(b) }
 
                     0x60 -> { val b = JvmConvert.toInt(pop()); val a = JvmConvert.toInt(pop()); push(a + b) }
                     0x61 -> { val b = JvmConvert.toLong(pop()); val a = JvmConvert.toLong(pop()); push(a + b) }
@@ -429,7 +399,7 @@ class JvmInterpreter(
                     0x82 -> { val b = JvmConvert.toInt(pop()); val a = JvmConvert.toInt(pop()); push(a xor b) }
                     0x83 -> { val b = JvmConvert.toLong(pop()); val a = JvmConvert.toLong(pop()); push(a xor b) }
 
-                    0x84 -> { // iinc
+                    0x84 -> {
                         val idx = u1(pc); val delta = s1(pc + 1); pc += 2
                         locals[idx] = JvmConvert.toInt(locals[idx]) + delta
                     }
@@ -472,11 +442,11 @@ class JvmInterpreter(
 
                     0xA5 -> { val off = s2(pc); pc += 2; val b = pop(); val a = pop(); if (a === b) pc = opPc + off }
                     0xA6 -> { val off = s2(pc); pc += 2; val b = pop(); val a = pop(); if (a !== b) pc = opPc + off }
-                    0xA7 -> { val off = s2(pc); pc = opPc + off } // goto
-                    0xA8 -> { val off = s2(pc); push(pc + 2); pc = opPc + off } // jsr
-                    0xA9 -> { val idx = u1(pc); pc = JvmConvert.toInt(locals[idx]) } // ret
+                    0xA7 -> { val off = s2(pc); pc = opPc + off }
+                    0xA8 -> { val off = s2(pc); push(pc + 2); pc = opPc + off }
+                    0xA9 -> { val idx = u1(pc); pc = JvmConvert.toInt(locals[idx]) }
 
-                    0xAA -> { // tableswitch
+                    0xAA -> {
                         val pad = (4 - (pc % 4)) % 4
                         var p = pc + pad
                         val def = s4(p); val low = s4(p + 4); val high = s4(p + 8)
@@ -484,7 +454,7 @@ class JvmInterpreter(
                         val key = JvmConvert.toInt(pop())
                         pc = if (key in low..high) opPc + s4(p + (key - low) * 4) else opPc + def
                     }
-                    0xAB -> { // lookupswitch
+                    0xAB -> {
                         val pad = (4 - (pc % 4)) % 4
                         var p = pc + pad
                         val def = s4(p); val npairs = s4(p + 4)
@@ -502,9 +472,9 @@ class JvmInterpreter(
                     }
 
                     0xAC, 0xAD, 0xAE, 0xAF, 0xB0 -> return pop()
-                    0xB1 -> return null // return
+                    0xB1 -> return null
 
-                    0xB2 -> { // getstatic
+                    0xB2 -> {
                         val ref = cf.getMemberRef(u2(pc))!!; pc += 2
                         val (owner, fName, fDesc) = ref
                         val hostField = host.readHostStaticField(owner, fName, fDesc)
@@ -516,21 +486,21 @@ class JvmInterpreter(
                             push(if (raw == null) JvmDescriptors.defaultValue(fDesc) else unwrapStaticVal(raw))
                         }
                     }
-                    0xB3 -> { // putstatic
+                    0xB3 -> {
                         val ref = cf.getMemberRef(u2(pc))!!; pc += 2
                         val (owner, fName, fDesc) = ref
                         val value = pop()
                         ensureClassInitialized(owner, budget)
                         staticFields.computeIfAbsent(owner) { java.util.concurrent.ConcurrentHashMap() }["$fName:$fDesc"] = wrapStaticVal(value)
                     }
-                    0xB4 -> { // getfield
+                    0xB4 -> {
                         val ref = cf.getMemberRef(u2(pc))!!; pc += 2
                         val (_, fName, fDesc) = ref
                         val obj = pop() as? JvmObject
                             ?: throw JvmThrowable(JvmObject("java/lang/NullPointerException").also { it.fields["detailMessage"] = "getfield $fName on null" })
                         push(obj.fields["$fName:$fDesc"] ?: JvmDescriptors.defaultValue(fDesc))
                     }
-                    0xB5 -> { // putfield
+                    0xB5 -> {
                         val ref = cf.getMemberRef(u2(pc))!!; pc += 2
                         val (_, fName, fDesc) = ref
                         val value = pop()
@@ -539,7 +509,7 @@ class JvmInterpreter(
                         obj.fields["$fName:$fDesc"] = value
                     }
 
-                    0xB6, 0xB7, 0xB8, 0xB9 -> { // invokevirtual, invokespecial, invokestatic, invokeinterface
+                    0xB6, 0xB7, 0xB8, 0xB9 -> {
                         val ref = cf.getMemberRef(u2(pc))!!
                         pc += if (op == 0xB9) 4 else 2
                         val (owner, mName, mDesc) = ref
@@ -560,14 +530,14 @@ class JvmInterpreter(
                         if (JvmDescriptors.returnType(mDesc) != "V") push(ret)
                     }
 
-                    0xBB -> { // new
+                    0xBB -> {
                         val cls = cf.getClassName(u2(pc)).replace('.', '/'); pc += 2
                         ensureClassInitialized(cls, budget)
                         val obj = JvmObject(cls)
                         initInstanceFields(obj, cls)
                         push(obj)
                     }
-                    0xBC -> { // newarray
+                    0xBC -> {
                         val atype = u1(pc); pc += 1
                         val count = JvmConvert.toInt(pop()).coerceAtLeast(0)
                         val arr: Any = when (atype) {
@@ -583,12 +553,12 @@ class JvmInterpreter(
                         }
                         push(arr)
                     }
-                    0xBD -> { // anewarray
+                    0xBD -> {
                         pc += 2
                         val count = JvmConvert.toInt(pop()).coerceAtLeast(0)
                         push(arrayOfNulls<Any?>(count))
                     }
-                    0xBE -> { // arraylength
+                    0xBE -> {
                         val len = when (val a = pop()) {
                             is IntArray -> a.size
                             is LongArray -> a.size
@@ -603,12 +573,12 @@ class JvmInterpreter(
                         }
                         push(len)
                     }
-                    0xBF -> { // athrow
+                    0xBF -> {
                         val ex = pop() as? JvmObject ?: JvmObject("java/lang/NullPointerException")
                         pc = throwJvmException(ex, opPc)
                     }
-                    0xC0 -> pc += 2 // checkcast (permissive in sandbox)
-                    0xC1 -> { // instanceof
+                    0xC0 -> pc += 2
+                    0xC1 -> {
                         val target = cf.getClassName(u2(pc)); pc += 2
                         val obj = pop()
                         val matches = when (obj) {
@@ -619,8 +589,8 @@ class JvmInterpreter(
                         }
                         push(if (matches) 1 else 0)
                     }
-                    0xC2, 0xC3 -> { pop() } // monitorenter / monitorexit (cooperative scheduler)
-                    0xC4 -> { // wide
+                    0xC2, 0xC3 -> { pop() }
+                    0xC4 -> {
                         val subOp = u1(pc++)
                         val idx = u2(pc); pc += 2
                         when (subOp) {
@@ -630,16 +600,16 @@ class JvmInterpreter(
                             0xA9 -> pc = JvmConvert.toInt(locals[idx])
                         }
                     }
-                    0xC5 -> { // multianewarray
+                    0xC5 -> {
                         val desc = cf.getClassName(u2(pc)); val dims = u1(pc + 2); pc += 3
                         val sizes = IntArray(dims)
                         for (i in dims - 1 downTo 0) sizes[i] = JvmConvert.toInt(pop()).coerceAtLeast(0)
                         push(allocateMultiArray(sizes, 0, desc))
                     }
-                    0xC6 -> { val off = s2(pc); pc += 2; if (pop() == null) pc = opPc + off } // ifnull
-                    0xC7 -> { val off = s2(pc); pc += 2; if (pop() != null) pc = opPc + off } // ifnonnull
-                    0xC8 -> { val off = s4(pc); pc = opPc + off } // goto_w
-                    0xC9 -> { val off = s4(pc); push(pc + 4); pc = opPc + off } // jsr_w
+                    0xC6 -> { val off = s2(pc); pc += 2; if (pop() == null) pc = opPc + off }
+                    0xC7 -> { val off = s2(pc); pc += 2; if (pop() != null) pc = opPc + off }
+                    0xC8 -> { val off = s4(pc); pc = opPc + off }
+                    0xC9 -> { val off = s4(pc); push(pc + 4); pc = opPc + off }
                     else -> throw IllegalStateException("Unsupported opcode 0x${op.toString(16)} in ${cf.name}.${method.name}@$opPc")
                 }
             } catch (e: JvmThrowable) {
@@ -683,5 +653,3 @@ class JvmInterpreter(
         val NULL_SENTINEL = Any()
     }
 }
-
-internal fun safeAbs(v: Int): Int = abs(v)

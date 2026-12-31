@@ -219,3 +219,27 @@ object JvmConvert {
         else -> v.toString()
     }
 }
+
+/**
+ * Callback interface allowing the native C++20 or test bytecode interpreter
+ * to invoke host-provided CLDC 1.1 / MIDP 2.0 / Nokia UI API methods.
+ */
+interface HostMethodHandler {
+    fun invokeHostMethod(
+        owner: String,
+        name: String,
+        descriptor: String,
+        receiver: Any?,
+        args: Array<Any?>,
+        isStatic: Boolean,
+        isSpecial: Boolean
+    ): HostCallResult
+
+    fun readHostStaticField(owner: String, name: String, descriptor: String): HostCallResult
+    fun onUnsupportedCall(owner: String, name: String, descriptor: String)
+}
+
+sealed class HostCallResult {
+    data object NotHandled : HostCallResult()
+    data class Handled(val returnValue: Any?) : HostCallResult()
+}

@@ -212,6 +212,101 @@ object NokiaNativeBridge {
     private external fun nativeAlertHistoryFields(): Array<String>?
     private external fun nativeAlertClearHistory()
 
+    // Pure C++20 UI Navigation & State Engine (Phase 1)
+    private external fun nativeUiResetToStandby()
+    private external fun nativeUiPushScreen(
+        routeKey: String,
+        title: String,
+        leftSoft: String,
+        centerSoft: String,
+        rightSoft: String,
+        itemCount: Int,
+        initialIndex: Int
+    )
+    private external fun nativeUiReplaceTop(
+        routeKey: String,
+        title: String,
+        leftSoft: String,
+        centerSoft: String,
+        rightSoft: String,
+        itemCount: Int,
+        initialIndex: Int
+    )
+    private external fun nativeUiPopBack(): Boolean
+    private external fun nativeUiPopToStandby()
+    private external fun nativeUiSetSelectedIndex(index: Int)
+    private external fun nativeUiSetItemCount(count: Int)
+    private external fun nativeUiSetMainMenuGridMode(isGrid: Boolean)
+    private external fun nativeUiMoveSelection(delta: Int, itemCount: Int, wrap: Boolean): Int
+    private external fun nativeUiMoveGrid3(currentIdx: Int, size: Int, keyCode: Int): Int
+    private external fun nativeUiHandleKey(keyCode: Int, itemCount: Int): Array<String>?
+    private external fun nativeUiCurrentRoute(): String
+    private external fun nativeUiCurrentTitle(): String
+    private external fun nativeUiCurrentSelectedIndex(): Int
+    private external fun nativeUiCurrentItemCount(): Int
+    private external fun nativeUiBackstackDepth(): Int
+    private external fun nativeUiCurrentSoftkeys(): Array<String>?
+    private external fun nativeUiBackstackRoutes(): Array<String>?
+    private external fun nativeUiMainMenuRouteForIndex(index: Int): String
+    private external fun nativeUiSettingsHomeRouteForIndex(index: Int): String
+    private external fun nativeUiStatusSummary(): String
+    // Phase 2: Overlays, Messages, Call Register, Profiles
+    private external fun nativeUiOpenContextMenu(itemCount: Int, initialIndex: Int)
+    private external fun nativeUiCloseContextMenu()
+    private external fun nativeUiOpenDialog(isConfirm: Boolean, confirmOnRight: Boolean, title: String)
+    private external fun nativeUiCloseDialog()
+    private external fun nativeUiActiveOverlay(): Int
+    private external fun nativeUiContextMenuIndex(): Int
+    private external fun nativeUiContextMenuCount(): Int
+    private external fun nativeUiHandleOverlayKey(keyCode: Int): Array<String>?
+    private external fun nativeUiMessagingHomeRouteForIndex(index: Int): String
+    private external fun nativeUiCallRegisterHomeRouteForIndex(index: Int): String
+    private external fun nativeUiProfileIdForIndex(index: Int): String
+    // Phase 3: Media, Organiser, Browser & Shortcuts hubs
+    private external fun nativeUiMediaHomeRouteForIndex(index: Int): String
+    private external fun nativeUiOrganiserHomeRouteForIndex(index: Int): String
+    private external fun nativeUiWebHomeRouteForIndex(index: Int): String
+    private external fun nativeUiShortcutIdForIndex(index: Int): String
+    private external fun nativeUiRenderFramebuffer(
+        bitmap: Bitmap,
+        accentArgb: Int,
+        headerArgb: Int,
+        screenBgArgb: Int,
+        textPrimaryArgb: Int,
+        textSecondaryArgb: Int,
+        clockText: String,
+        dateText: String,
+        operatorName: String,
+        profileLabel: String,
+        signalBars: Int,
+        batteryPercent: Int,
+        charging: Boolean,
+        silent: Boolean,
+        torchOn: Boolean,
+        unreadCount: Int,
+        mode: Int,
+        headerTitle: String,
+        headerBadge: String,
+        softLeft: String,
+        softCenter: String,
+        softRight: String,
+        selectedIndex: Int,
+        activeRowIndex: Int,
+        showRadioDots: Boolean,
+        showMainMenuIcons: Boolean,
+        rowLabels: Array<String>,
+        rowValues: Array<String>,
+        contextLabels: Array<String>,
+        bodyText: String,
+        dialogMessage: String,
+        heroValue: String,
+        heroSub: String,
+        heroStatus: String,
+        heroDarkSurface: Boolean,
+        extraInts: IntArray,
+        j2meBitmap: Bitmap?
+    ): Boolean
+
     private external fun nativePermSupportsOneTime(permId: Int): Boolean
     private external fun nativePermNextDecision(decisionId: Int): Int
     private external fun nativePermMapToken(rawToken: String): Int
@@ -3486,5 +3581,974 @@ object NokiaNativeBridge {
 
     fun videoSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String = "") {
         if (nativeLoaded) nativeVideoSyncState(stateId, positionMs, durationMs, error)
+    }
+
+    // ==================== Pure C++20 UI Navigation & State Engine (Phase 1) ====================
+
+    enum class UiKey(val id: Int) {
+        NONE(0),
+        UP(1),
+        DOWN(2),
+        LEFT(3),
+        RIGHT(4),
+        SELECT(5),
+        SOFT_LEFT(6),
+        SOFT_RIGHT(7),
+        CALL(8),
+        END_POWER(9)
+    }
+
+    enum class UiActionType(val id: Int) {
+        NONE(0),
+        SELECTION_CHANGED(1),
+        OPEN_MAIN_MENU(2),
+        NAVIGATE_SETTINGS_ITEM(3),
+        ACTIVATE(4),
+        POP_BACK(5),
+        GO_STANDBY(6),
+        DISMISS_OVERLAY(7),
+        CONFIRM_DIALOG(8),
+        SELECT_CONTEXT_OPTION(9),
+        NAVIGATE_MESSAGING_ITEM(10),
+        NAVIGATE_CALL_REGISTER_ITEM(11),
+        ACTIVATE_PROFILE(12),
+        NAVIGATE_MEDIA_ITEM(13),
+        NAVIGATE_ORGANISER_ITEM(14),
+        NAVIGATE_WEB_ITEM(15),
+        ACTIVATE_SHORTCUT(16);
+
+        companion object {
+            fun fromId(id: Int): UiActionType = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    enum class UiOverlayType(val id: Int) {
+        NONE(0),
+        CONTEXT_MENU(1),
+        DIALOG(2);
+
+        companion object {
+            fun fromId(id: Int): UiOverlayType = entries.firstOrNull { it.id == id } ?: NONE
+        }
+    }
+
+    data class UiSoftkeys(
+        val left: String,
+        val center: String,
+        val right: String
+    )
+
+    data class UiActionResult(
+        val type: UiActionType,
+        val selectedIndex: Int,
+        val targetRoute: String = ""
+    )
+
+    private data class JvmUiFrame(
+        val routeKey: String,
+        val title: String,
+        val leftSoft: String,
+        val centerSoft: String,
+        val rightSoft: String,
+        var selectedIndex: Int = 0,
+        var itemCount: Int = 0
+    )
+
+    private val defaultMainMenuVisibleCount = 15
+    private val jvmMainMenuRoutes = listOf(
+        "messaging_home",
+        "mail_home",
+        "contacts_list",
+        "call_register_home",
+        "gallery_home",
+        "file_manager",
+        "media_home",
+        "organiser_home",
+        "calendar_month",
+        "calculator",
+        "applications_home",
+        "alarm_clock",
+        "camera_app",
+        "web_home",
+        "settings_home",
+        "sim_services"
+    )
+
+    private val jvmSettingsHomeRoutes = listOf(
+        "profiles_list",
+        "tones_settings",
+        "display_settings",
+        "date_time_settings",
+        "shortcuts_settings",
+        "connectivity_settings",
+        "location_settings",
+        "call_settings",
+        "dual_sim_settings",
+        "phone_settings",
+        "enhancements_settings",
+        "config_settings",
+        "security_settings",
+        "accessibility_settings",
+        "emergency_alerts_settings",
+        "permission_manager",
+        "software_update",
+        "memory_status",
+        "device_info",
+        "restore_factory"
+    )
+
+    private val jvmUiBackstack = mutableListOf(
+        JvmUiFrame(
+            routeKey = "standby",
+            title = "Standby",
+            leftSoft = "Go to",
+            centerSoft = "Menu",
+            rightSoft = "Names",
+            selectedIndex = 0,
+            itemCount = 0
+        )
+    )
+    private var jvmUiMainMenuIsGrid = true
+
+    private val jvmMessagingHomeRoutes = listOf(
+        "message_compose_sms",
+        "message_folder_inbox",
+        "message_folder_sent",
+        "message_folder_drafts",
+        "message_folder_outbox",
+        "message_folder_saved",
+        "message_compose_mms",
+        "message_compose_audio",
+        "mail_home",
+        "message_compose_flash",
+        "instant_messaging",
+        "voice_mailbox",
+        "message_templates",
+        "service_commands",
+        "message_settings"
+    )
+
+    private val jvmCallRegisterHomeRoutes = listOf(
+        "call_log_missed",
+        "call_log_received",
+        "call_log_dialled",
+        "call_timers",
+        "data_counters",
+        "message_log",
+        "positioning_log"
+    )
+
+    private val jvmProfileIds = listOf(
+        "general",
+        "silent",
+        "meeting",
+        "outdoor",
+        "pager"
+    )
+
+    private val jvmMediaHomeRoutes = listOf(
+        "camera_app",
+        "video_recorder",
+        "music_player",
+        "equalizer_settings",
+        "fm_radio",
+        "voice_recorder"
+    )
+
+    private val jvmOrganiserHomeRoutes = listOf(
+        "to_do_list",
+        "notes_list",
+        "countdown_timer",
+        "stopwatch",
+        "toggle_flashlight"
+    )
+
+    private val jvmWebHomeRoutes = listOf(
+        "browser_address_bar",
+        "web_browser_view",
+        "bookmarks_list",
+        "browser_history",
+        "browser_downloads",
+        "browser_tabs",
+        "browser_settings",
+        "clear_browsing_data"
+    )
+
+    private val jvmShortcutIds = listOf(
+        "create_sms",
+        "contacts",
+        "alarms",
+        "calculator",
+        "camera",
+        "music",
+        "radio",
+        "notes",
+        "bluetooth",
+        "profiles",
+        "browser",
+        "flashlight"
+    )
+
+    private var jvmUiOverlayType = UiOverlayType.NONE
+    private var jvmUiContextMenuIndex = 0
+    private var jvmUiContextMenuCount = 0
+    private var jvmUiDialogIsConfirm = false
+    private var jvmUiDialogConfirmOnRight = false
+    private var jvmUiDialogTitle = ""
+
+    private fun jvmUiDefaultSoftkeys(routeKey: String): UiSoftkeys = when (routeKey) {
+        "standby" -> UiSoftkeys("Go to", "Menu", "Names")
+        "main_menu" -> UiSoftkeys("Options", "Select", "Back")
+        "settings_home" -> UiSoftkeys("Select", "Open", "Back")
+        "profiles_list" -> UiSoftkeys("Options", "Activate", "Back")
+        "profile_edit" -> UiSoftkeys("Save", "Change", "Back")
+        "emergency_alerts_settings", "accessibility_settings", "enhancements_settings" ->
+            UiSoftkeys("Select", "Toggle", "Back")
+        "theme_picker", "wallpaper_picker" -> UiSoftkeys("Options", "Apply", "Back")
+        "device_info", "contact_memory", "positioning_log" -> UiSoftkeys("OK", "", "Back")
+        "contacts_list", "contact_groups" -> UiSoftkeys("Options", "View", "Back")
+        "contact_detail", "voice_mailbox" -> UiSoftkeys("Options", "Call", "Back")
+        "speed_dial" -> UiSoftkeys("Assign", "Assign", "Back")
+        "business_card", "message_send_to", "service_commands", "instant_messaging" ->
+            UiSoftkeys("Options", "Send", "Back")
+        "messaging_home", "call_register_home", "message_settings" ->
+            UiSoftkeys("Options", "Select", "Back")
+        "mail_home" -> UiSoftkeys("Options", "Open", "Back")
+        "email_settings" -> UiSoftkeys("Options", "Edit", "Back")
+        "message_read" -> UiSoftkeys("Options", "Reply", "Back")
+        "message_templates" -> UiSoftkeys("Options", "Use", "Back")
+        "call_timers", "data_counters" -> UiSoftkeys("Reset", "Reset", "Back")
+        "message_log", "permission_history" -> UiSoftkeys("Clear", "", "Back")
+        // Phase 3 softkeys matching S40Screen.kt
+        "go_to_shortcuts", "sim_services" -> UiSoftkeys("Options", "Select", "Back")
+        "dialer" -> UiSoftkeys("Options", "Call", "Clear")
+        "active_call" -> UiSoftkeys("Options", "Mute", "Loudsp.")
+        "emergency_alerts_history" -> UiSoftkeys("Clear", "OK", "Back")
+        "gallery_home", "gallery_folder", "file_manager", "file_manager_folder",
+        "calendar_month", "notes_list", "applications_home", "app_category",
+        "web_browser_view", "bookmarks_list", "browser_downloads", "browser_tabs" ->
+            UiSoftkeys("Options", "Open", "Back")
+        "file_detail" -> UiSoftkeys("Options", "Zoom+", "Back")
+        "image_editor" -> UiSoftkeys("Options", "Apply", "Back")
+        "slideshow", "video_player" -> UiSoftkeys("Options", "Pause", "Back")
+        "media_home", "organiser_home", "web_home" -> UiSoftkeys("Select", "Open", "Back")
+        "camera_app" -> UiSoftkeys("Options", "Capture", "Back")
+        "video_recorder", "voice_recorder" -> UiSoftkeys("Options", "Record", "Back")
+        "music_player", "fm_radio" -> UiSoftkeys("Options", "Play", "Back")
+        "equalizer_settings" -> UiSoftkeys("Select", "Apply", "Back")
+        "alarm_clock", "to_do_list" -> UiSoftkeys("Options", "Toggle", "Back")
+        "note_edit" -> UiSoftkeys("Options", "Save", "Back")
+        "calculator" -> UiSoftkeys("Options", "=", "Clear")
+        "countdown_timer", "stopwatch" -> UiSoftkeys("Options", "Start", "Back")
+        "j2me_runner" -> UiSoftkeys("Options", "Action", "Pause")
+        "j2me_installer" -> UiSoftkeys("Options", "Install", "Back")
+        "j2me_compat_report", "browser_page_info" -> UiSoftkeys("OK", "", "Back")
+        "app_permission_detail" -> UiSoftkeys("Options", "Change", "Back")
+        "browser_address_bar" -> UiSoftkeys("Options", "Go", "Back")
+        "browser_settings" -> UiSoftkeys("Select", "Toggle", "Back")
+        "call_divert_settings", "call_barring_settings", "access_codes_settings", "boot_settings" ->
+            UiSoftkeys("Select", "Change", "Back")
+        "wifi_hotspot" -> UiSoftkeys("Options", "Open", "Back")
+        else -> UiSoftkeys("Select", "Select", "Back")
+    }
+
+    private fun jvmEnsureUiStandby() {
+        if (jvmUiBackstack.isEmpty()) {
+            jvmUiBackstack.add(JvmUiFrame("standby", "Standby", "Go to", "Menu", "Names", 0, 0))
+        }
+    }
+
+    fun uiResetToStandby() {
+        jvmUiBackstack.clear()
+        jvmUiBackstack.add(JvmUiFrame("standby", "Standby", "Go to", "Menu", "Names", 0, 0))
+        jvmUiOverlayType = UiOverlayType.NONE
+        jvmUiContextMenuIndex = 0
+        jvmUiContextMenuCount = 0
+        jvmUiDialogIsConfirm = false
+        jvmUiDialogConfirmOnRight = false
+        jvmUiDialogTitle = ""
+        if (nativeLoaded) nativeUiResetToStandby()
+    }
+
+    fun uiPushScreen(
+        routeKey: String,
+        title: String = "",
+        leftSoft: String = "",
+        centerSoft: String = "",
+        rightSoft: String = "Back",
+        itemCount: Int = 0,
+        initialIndex: Int = 0
+    ) {
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+            jvmUiOverlayType = UiOverlayType.NONE
+            jvmUiContextMenuIndex = 0
+            jvmUiContextMenuCount = 0
+        }
+        val safeRoute = routeKey.ifBlank { "unknown" }
+        val defaults = jvmUiDefaultSoftkeys(safeRoute)
+        val safeCount = itemCount.coerceAtLeast(0)
+        val safeIdx = if (safeCount > 0) initialIndex.coerceIn(0, safeCount - 1) else initialIndex.coerceAtLeast(0)
+        jvmUiBackstack.add(
+            JvmUiFrame(
+                routeKey = safeRoute,
+                title = title,
+                leftSoft = leftSoft.ifEmpty { defaults.left },
+                centerSoft = centerSoft.ifEmpty { defaults.center },
+                rightSoft = rightSoft.ifEmpty { defaults.right },
+                selectedIndex = safeIdx,
+                itemCount = safeCount
+            )
+        )
+        if (nativeLoaded) {
+            nativeUiPushScreen(safeRoute, title, leftSoft, centerSoft, rightSoft, safeCount, safeIdx)
+        }
+    }
+
+    fun uiReplaceTop(
+        routeKey: String,
+        title: String = "",
+        leftSoft: String = "",
+        centerSoft: String = "",
+        rightSoft: String = "Back",
+        itemCount: Int = 0,
+        initialIndex: Int = 0
+    ) {
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+            jvmUiOverlayType = UiOverlayType.NONE
+            jvmUiContextMenuIndex = 0
+            jvmUiContextMenuCount = 0
+        }
+        val safeRoute = routeKey.ifBlank { "unknown" }
+        val defaults = jvmUiDefaultSoftkeys(safeRoute)
+        val safeCount = itemCount.coerceAtLeast(0)
+        val safeIdx = if (safeCount > 0) initialIndex.coerceIn(0, safeCount - 1) else initialIndex.coerceAtLeast(0)
+        if (jvmUiBackstack.isNotEmpty()) {
+            jvmUiBackstack.removeAt(jvmUiBackstack.lastIndex)
+        }
+        jvmUiBackstack.add(
+            JvmUiFrame(
+                routeKey = safeRoute,
+                title = title,
+                leftSoft = leftSoft.ifEmpty { defaults.left },
+                centerSoft = centerSoft.ifEmpty { defaults.center },
+                rightSoft = rightSoft.ifEmpty { defaults.right },
+                selectedIndex = safeIdx,
+                itemCount = safeCount
+            )
+        )
+        if (nativeLoaded) {
+            nativeUiReplaceTop(safeRoute, title, leftSoft, centerSoft, rightSoft, safeCount, safeIdx)
+        }
+    }
+
+    fun uiPopBack(): Boolean {
+        if (nativeLoaded) {
+            val popped = nativeUiPopBack()
+            if (popped) {
+                if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+                    jvmUiOverlayType = UiOverlayType.NONE
+                    jvmUiContextMenuIndex = 0
+                    jvmUiContextMenuCount = 0
+                }
+                if (jvmUiBackstack.size > 1) jvmUiBackstack.removeAt(jvmUiBackstack.lastIndex)
+            }
+            return popped
+        }
+        if (jvmUiBackstack.size <= 1) return false
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+            jvmUiOverlayType = UiOverlayType.NONE
+            jvmUiContextMenuIndex = 0
+            jvmUiContextMenuCount = 0
+        }
+        jvmUiBackstack.removeAt(jvmUiBackstack.lastIndex)
+        return true
+    }
+
+    fun uiPopToStandby() {
+        uiResetToStandby()
+    }
+
+    fun uiSetSelectedIndex(index: Int) {
+        jvmEnsureUiStandby()
+        val top = jvmUiBackstack.last()
+        top.selectedIndex = if (top.itemCount > 0) index.coerceIn(0, top.itemCount - 1) else index.coerceAtLeast(0)
+        if (nativeLoaded) nativeUiSetSelectedIndex(index)
+    }
+
+    fun uiSetItemCount(count: Int) {
+        jvmEnsureUiStandby()
+        val top = jvmUiBackstack.last()
+        top.itemCount = count.coerceAtLeast(0)
+        if (top.itemCount > 0 && top.selectedIndex >= top.itemCount) {
+            top.selectedIndex = top.itemCount - 1
+        }
+        if (nativeLoaded) nativeUiSetItemCount(count)
+    }
+
+    fun uiSetMainMenuGridMode(isGrid: Boolean) {
+        jvmUiMainMenuIsGrid = isGrid
+        if (nativeLoaded) nativeUiSetMainMenuGridMode(isGrid)
+    }
+
+    fun uiMoveSelection(delta: Int, itemCount: Int = 0, wrap: Boolean = true): Int {
+        if (nativeLoaded) return nativeUiMoveSelection(delta, itemCount, wrap)
+        jvmEnsureUiStandby()
+        val top = jvmUiBackstack.last()
+        val count = if (itemCount > 0) itemCount else top.itemCount
+        if (count <= 0) {
+            top.selectedIndex = 0
+            return 0
+        }
+        top.itemCount = count
+        val cur = top.selectedIndex.coerceIn(0, count - 1)
+        val raw = cur + delta
+        val next = if (wrap) ((raw % count) + count) % count else raw.coerceIn(0, count - 1)
+        top.selectedIndex = next
+        return next
+    }
+
+    fun uiMoveGrid3(currentIdx: Int, size: Int, key: UiKey): Int {
+        if (nativeLoaded) return nativeUiMoveGrid3(currentIdx, size, key.id)
+        if (size <= 0) return 0
+        val cur = currentIdx.coerceIn(0, size - 1)
+        val cols = 3
+        val lastRowStart = ((size - 1) / cols) * cols
+        return when (key) {
+            UiKey.LEFT -> if (cur > 0) cur - 1 else size - 1
+            UiKey.RIGHT -> if (cur < size - 1) cur + 1 else 0
+            UiKey.UP -> {
+                if (cur - cols >= 0) cur - cols
+                else {
+                    val col = cur % cols
+                    val target = lastRowStart + col
+                    if (target < size) target else (lastRowStart - cols + col).coerceAtLeast(0)
+                }
+            }
+            UiKey.DOWN -> {
+                if (cur + cols < size) cur + cols
+                else if (cur / cols < lastRowStart / cols) size - 1
+                else cur % cols
+            }
+            else -> cur
+        }
+    }
+
+    fun uiHandleKey(key: UiKey, itemCount: Int = 0): UiActionResult {
+        if (nativeLoaded) {
+            val arr = nativeUiHandleKey(key.id, itemCount)
+            if (arr != null && arr.size >= 3) {
+                return UiActionResult(
+                    type = UiActionType.fromId(arr[0].toIntOrNull() ?: 0),
+                    selectedIndex = arr[1].toIntOrNull() ?: 0,
+                    targetRoute = arr[2]
+                )
+            }
+        }
+        if (jvmUiOverlayType != UiOverlayType.NONE) {
+            return uiHandleOverlayKey(key)
+        }
+        jvmEnsureUiStandby()
+        val top = jvmUiBackstack.last()
+        if (itemCount > 0) top.itemCount = itemCount
+        if (key == UiKey.END_POWER && top.routeKey != "standby") {
+            uiResetToStandby()
+            return UiActionResult(UiActionType.GO_STANDBY, 0, "standby")
+        }
+        return when (top.routeKey) {
+            "standby" -> when (key) {
+                UiKey.SELECT -> UiActionResult(UiActionType.OPEN_MAIN_MENU, top.selectedIndex, "main_menu")
+                UiKey.SOFT_LEFT, UiKey.SOFT_RIGHT -> UiActionResult(UiActionType.ACTIVATE, top.selectedIndex)
+                else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+            }
+            "main_menu" -> {
+                val count = if (top.itemCount > 0) top.itemCount else defaultMainMenuVisibleCount
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP, UiKey.DOWN, UiKey.LEFT, UiKey.RIGHT -> {
+                        val nextIdx = if (jvmUiMainMenuIsGrid) {
+                            uiMoveGrid3(top.selectedIndex, count, key).also { top.selectedIndex = it }
+                        } else if (key == UiKey.UP || key == UiKey.LEFT) {
+                            uiMoveSelection(-1, count, true)
+                        } else {
+                            uiMoveSelection(1, count, true)
+                        }
+                        UiActionResult(UiActionType.SELECTION_CHANGED, nextIdx)
+                    }
+                    UiKey.SELECT, UiKey.SOFT_LEFT ->
+                        UiActionResult(UiActionType.ACTIVATE, top.selectedIndex, uiMainMenuRouteForIndex(top.selectedIndex))
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "settings_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmSettingsHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmSettingsHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_SETTINGS_ITEM, safe, uiSettingsHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "messaging_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmMessagingHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmMessagingHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_MESSAGING_ITEM, safe, uiMessagingHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "call_register_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmCallRegisterHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmCallRegisterHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_CALL_REGISTER_ITEM, safe, uiCallRegisterHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "profiles_list" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmProfileIds.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmProfileIds.lastIndex)
+                        UiActionResult(UiActionType.ACTIVATE_PROFILE, safe, uiProfileIdForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "media_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmMediaHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmMediaHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_MEDIA_ITEM, safe, uiMediaHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "organiser_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmOrganiserHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmOrganiserHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_ORGANISER_ITEM, safe, uiOrganiserHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "web_home" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmWebHomeRoutes.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmWebHomeRoutes.lastIndex)
+                        UiActionResult(UiActionType.NAVIGATE_WEB_ITEM, safe, uiWebHomeRouteForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            "go_to_shortcuts" -> {
+                val count = if (top.itemCount > 0) top.itemCount else jvmShortcutIds.size
+                when (key) {
+                    UiKey.SOFT_RIGHT -> {
+                        uiPopBack()
+                        UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    }
+                    UiKey.UP -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, count, true))
+                    UiKey.DOWN -> UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, count, true))
+                    UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                        val safe = top.selectedIndex.coerceIn(0, jvmShortcutIds.lastIndex)
+                        UiActionResult(UiActionType.ACTIVATE_SHORTCUT, safe, uiShortcutIdForIndex(safe))
+                    }
+                    else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+            }
+            else -> when {
+                key == UiKey.SOFT_RIGHT -> {
+                    if (uiPopBack()) UiActionResult(UiActionType.POP_BACK, uiCurrentSelectedIndex(), uiCurrentRoute())
+                    else UiActionResult(UiActionType.NONE, top.selectedIndex)
+                }
+                key == UiKey.UP && top.itemCount > 0 ->
+                    UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(-1, top.itemCount, true))
+                key == UiKey.DOWN && top.itemCount > 0 ->
+                    UiActionResult(UiActionType.SELECTION_CHANGED, uiMoveSelection(1, top.itemCount, true))
+                key == UiKey.SELECT || key == UiKey.SOFT_LEFT ->
+                    UiActionResult(UiActionType.ACTIVATE, top.selectedIndex)
+                else -> UiActionResult(UiActionType.NONE, top.selectedIndex)
+            }
+        }
+    }
+
+    fun uiCurrentRoute(): String {
+        if (nativeLoaded) return nativeUiCurrentRoute()
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.last().routeKey
+    }
+
+    fun uiCurrentTitle(): String {
+        if (nativeLoaded) return nativeUiCurrentTitle()
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.last().title
+    }
+
+    fun uiCurrentSelectedIndex(): Int {
+        if (nativeLoaded) return nativeUiCurrentSelectedIndex()
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.last().selectedIndex
+    }
+
+    fun uiCurrentItemCount(): Int {
+        if (nativeLoaded) return nativeUiCurrentItemCount()
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.last().itemCount
+    }
+
+    fun uiBackstackDepth(): Int {
+        if (nativeLoaded) return nativeUiBackstackDepth()
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.size
+    }
+
+    fun uiCurrentSoftkeys(): UiSoftkeys {
+        if (nativeLoaded) {
+            val arr = nativeUiCurrentSoftkeys()
+            if (arr != null && arr.size >= 3) return UiSoftkeys(arr[0], arr[1], arr[2])
+        }
+        if (jvmUiOverlayType == UiOverlayType.DIALOG) {
+            return if (jvmUiDialogConfirmOnRight) {
+                UiSoftkeys("Cancel", if (jvmUiDialogIsConfirm) "OK" else "", "OK")
+            } else {
+                val okLabel = if (jvmUiDialogIsConfirm) "Yes" else "OK"
+                UiSoftkeys(okLabel, okLabel, "Cancel")
+            }
+        }
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+            return UiSoftkeys("Select", "Select", "Back")
+        }
+        jvmEnsureUiStandby()
+        val top = jvmUiBackstack.last()
+        return UiSoftkeys(top.leftSoft, top.centerSoft, top.rightSoft)
+    }
+
+    fun uiBackstackRoutes(): List<String> {
+        if (nativeLoaded) {
+            nativeUiBackstackRoutes()?.let { return it.toList() }
+        }
+        jvmEnsureUiStandby()
+        return jvmUiBackstack.map { it.routeKey }
+    }
+
+    fun uiMainMenuRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiMainMenuRouteForIndex(index)
+        return jvmMainMenuRoutes[index.coerceIn(0, jvmMainMenuRoutes.lastIndex)]
+    }
+
+    fun uiSettingsHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiSettingsHomeRouteForIndex(index)
+        return jvmSettingsHomeRoutes[index.coerceIn(0, jvmSettingsHomeRoutes.lastIndex)]
+    }
+
+    fun uiOpenContextMenu(itemCount: Int, initialIndex: Int = 0) {
+        if (itemCount <= 0) {
+            uiCloseContextMenu()
+            return
+        }
+        jvmUiOverlayType = UiOverlayType.CONTEXT_MENU
+        jvmUiContextMenuCount = itemCount
+        jvmUiContextMenuIndex = initialIndex.coerceIn(0, itemCount - 1)
+        if (nativeLoaded) nativeUiOpenContextMenu(itemCount, jvmUiContextMenuIndex)
+    }
+
+    fun uiCloseContextMenu() {
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) jvmUiOverlayType = UiOverlayType.NONE
+        jvmUiContextMenuIndex = 0
+        jvmUiContextMenuCount = 0
+        if (nativeLoaded) nativeUiCloseContextMenu()
+    }
+
+    fun uiOpenDialog(isConfirm: Boolean, confirmOnRight: Boolean = false, title: String = "") {
+        jvmUiOverlayType = UiOverlayType.DIALOG
+        jvmUiContextMenuIndex = 0
+        jvmUiContextMenuCount = 0
+        jvmUiDialogIsConfirm = isConfirm
+        jvmUiDialogConfirmOnRight = confirmOnRight
+        jvmUiDialogTitle = title
+        if (nativeLoaded) nativeUiOpenDialog(isConfirm, confirmOnRight, title)
+    }
+
+    fun uiCloseDialog() {
+        if (jvmUiOverlayType == UiOverlayType.DIALOG) jvmUiOverlayType = UiOverlayType.NONE
+        jvmUiDialogIsConfirm = false
+        jvmUiDialogConfirmOnRight = false
+        jvmUiDialogTitle = ""
+        if (nativeLoaded) nativeUiCloseDialog()
+    }
+
+    fun uiActiveOverlay(): UiOverlayType {
+        if (nativeLoaded) return UiOverlayType.fromId(nativeUiActiveOverlay())
+        return jvmUiOverlayType
+    }
+
+    fun uiContextMenuIndex(): Int {
+        if (nativeLoaded) return nativeUiContextMenuIndex()
+        return jvmUiContextMenuIndex
+    }
+
+    fun uiContextMenuCount(): Int {
+        if (nativeLoaded) return nativeUiContextMenuCount()
+        return jvmUiContextMenuCount
+    }
+
+    fun uiHandleOverlayKey(key: UiKey): UiActionResult {
+        if (nativeLoaded) {
+            val arr = nativeUiHandleOverlayKey(key.id)
+            if (arr != null && arr.size >= 3) {
+                return UiActionResult(
+                    type = UiActionType.fromId(arr[0].toIntOrNull() ?: 0),
+                    selectedIndex = arr[1].toIntOrNull() ?: 0,
+                    targetRoute = arr[2]
+                )
+            }
+        }
+        if (jvmUiOverlayType == UiOverlayType.DIALOG) {
+            if (key == UiKey.END_POWER) {
+                uiCloseDialog()
+                return UiActionResult(UiActionType.DISMISS_OVERLAY, 0, "dialog")
+            }
+            return if (jvmUiDialogConfirmOnRight) {
+                when (key) {
+                    UiKey.SOFT_LEFT -> {
+                        uiCloseDialog()
+                        UiActionResult(UiActionType.DISMISS_OVERLAY, 0, "dialog")
+                    }
+                    UiKey.SOFT_RIGHT, UiKey.SELECT -> {
+                        uiCloseDialog()
+                        UiActionResult(UiActionType.CONFIRM_DIALOG, 0, "dialog")
+                    }
+                    else -> UiActionResult(UiActionType.NONE, 0, "dialog")
+                }
+            } else {
+                when (key) {
+                    UiKey.SOFT_LEFT, UiKey.SELECT -> {
+                        uiCloseDialog()
+                        UiActionResult(UiActionType.CONFIRM_DIALOG, 0, "dialog")
+                    }
+                    UiKey.SOFT_RIGHT -> {
+                        uiCloseDialog()
+                        UiActionResult(UiActionType.DISMISS_OVERLAY, 0, "dialog")
+                    }
+                    else -> UiActionResult(UiActionType.NONE, 0, "dialog")
+                }
+            }
+        }
+        if (jvmUiOverlayType == UiOverlayType.CONTEXT_MENU) {
+            if (jvmUiContextMenuCount <= 0) {
+                uiCloseContextMenu()
+                return UiActionResult(UiActionType.DISMISS_OVERLAY, 0, "context_menu")
+            }
+            return when (key) {
+                UiKey.UP -> {
+                    jvmUiContextMenuIndex = (jvmUiContextMenuIndex - 1 + jvmUiContextMenuCount) % jvmUiContextMenuCount
+                    UiActionResult(UiActionType.SELECTION_CHANGED, jvmUiContextMenuIndex, "context_menu")
+                }
+                UiKey.DOWN -> {
+                    jvmUiContextMenuIndex = (jvmUiContextMenuIndex + 1) % jvmUiContextMenuCount
+                    UiActionResult(UiActionType.SELECTION_CHANGED, jvmUiContextMenuIndex, "context_menu")
+                }
+                UiKey.SELECT, UiKey.SOFT_LEFT -> {
+                    val chosen = jvmUiContextMenuIndex.coerceIn(0, jvmUiContextMenuCount - 1)
+                    uiCloseContextMenu()
+                    UiActionResult(UiActionType.SELECT_CONTEXT_OPTION, chosen, "context_menu")
+                }
+                UiKey.SOFT_RIGHT -> {
+                    uiCloseContextMenu()
+                    UiActionResult(UiActionType.DISMISS_OVERLAY, 0, "context_menu")
+                }
+                UiKey.END_POWER -> {
+                    uiResetToStandby()
+                    UiActionResult(UiActionType.GO_STANDBY, 0, "standby")
+                }
+                else -> UiActionResult(UiActionType.NONE, jvmUiContextMenuIndex, "context_menu")
+            }
+        }
+        return UiActionResult(UiActionType.NONE, 0, "")
+    }
+
+    fun uiMessagingHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiMessagingHomeRouteForIndex(index)
+        return jvmMessagingHomeRoutes[index.coerceIn(0, jvmMessagingHomeRoutes.lastIndex)]
+    }
+
+    fun uiCallRegisterHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiCallRegisterHomeRouteForIndex(index)
+        return jvmCallRegisterHomeRoutes[index.coerceIn(0, jvmCallRegisterHomeRoutes.lastIndex)]
+    }
+
+    fun uiProfileIdForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiProfileIdForIndex(index)
+        return jvmProfileIds[index.coerceIn(0, jvmProfileIds.lastIndex)]
+    }
+
+    fun uiMediaHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiMediaHomeRouteForIndex(index)
+        return jvmMediaHomeRoutes[index.coerceIn(0, jvmMediaHomeRoutes.lastIndex)]
+    }
+
+    fun uiOrganiserHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiOrganiserHomeRouteForIndex(index)
+        return jvmOrganiserHomeRoutes[index.coerceIn(0, jvmOrganiserHomeRoutes.lastIndex)]
+    }
+
+    fun uiWebHomeRouteForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiWebHomeRouteForIndex(index)
+        return jvmWebHomeRoutes[index.coerceIn(0, jvmWebHomeRoutes.lastIndex)]
+    }
+
+    fun uiShortcutIdForIndex(index: Int): String {
+        if (nativeLoaded) return nativeUiShortcutIdForIndex(index)
+        return jvmShortcutIds[index.coerceIn(0, jvmShortcutIds.lastIndex)]
+    }
+
+    fun uiStatusSummary(): String {
+        if (nativeLoaded) return nativeUiStatusSummary()
+        val base = "${uiCurrentRoute()}[idx=${uiCurrentSelectedIndex()}/${uiCurrentItemCount()},depth=${uiBackstackDepth()}]"
+        return when (jvmUiOverlayType) {
+            UiOverlayType.CONTEXT_MENU -> "$base|ov=menu[$jvmUiContextMenuIndex/$jvmUiContextMenuCount]"
+            UiOverlayType.DIALOG -> "$base|ov=dlg"
+            UiOverlayType.NONE -> base
+        }
+    }
+
+    /**
+     * Renders the canonical Nokia Series 40 UI screen directly into an ARGB_8888 Bitmap
+     * using the pure C++20 pixel framebuffer renderer (libnokia_os.so).
+     * Returns false cleanly when the native library is not loaded (e.g., JVM unit tests).
+     */
+    fun uiRenderFramebuffer(
+        bitmap: Bitmap,
+        accentArgb: Int,
+        headerArgb: Int,
+        screenBgArgb: Int,
+        textPrimaryArgb: Int,
+        textSecondaryArgb: Int,
+        clockText: String,
+        dateText: String,
+        operatorName: String,
+        profileLabel: String,
+        signalBars: Int,
+        batteryPercent: Int,
+        charging: Boolean,
+        silent: Boolean,
+        torchOn: Boolean,
+        unreadCount: Int,
+        mode: Int = 0,
+        headerTitle: String = "",
+        headerBadge: String = "",
+        softLeft: String = "",
+        softCenter: String = "",
+        softRight: String = "",
+        selectedIndex: Int = -1,
+        activeRowIndex: Int = -1,
+        showRadioDots: Boolean = false,
+        showMainMenuIcons: Boolean = false,
+        rowLabels: Array<String> = emptyArray(),
+        rowValues: Array<String> = emptyArray(),
+        contextLabels: Array<String> = emptyArray(),
+        bodyText: String = "",
+        dialogMessage: String = "",
+        heroValue: String = "",
+        heroSub: String = "",
+        heroStatus: String = "",
+        heroDarkSurface: Boolean = false,
+        extraInts: IntArray = IntArray(12) { if (it == 0) -1 else 0 },
+        j2meBitmap: Bitmap? = null
+    ): Boolean {
+        if (!nativeLoaded) return false
+        return nativeUiRenderFramebuffer(
+            bitmap,
+            accentArgb,
+            headerArgb,
+            screenBgArgb,
+            textPrimaryArgb,
+            textSecondaryArgb,
+            clockText,
+            dateText,
+            operatorName,
+            profileLabel,
+            signalBars,
+            batteryPercent,
+            charging,
+            silent,
+            torchOn,
+            unreadCount,
+            mode,
+            headerTitle,
+            headerBadge,
+            softLeft,
+            softCenter,
+            softRight,
+            selectedIndex,
+            activeRowIndex,
+            showRadioDots,
+            showMainMenuIcons,
+            rowLabels,
+            rowValues,
+            contextLabels,
+            bodyText,
+            dialogMessage,
+            heroValue,
+            heroSub,
+            heroStatus,
+            heroDarkSurface,
+            extraInts,
+            j2meBitmap
+        )
     }
 }

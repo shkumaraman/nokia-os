@@ -6,6 +6,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.cos
@@ -230,8 +231,8 @@ class CldcLibraryHandler(
                 } else s.lastIndexOf(JvmConvert.asString(args[0]))
                 HostCallResult.Handled(res)
             }
-            "toLowerCase" -> HostCallResult.Handled(s.lowercase())
-            "toUpperCase" -> HostCallResult.Handled(s.uppercase())
+            "toLowerCase" -> HostCallResult.Handled(s.lowercase(Locale.ROOT))
+            "toUpperCase" -> HostCallResult.Handled(s.uppercase(Locale.ROOT))
             "trim" -> HostCallResult.Handled(s.trim())
             "replace" -> HostCallResult.Handled(s.replace(JvmConvert.toInt(args[0]).toChar(), JvmConvert.toInt(args[1]).toChar()))
             "toCharArray" -> HostCallResult.Handled(s.toCharArray())

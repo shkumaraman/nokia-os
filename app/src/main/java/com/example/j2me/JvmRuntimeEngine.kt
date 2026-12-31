@@ -10,9 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Shared contract implemented by both:
- * - [NativeJvmEngine] (pure C++20 `NokiaJvmInterpreter` inside `libnokia_os.so`, used on Android)
- * - [JvmInterpreter] (pure Kotlin fallback for Robolectric JVM unit tests when `.so` is unavailable)
+ * Execution contract for the Nokia C++20 JVM engine ([NativeJvmEngine] inside `libnokia_os.so`).
  */
 interface JvmRuntimeEngine {
     val totalStepsExecuted: Long

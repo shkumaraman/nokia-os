@@ -917,6 +917,110 @@ int main() {
     core.alertClearHistory();
     assert(core.alertHistory().empty());
 
+    // Nokia S40 C++20 Pixel Framebuffer: Screen Off, Always-on display (Digital/Analogue), and Standby
+    {
+        constexpr int32_t kW = 480;
+        constexpr int32_t kH = 600;
+        std::vector<uint32_t> fb(static_cast<size_t>(kW * kH), 0xFFFFFFFFu);
+
+        // 1. Always-on display OFF -> pure black 480x600 screen (no status/softkey bars)
+        nokia::NokiaFbRenderState fbOff{};
+        fbOff.mode = 6;
+        fbOff.heroDarkSurface = false;
+        fbOff.heroStatus = "OFF";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbOff));
+        for (uint32_t px : fb) {
+            assert(px == 0xFF000000u);
+        }
+
+        // 2. Always-on display ON (Digital clock with AM/PM inline) -> black top/bottom edges, lit center clock
+        nokia::NokiaFbRenderState fbAodDigital{};
+        fbAodDigital.mode = 6;
+        fbAodDigital.heroDarkSurface = true;
+        fbAodDigital.heroStatus = "DIGITAL";
+        fbAodDigital.heroValue = "7:45 PM";
+        fbAodDigital.heroSub = "30.12.2026";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbAodDigital));
+        assert(fb[static_cast<size_t>(10 * kW + 10)] == 0xFF000000u);
+        assert(fb[static_cast<size_t>((kH - 10) * kW + 10)] == 0xFF000000u);
+        bool hasClockLit = false;
+        for (int32_t y = 180; y < 320 && !hasClockLit; ++y) {
+            for (int32_t x = 80; x < 400; ++x) {
+                if (fb[static_cast<size_t>(y * kW + x)] != 0xFF000000u) {
+                    hasClockLit = true;
+                    break;
+                }
+            }
+        }
+        assert(hasClockLit);
+
+        // 3. Always-on display ON (Analogue clock) -> lit pixels in dial ring & hands
+        nokia::NokiaFbRenderState fbAodAnalogue{};
+        fbAodAnalogue.mode = 6;
+        fbAodAnalogue.heroDarkSurface = true;
+        fbAodAnalogue.heroStatus = "ANALOGUE";
+        fbAodAnalogue.heroSub = "30.12.2026";
+        fbAodAnalogue.calSelectedDay = 15;
+        fbAodAnalogue.calTodayDay = 45;
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbAodAnalogue));
+        bool hasDialLit = false;
+        for (int32_t y = 110; y < 370 && !hasDialLit; ++y) {
+            for (int32_t x = 110; x < 370; ++x) {
+                if (fb[static_cast<size_t>(y * kW + x)] != 0xFF000000u) {
+                    hasDialLit = true;
+                    break;
+                }
+            }
+        }
+        assert(hasDialLit);
+
+        // 4. Standby Home Screen renders cleanly at 480x600 with 12h AM/PM inline clock
+        core.uiResetToStandby();
+        nokia::NokiaFbRenderState fbStandby{};
+        fbStandby.mode = 0;
+        fbStandby.clockText = "7:45 PM";
+        fbStandby.dateText = "30.12.2026";
+        fbStandby.operatorName = "NOKIA";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbStandby));
+
+        // 5. Frameless Keyguard Lock Screen matches Standby vertical stack (clock -> date -> SIM/operator)
+        nokia::NokiaFbRenderState fbLock{};
+        fbLock.mode = 3;
+        fbLock.heroDarkSurface = true;
+        fbLock.heroValue = "7:45 PM";
+        fbLock.heroSub = "30.12.2026";
+        fbLock.operatorName = "NOKIA";
+        fbLock.softLeft = "Unlock";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbLock));
+
+        // 6. Mode 7 J2ME & HAL Live Canvas compositing inside pure C++20 framebuffer
+        std::vector<uint32_t> j2meSrc(128u * 160u, 0xFF0000FFu); // Pure red RGBA_8888 (R=FF, G=00, B=00, A=FF)
+        nokia::NokiaFbRenderState fbGame{};
+        fbGame.mode = 7;
+        fbGame.j2mePixels = j2meSrc.data();
+        fbGame.j2meStridePx = 128;
+        fbGame.j2meWidth = 128;
+        fbGame.j2meHeight = 160;
+        fbGame.j2meScaleMode = 1; // ASPECT_FIT
+        fbGame.j2meTargetW = 128;
+        fbGame.j2meTargetH = 160;
+        fbGame.softLeft = "Options";
+        fbGame.softRight = "Back";
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbGame));
+        // Center pixel of game viewport (x=240, y=300) must match blitted game pixel
+        assert(fb[static_cast<size_t>(300 * kW + 240)] == 0xFF0000FFu);
+
+        nokia::NokiaFbRenderState fbHal{};
+        fbHal.mode = 7;
+        fbHal.j2meNativeDemo = true;
+        fbHal.j2meTargetW = 128;
+        fbHal.j2meTargetH = 160;
+        fbHal.j2meTick = 12;
+        assert(core.uiRenderFramebuffer(fb.data(), kW, kW, kH, fbHal));
+        assert(fb[static_cast<size_t>(260 * kW + 240)] != 0xFF0000FFu);
+    }
+
+    assert(core.shutdownCleanly());
     std::cout << core.telemetrySummary() << '\n';
     return 0;
 }

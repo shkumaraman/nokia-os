@@ -2,13 +2,16 @@ package com.example
 
 import com.example.j2me.ClassFileParser
 import com.example.j2me.JarClassLoader
+import com.example.j2me.JvmInterpreter
 import com.example.j2me.MidletVmEngine
 import com.example.j2me.MidpKeyMap
 import com.example.model.S40Key
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,13 +24,23 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 
 /**
- * End-to-end verification of the pure-Kotlin J2ME MIDP 2.0 / CLDC 1.1 bytecode VM.
- * Constructs real JVM `.class` bytecode inside a real `.jar` MIDlet archive and executes it!
+ * End-to-end verification of the J2ME MIDP 2.0 / CLDC 1.1 bytecode VM host lifecycle.
+ * Uses test-only [JvmInterpreter] on JVM host when `libnokia_os.so` is absent.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MidletVmEngineTest {
+
+    @Before
+    fun registerTestJvmRuntime() {
+        MidletVmEngine.testRuntimeFactory = { loader, host -> JvmInterpreter(loader, host) }
+    }
+
+    @After
+    fun clearTestJvmRuntime() {
+        MidletVmEngine.testRuntimeFactory = null
+    }
 
     @Test
     fun midpKeyMap_matchesOfficialNokiaAndMidpConstants() {
@@ -988,6 +1001,77 @@ class MidletVmEngineTest {
             }
         } finally {
             dummyJar.delete()
+        }
+    }
+
+    @Test
+    fun pausedSelectResumesMidlet_andErroredJarLeavesRunnerOnRightSoftkey() {
+        val jarFile = createSyntheticMovingBoxMidletJar()
+        val host = object : com.example.engine.J2meHostBridge {
+            override fun requestPermission(
+                appId: String,
+                appName: String,
+                permission: com.example.engine.SandboxPermission,
+                reason: String,
+                onResult: (Boolean) -> Unit
+            ) = onResult(false)
+            override fun vibrate(ms: Long) {}
+            override fun beep(freq: Double, ms: Int) {}
+            override fun saveRms(appId: String, rmsJson: String) {}
+            override fun showToast(text: String) {}
+        }
+        val runtime = com.example.engine.J2meRuntime(host)
+        try {
+            runtime.startApp(
+                appId = "box_pause_test",
+                appName = "Box Pause Test",
+                midletClass = jarFile.absolutePath,
+                initialRmsJson = "{}"
+            )
+            val deadline = System.currentTimeMillis() + 3000L
+            while (runtime.vmFrameBitmap.value == null && System.currentTimeMillis() < deadline) {
+                runtime.tick()
+                Thread.sleep(25L)
+            }
+            assertNotNull("Expected initial rendered frame", runtime.vmFrameBitmap.value)
+            assertTrue(runtime.isVmActiveAndUnpaused)
+
+            // Pause app -> SELECT must resume instead of being dropped
+            runtime.pauseApp()
+            assertEquals(com.example.engine.MidletState.PAUSED, runtime.snapshot.value.state)
+            assertTrue(runtime.vmUiState.value.paused)
+            assertTrue(!runtime.isVmActiveAndUnpaused)
+
+            runtime.handleKey(S40Key.SELECT)
+            assertEquals(com.example.engine.MidletState.ACTIVE, runtime.snapshot.value.state)
+            assertTrue(!runtime.vmUiState.value.paused)
+            assertTrue(runtime.isVmActiveAndUnpaused)
+            runtime.destroyApp()
+
+            // Broken/invalid JAR -> errorText published, isRealJarVmActive = false, no stuck softkey trap
+            val badJar = File.createTempFile("corrupt_", ".jar")
+            try {
+                badJar.writeText("not-a-valid-jar")
+                runtime.startApp(
+                    appId = "bad_jar",
+                    appName = "Bad JAR",
+                    midletClass = badJar.absolutePath,
+                    initialRmsJson = "{}"
+                )
+                val errDeadline = System.currentTimeMillis() + 3000L
+                while (runtime.vmUiState.value.errorText == null && System.currentTimeMillis() < errDeadline) {
+                    runtime.tick()
+                    Thread.sleep(25L)
+                }
+                assertNotNull("Corrupt JAR must expose explicit errorText", runtime.vmUiState.value.errorText)
+                assertNull("Corrupt JAR must not paint a fake Compose/Kotlin error bitmap", runtime.vmFrameBitmap.value)
+                assertTrue("Errored VM must not mark itself active", !runtime.isRealJarVmActive)
+            } finally {
+                badJar.delete()
+            }
+        } finally {
+            runtime.destroyApp()
+            jarFile.delete()
         }
     }
 }

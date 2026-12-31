@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,7 +105,6 @@ import com.example.engine.PendingPermissionRequest
 import com.example.engine.PermissionDecision
 import com.example.engine.PermissionManager
 import com.example.engine.S40Settings
-import com.example.model.AlarmRingingState
 import com.example.model.ContextOption
 import com.example.model.InCallState
 import com.example.model.S40BootStyle
@@ -2939,36 +2937,6 @@ fun S40EmergencyAlertOverlay(
 }
 
 @Composable
-fun S40AlarmRingingOverlay(
-    alarm: AlarmRingingState,
-    onStop: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF2B0E0E)),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(18.dp)) {
-            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(52.dp))
-            Spacer(Modifier.height(10.dp))
-            Text("ALARM!", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54F))
-            Text(alarm.timeHm, fontSize = 36.sp, fontFamily = S40Mono, color = Color.White)
-            Text(alarm.label, fontSize = 15.sp, color = Color.White.copy(alpha = 0.85f))
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFFD32F2F))
-                    .padding(horizontal = 20.dp, vertical = 9.dp)
-            ) {
-                Text("Press any key to stop", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-@Composable
 fun S40ProgressOverlay(
     title: String,
     subtitle: String,
@@ -3035,90 +3003,6 @@ fun S40ProgressOverlay(
                     fontWeight = FontWeight.Bold,
                     color = theme.accent
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun S40ScreenSaverOverlay(
-    settings: S40Settings,
-    nowMillis: Long,
-    keyguardLocked: Boolean,
-    onWake: () -> Unit
-) {
-    val tz = runCatching { java.util.TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: java.util.TimeZone.getDefault()
-    val timePattern = if (settings.time24h) "HH:mm" else "h:mm a"
-    val timeStr = SimpleDateFormat(timePattern, Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
-    val dateStr = try {
-        SimpleDateFormat(settings.dateFormat, Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
-    } catch (_: Exception) {
-        SimpleDateFormat("dd.MM.yyyy", Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
-    }
-    val tintColor = if (settings.sleepMode || settings.powerSaver) Color(0xFFB0BEC5) else Color.White
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF040609))
-            .clickable { onWake() },
-        contentAlignment = Alignment.Center
-    ) {
-        if (!settings.sleepMode && settings.screenSaver != "None") {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (settings.screenSaver == "Analogue clock") {
-                    val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMillis }
-                    val hr = cal.get(java.util.Calendar.HOUR)
-                    val min = cal.get(java.util.Calendar.MINUTE)
-                    Canvas(modifier = Modifier.size(116.dp)) {
-                        val c = Offset(size.width / 2f, size.height / 2f)
-                        val r = size.minDimension / 2f - 4f
-                        drawCircle(color = tintColor.copy(alpha = 0.7f), radius = r, center = c, style = Stroke(width = 3f))
-                        val hAngle = Math.toRadians(((hr + min / 60.0) * 30.0) - 90.0)
-                        val mAngle = Math.toRadians((min * 6.0) - 90.0)
-                        drawLine(
-                            color = tintColor,
-                            start = c,
-                            end = Offset(
-                                (c.x + r * 0.52f * kotlin.math.cos(hAngle)).toFloat(),
-                                (c.y + r * 0.52f * kotlin.math.sin(hAngle)).toFloat()
-                            ),
-                            strokeWidth = 5f
-                        )
-                        drawLine(
-                            color = tintColor.copy(alpha = 0.9f),
-                            start = c,
-                            end = Offset(
-                                (c.x + r * 0.78f * kotlin.math.cos(mAngle)).toFloat(),
-                                (c.y + r * 0.78f * kotlin.math.sin(mAngle)).toFloat()
-                            ),
-                            strokeWidth = 3f
-                        )
-                        drawCircle(color = tintColor, radius = 4f, center = c)
-                    }
-                } else {
-                    Text(
-                        text = timeStr,
-                        fontSize = 42.sp,
-                        fontFamily = S40Mono,
-                        fontWeight = FontWeight.Bold,
-                        color = tintColor
-                    )
-                }
-                Text(
-                    text = dateStr,
-                    fontSize = 13.sp,
-                    color = tintColor.copy(alpha = 0.72f)
-                )
-                if (keyguardLocked) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Icon(Icons.Filled.Lock, contentDescription = "Locked", tint = Color(0xFFFFD54F), modifier = Modifier.size(14.dp))
-                        Text("Locked", fontSize = 11.sp, color = Color(0xFFFFD54F))
-                    }
-                }
             }
         }
     }

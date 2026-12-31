@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Legacy CLDC/MIDP lifecycle states.
@@ -60,7 +61,14 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
     val vmUiState: StateFlow<MidletUiSnapshot> = _vmUiState.asStateFlow()
 
     private var activeVmEngine: MidletVmEngine? = null
-    val isRealJarVmActive: Boolean get() = activeVmEngine != null
+    val isRealJarVmActive: Boolean
+        get() = activeVmEngine != null &&
+            _vmUiState.value.errorText == null &&
+            _snapshot.value.state != MidletState.DESTROYED
+    val isVmActiveAndUnpaused: Boolean
+        get() = isRealJarVmActive &&
+            _snapshot.value.state == MidletState.ACTIVE &&
+            !_vmUiState.value.paused
 
     private var activeDeclaredPermissions: Set<SandboxPermission> = emptySet()
     private var activeDisplayProfile: NokiaDisplayProfile = NokiaDisplayProfile.AUTO_NATIVE
@@ -148,7 +156,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                                     appId = appId,
                                     appName = info.name,
                                     permission = perm,
-                                    reason = "Access ${perm.label.lowercase()}",
+                                    reason = "Access ${perm.label.lowercase(Locale.ROOT)}",
                                     onResult = callback
                                 )
                             }
@@ -197,6 +205,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
 
     fun pauseApp() {
         activeVmEngine?.pause()
+        syncVmFlows()
         val cur = _snapshot.value
         if (cur.state == MidletState.ACTIVE) {
             _snapshot.value = cur.copy(state = MidletState.PAUSED, statusText = "Paused")
@@ -205,6 +214,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
 
     fun resumeApp() {
         activeVmEngine?.resume()
+        syncVmFlows()
         val cur = _snapshot.value
         if (cur.state == MidletState.PAUSED) {
             _snapshot.value = cur.copy(state = MidletState.ACTIVE, statusText = "Resumed")
@@ -233,15 +243,16 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
     }
 
     fun handleKey(key: S40Key) {
-        val vm = activeVmEngine
-        if (vm != null) {
-            vm.onKeyDown(key)
-            syncVmFlows()
-            return
-        }
         val cur = _snapshot.value
         if (cur.state == MidletState.PAUSED && key == S40Key.SELECT) {
             resumeApp()
+            return
+        }
+        val vm = activeVmEngine
+        if (vm != null && _vmUiState.value.errorText == null) {
+            vm.onKeyDown(key)
+            syncVmFlows()
+            return
         }
     }
 
@@ -323,7 +334,7 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
         val compatibilityReport: List<Pair<String, String>> = listOf(
             "OS Core & HAL" to "C++20 Core + C17 HAL (Portable OS)",
             "Adaptive Display" to "Density-independent logical viewport & auto-fit",
-            "JVM Bytecode VM" to "Pure-Kotlin CLDC-1.1 / MIDP-2.0 interpreter",
+            "JVM Bytecode VM" to "C++20 CLDC-1.1 / MIDP-2.0 interpreter",
             "MIDP-2.0 Graphics" to "Real Bitmap Canvas, Image, Font, drawRegion, RGB",
             "Nokia UI APIs" to "FullCanvas, DeviceControl, DirectUtils",
             "MIDP-2.0 Game Keys" to "Press/Repeat/Release, -6/-7 softkeys, GameCanvas",

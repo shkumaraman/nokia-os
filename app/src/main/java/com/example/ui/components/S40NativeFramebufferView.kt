@@ -1,0 +1,412 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Rect
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.example.engine.S40Settings
+import com.example.model.S40Key
+import com.example.nativeos.NokiaNativeBridge
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Live pure C++20 32-bit pixel framebuffer display surface (480x600 RGBA_8888, exact 4:5).
+ * Renders the canonical Nokia Series 40 screen directly from libnokia_os.so
+ * (NokiaUiEngine -> NokiaFramebufferRenderer) with smooth filtered scaling
+ * and direct touch hit-testing for grid tiles, list rows, and bottom softkeys.
+ */
+@Composable
+fun S40NativeFramebufferView(
+    settings: S40Settings,
+    nowMillis: Long,
+    operatorName: String,
+    signalBars: Int,
+    batteryPercent: Int,
+    charging: Boolean,
+    torchOn: Boolean,
+    unreadCount: Int,
+    selectedIndex: Int,
+    itemCount: Int,
+    payload: CppFbPayload,
+    contextLabels: Array<String>,
+    contextSelectedIdx: Int = 0,
+    dialogOpen: Boolean,
+    dialogMessage: String,
+    stateKey: Int,
+    onSelectIndex: (Int) -> Unit,
+    onSelectContextOption: (Int) -> Unit = {},
+    onKeyPress: (S40Key) -> Unit,
+    onCalcOp: (String) -> Unit = {},
+    onCalcEquals: () -> Unit = {},
+    onSelectCalDay: (Int) -> Unit = {},
+    onTapScreen: (() -> Unit)? = null,
+    onUserActivity: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val fbWidth = 480
+    val fbHeight = 600
+    val fbBitmap = remember {
+        Bitmap.createBitmap(fbWidth, fbHeight, Bitmap.Config.ARGB_8888)
+    }
+    val paint = remember {
+        Paint().apply {
+            isFilterBitmap = true
+            isAntiAlias = true
+            isDither = false
+        }
+    }
+    val srcRect = remember { Rect(0, 0, fbWidth, fbHeight) }
+    val dstRect = remember { Rect() }
+
+    DisposableEffect(fbBitmap) {
+        onDispose {
+            if (!fbBitmap.isRecycled) {
+                fbBitmap.recycle()
+            }
+        }
+    }
+
+    val tz = remember(settings.timeZone) {
+        runCatching { TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: TimeZone.getDefault()
+    }
+    val clockText = remember(nowMillis, settings.time24h, tz) {
+        SimpleDateFormat(if (settings.time24h) "HH:mm" else "h:mm a", Locale.US).apply {
+            timeZone = tz
+        }.format(Date(nowMillis))
+    }
+    val dateText = remember(nowMillis, settings.dateFormat, tz) {
+        runCatching {
+            SimpleDateFormat(settings.dateFormat, Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
+        }.getOrElse {
+            SimpleDateFormat("dd.MM.yyyy", Locale.US).apply { timeZone = tz }.format(Date(nowMillis))
+        }
+    }
+
+    val theme = settings.theme
+    val safeBattery = if (batteryPercent in 0..100) batteryPercent else (settings.batteryBars.coerceIn(1, 4) * 25)
+    val safeOperator = operatorName.ifBlank { settings.operatorName.ifBlank { "NOKIA" } }
+
+    LaunchedEffect(settings.menuLayout) {
+        NokiaNativeBridge.uiSetMainMenuGridMode(settings.menuLayout == "grid")
+    }
+
+    val latestSelected by rememberUpdatedState(selectedIndex)
+    val latestItemCount by rememberUpdatedState(itemCount)
+    val latestPayload by rememberUpdatedState(payload)
+    val latestContextSize by rememberUpdatedState(contextLabels.size)
+    val latestContextSelected by rememberUpdatedState(contextSelectedIdx)
+    val latestDialogOpen by rememberUpdatedState(dialogOpen)
+    val latestOnSelect by rememberUpdatedState(onSelectIndex)
+    val latestOnSelectContext by rememberUpdatedState(onSelectContextOption)
+    val latestOnKey by rememberUpdatedState(onKeyPress)
+    val latestOnCalcOp by rememberUpdatedState(onCalcOp)
+    val latestOnCalcEquals by rememberUpdatedState(onCalcEquals)
+    val latestOnSelectCalDay by rememberUpdatedState(onSelectCalDay)
+    val latestOnTapScreen by rememberUpdatedState(onTapScreen)
+    val latestOnUserActivity by rememberUpdatedState(onUserActivity)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("cpp_framebuffer_surface")
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                        if (latestOnTapScreen == null) {
+                            latestOnUserActivity()
+                        }
+                        val fx = (offset.x / size.width.toFloat()) * fbWidth.toFloat()
+                        val fy = (offset.y / size.height.toFloat()) * fbHeight.toFloat()
+                        val botY = fbHeight.toFloat() - 68f // height - softH
+
+                        if (latestContextSize > 0) {
+                            if (fy >= botY) return@detectTapGestures
+                            val count = latestContextSize
+                            val sel = latestContextSelected.coerceIn(0, count - 1)
+                            val maxVis = kotlin.math.min(5, count)
+                            val rowH = 64f
+                            val hdrH = 56f
+                            val cardH = hdrH + maxVis * rowH + 14f
+                            val cardW = 370f
+                            val cardX = 14f
+                            val cardY = kotlin.math.max(54f, botY - cardH - 10f)
+                            if (fx in cardX..(cardX + cardW) && fy in cardY..(cardY + cardH)) {
+                                val listStartY = cardY + hdrH + 6f
+                                if (fy >= listStartY) {
+                                    var first = 0
+                                    if (sel >= maxVis) first = sel - maxVis + 1
+                                    val slot = ((fy - listStartY) / rowH).toInt()
+                                    val idx = first + slot
+                                    if (slot in 0 until maxVis && idx in 0 until count) {
+                                        latestOnSelectContext(idx)
+                                    }
+                                }
+                            } else {
+                                latestOnKey(S40Key.SOFT_RIGHT)
+                            }
+                            return@detectTapGestures
+                        }
+
+                        if (latestDialogOpen) return@detectTapGestures
+                        latestOnTapScreen?.let { wake ->
+                            wake()
+                            return@detectTapGestures
+                        }
+                        val p = latestPayload
+                        val topY = if (p.mode == 3 && p.headerTitle.isEmpty() && p.heroDarkSurface) 50f else (50f + 66f)
+                        if (fy < topY || fy >= botY) return@detectTapGestures
+                        if (p.mode == 4) {
+                            val pad = 18f
+                            val dispH = 140f
+                            val dispW = fbWidth - pad * 2f
+                            val padAreaTop = topY + pad + dispH + 22f
+                            val padSize = kotlin.math.min(dispW - 90f, botY - padAreaTop - 58f)
+                            val cell = kotlin.math.max(56f, padSize / 3f)
+                            val gridW = cell * 3f
+                            val gx = (fbWidth - gridW) * 0.5f
+                            val gy = padAreaTop + kotlin.math.max(0f, (botY - padAreaTop - 48f - gridW) * 0.5f)
+                            if (fx >= gx && fx < gx + gridW && fy >= gy && fy < gy + gridW) {
+                                val col = ((fx - gx) / cell).toInt().coerceIn(0, 2)
+                                val row = ((fy - gy) / cell).toInt().coerceIn(0, 2)
+                                when {
+                                    col == 1 && row == 0 -> latestOnCalcOp("+")
+                                    col == 0 && row == 1 -> latestOnCalcOp("÷")
+                                    col == 1 && row == 1 -> latestOnCalcEquals()
+                                    col == 2 && row == 1 -> latestOnCalcOp("×")
+                                    col == 1 && row == 2 -> latestOnCalcOp("-")
+                                }
+                            }
+                            return@detectTapGestures
+                        }
+
+                        if (p.mode == 5) {
+                            val padX = 14f
+                            val cellW = (fbWidth - padX * 2f) / 7f
+                            val gridTop = topY + 42f
+                            val cal = java.util.Calendar.getInstance().apply {
+                                set(java.util.Calendar.YEAR, p.calYear)
+                                set(java.util.Calendar.MONTH, p.calMonth.coerceIn(0, 11))
+                                set(java.util.Calendar.DAY_OF_MONTH, 1)
+                            }
+                            val dim = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                            val sun0 = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
+                            val firstDow = (sun0 + 6) % 7 // 0=Mon..6=Sun
+                            val weeks = (firstDow + dim + 6) / 7
+                            val cellH = if (weeks >= 6) 40f else 46f
+                            if (fy >= gridTop && fy < gridTop + weeks * cellH && fx >= padX && fx < fbWidth - padX) {
+                                val col = ((fx - padX) / cellW).toInt().coerceIn(0, 6)
+                                val row = ((fy - gridTop) / cellH).toInt().coerceIn(0, weeks - 1)
+                                val day = row * 7 + col - firstDow + 1
+                                if (day in 1..dim) latestOnSelectCalDay(day)
+                            } else {
+                                val listTop = gridTop + weeks * cellH + 10f
+                                val count = latestItemCount
+                                if (fy >= listTop && fy < botY && count > 0) {
+                                    val sel = latestSelected.coerceIn(0, count - 1)
+                                    val rowH = 72f
+                                    val maxVis = (((botY - listTop) - 8f) / rowH).toInt().coerceAtLeast(1)
+                                    var first = 0
+                                    if (sel >= maxVis) first = sel - maxVis + 1
+                                    if (first + maxVis > count) first = (count - maxVis).coerceAtLeast(0)
+                                    val slot = ((fy - (listTop + 4f)) / rowH).toInt()
+                                    val idx = first + slot
+                                    if (slot in 0 until maxVis && idx in 0 until count) {
+                                        if (idx == sel) latestOnKey(S40Key.SELECT) else latestOnSelect(idx)
+                                    }
+                                }
+                            }
+                            return@detectTapGestures
+                        }
+
+                        val count = latestItemCount
+                        if (count <= 0) return@detectTapGestures
+                        val sel = latestSelected.coerceIn(0, count - 1)
+
+                        if (p.isGridScreen) {
+                            val cols = 3
+                            val rowsVis = 3
+                            val totalRows = (count + cols - 1) / cols
+                            val selRow = sel / cols
+                            var firstRow = 0
+                            if (selRow >= rowsVis) firstRow = selRow - rowsVis + 1
+                            if (firstRow + rowsVis > totalRows) firstRow = (totalRows - rowsVis).coerceAtLeast(0)
+
+                            val padX = 10f
+                            val padY = 6f
+                            val cellW = (fbWidth - padX * 2f - 8f) / cols
+                            val cellH = ((botY - topY) - padY * 2f) / rowsVis
+                            val col = ((fx - padX) / cellW).toInt().coerceIn(0, cols - 1)
+                            val row = ((fy - (topY + padY)) / cellH).toInt().coerceIn(0, rowsVis - 1)
+                            val idx = (firstRow + row) * cols + col
+                            if (idx in 0 until count) {
+                                if (idx == sel) {
+                                    latestOnKey(S40Key.SELECT)
+                                } else {
+                                    latestOnSelect(idx)
+                                }
+                            }
+                        } else if (p.mode == 1 || (p.showMainMenuIcons && !p.isGridScreen)) {
+                            val rowH = 72f
+                            val maxVis = (((botY - topY) - 8f) / rowH).toInt().coerceAtLeast(1)
+                            var first = 0
+                            if (sel >= maxVis) first = sel - maxVis + 1
+                            if (first + maxVis > count) first = (count - maxVis).coerceAtLeast(0)
+                            val slot = ((fy - (topY + 4f)) / rowH).toInt()
+                            val idx = first + slot
+                            if (slot in 0 until maxVis && idx in 0 until count) {
+                                if (idx == sel) {
+                                    latestOnKey(S40Key.SELECT)
+                                } else {
+                                    latestOnSelect(idx)
+                                }
+                            }
+                        } else if (p.mode == 3 && p.rowLabels.isNotEmpty()) {
+                            val listTop = topY + 16f + kotlin.math.min((botY - topY) - 130f, 244f) + 6f
+                            if (fy >= listTop && fy < botY) {
+                                val rowH = 72f
+                                val maxVis = (((botY - listTop) - 8f) / rowH).toInt().coerceAtLeast(1)
+                                var first = 0
+                                if (sel >= maxVis) first = sel - maxVis + 1
+                                if (first + maxVis > count) first = (count - maxVis).coerceAtLeast(0)
+                                val slot = ((fy - (listTop + 4f)) / rowH).toInt()
+                                val idx = first + slot
+                                if (slot in 0 until maxVis && idx in 0 until count) {
+                                    if (idx == sel) latestOnKey(S40Key.SELECT) else latestOnSelect(idx)
+                                }
+                            }
+                        }
+                    }
+                }
+                .semantics { contentDescription = "Nokia Series 40 C++ framebuffer display" }
+        ) {
+            @Suppress("UNUSED_EXPRESSION")
+            stateKey
+
+            val rendered = NokiaNativeBridge.uiRenderFramebuffer(
+                bitmap = fbBitmap,
+                accentArgb = theme.accent.toArgb(),
+                headerArgb = theme.headerBgBottom.toArgb(),
+                screenBgArgb = theme.screenBg.toArgb(),
+                textPrimaryArgb = theme.textPrimary.toArgb(),
+                textSecondaryArgb = theme.textSecondary.toArgb(),
+                clockText = sanitizeNokiaAscii(clockText),
+                dateText = sanitizeNokiaAscii(dateText),
+                operatorName = sanitizeNokiaAscii(safeOperator),
+                profileLabel = sanitizeNokiaAscii(settings.activeProfile.displayName),
+                signalBars = signalBars.coerceIn(0, 4),
+                batteryPercent = safeBattery,
+                charging = charging,
+                silent = settings.isSilent,
+                torchOn = torchOn,
+                unreadCount = unreadCount.coerceAtLeast(0),
+                mode = payload.mode,
+                headerTitle = sanitizeNokiaAscii(payload.headerTitle),
+                headerBadge = sanitizeNokiaAscii(payload.headerBadge),
+                softLeft = sanitizeNokiaAscii(payload.softLeft),
+                softCenter = sanitizeNokiaAscii(payload.softCenter),
+                softRight = sanitizeNokiaAscii(payload.softRight),
+                selectedIndex = selectedIndex,
+                activeRowIndex = payload.activeRowIndex,
+                showRadioDots = payload.showRadioDots,
+                showMainMenuIcons = payload.showMainMenuIcons,
+                rowLabels = Array(payload.rowLabels.size) { sanitizeNokiaAscii(payload.rowLabels[it]) },
+                rowValues = Array(payload.rowValues.size) { sanitizeNokiaAscii(payload.rowValues[it]) },
+                contextLabels = Array(contextLabels.size) { sanitizeNokiaAscii(contextLabels[it]) },
+                bodyText = sanitizeNokiaAscii(payload.bodyText),
+                dialogMessage = sanitizeNokiaAscii(dialogMessage),
+                heroValue = sanitizeNokiaAscii(payload.heroValue),
+                heroSub = sanitizeNokiaAscii(payload.heroSub),
+                heroStatus = sanitizeNokiaAscii(payload.heroStatus),
+                heroDarkSurface = payload.heroDarkSurface,
+                extraInts = payload.extraInts(),
+                j2meBitmap = payload.j2meBitmap
+            )
+            if (rendered && !fbBitmap.isRecycled) {
+                dstRect.set(0, 0, size.width.toInt(), size.height.toInt())
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawBitmap(fbBitmap, srcRect, dstRect, paint)
+                }
+            }
+        }
+
+        // Transparent touch targets mapped over the taller C++20 softkey bar (minimum 48.dp)
+        if (payload.mode != 6) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("cpp_fb_soft_left")
+                        .clickable(
+                            role = Role.Button,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "Left softkey"
+                        ) { onKeyPress(S40Key.SOFT_LEFT) }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("cpp_fb_soft_center")
+                        .clickable(
+                            role = Role.Button,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "Select"
+                        ) { onKeyPress(S40Key.SELECT) }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("cpp_fb_soft_right")
+                        .clickable(
+                            role = Role.Button,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "Right softkey"
+                        ) { onKeyPress(S40Key.SOFT_RIGHT) }
+                )
+            }
+        }
+    }
+}

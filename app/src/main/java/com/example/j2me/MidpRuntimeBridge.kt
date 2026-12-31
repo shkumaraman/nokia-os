@@ -1,6 +1,9 @@
 package com.example.j2me
 
 import java.io.ByteArrayInputStream
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.pow
 
 /**
  * MIDP 2.0 Command representation for Displayable softkeys & menus.
@@ -230,7 +233,7 @@ class MidpRuntimeBridge(
         "getAppProperty" -> HostCallResult.Handled(loader.manifestProps[JvmConvert.asString(args.getOrNull(0))])
         "notifyDestroyed" -> { onDestroyRequested(); throw JvmMidletDestroyedException() }
         "platformRequest" -> {
-            val url = JvmConvert.asString(args.getOrNull(0)).lowercase()
+            val url = JvmConvert.asString(args.getOrNull(0)).lowercase(Locale.ROOT)
             val reqToken = when {
                 url.startsWith("http://") || url.startsWith("https://") -> "internet"
                 url.startsWith("file://") -> "file_access"
@@ -669,14 +672,14 @@ class MidpRuntimeBridge(
             if (status == 1) {
                 val note = JvmConvert.toInt(args.getOrNull(0))
                 val duration = JvmConvert.toInt(args.getOrNull(1)).coerceIn(20, 400)
-                val freq = 440.0 * Math.pow(2.0, (note - 69) / 12.0)
+                val freq = 440.0 * 2.0.pow((note - 69) / 12.0)
                 onBeep(freq, duration)
             } else if (status == -1) {
                 onRequestPermission("media") { granted ->
                     if (granted) {
                         val note = JvmConvert.toInt(args.getOrNull(0))
                         val duration = JvmConvert.toInt(args.getOrNull(1)).coerceIn(20, 400)
-                        val freq = 440.0 * Math.pow(2.0, (note - 69) / 12.0)
+                        val freq = 440.0 * 2.0.pow((note - 69) / 12.0)
                         onBeep(freq, duration)
                     }
                 }
@@ -684,7 +687,7 @@ class MidpRuntimeBridge(
             HostCallResult.Handled(null)
         }
         "createPlayer" -> {
-            val locator = JvmConvert.asString(args.getOrNull(0)).lowercase()
+            val locator = JvmConvert.asString(args.getOrNull(0)).lowercase(Locale.ROOT)
             val reqToken = when {
                 locator.startsWith("capture://video") || locator.startsWith("capture://image") -> "camera"
                 locator.startsWith("capture://audio") -> "microphone"
@@ -729,7 +732,7 @@ class MidpRuntimeBridge(
 
     private fun handleConnector(name: String, args: Array<Any?>): HostCallResult {
         val rawUrl = JvmConvert.asString(args.getOrNull(0)).trim()
-        val lower = rawUrl.lowercase()
+        val lower = rawUrl.lowercase(Locale.ROOT)
         val isHttp = lower.startsWith("https://") || lower.startsWith("http://")
         val isSocket = lower.startsWith("socket://") || lower.startsWith("ssl://") || lower.startsWith("datagram://")
         val isFile = lower.startsWith("file://")
@@ -813,10 +816,9 @@ class MidpRuntimeBridge(
 
         fun execute(): HttpResult {
             cached?.let { return it }
-            val client = okhttp3.OkHttpClient.Builder().followRedirects(true).followSslRedirects(false).build()
-            val reqBuilder = okhttp3.Request.Builder().url(url).method(method.uppercase(), null)
+            val reqBuilder = okhttp3.Request.Builder().url(url).method(method.uppercase(Locale.ROOT), null)
             headers.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
-            val result = client.newCall(reqBuilder.build()).execute().use { resp ->
+            val result = sharedHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val data = resp.body?.bytes() ?: ByteArray(0)
                 val ct = resp.body?.contentType()?.toString() ?: "application/octet-stream"
                 HttpResult(resp.code, ct, data)
@@ -827,6 +829,18 @@ class MidpRuntimeBridge(
 
         fun openStream(): java.io.InputStream = ByteArrayInputStream(execute().bytes)
         fun close() { cached = null }
+    }
+
+    companion object {
+        private val sharedHttpClient: okhttp3.OkHttpClient by lazy {
+            okhttp3.OkHttpClient.Builder()
+                .followRedirects(true)
+                .followSslRedirects(false)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .callTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }
 

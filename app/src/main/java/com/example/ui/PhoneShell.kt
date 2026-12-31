@@ -409,6 +409,9 @@ private fun NavigationCluster(
                 hapticEnabled = hapticEnabled,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
+                longPressMs = longPressMs,
+                onLongPressRepeat = onKeyLongPressRepeat,
+                onRelease = onKeyRelease,
                 cornerRadius = 14.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -824,11 +827,16 @@ private fun HardwareButton(
     hapticEnabled: Boolean,
     onPress: (S40Key) -> Unit,
     onLongPress: (S40Key) -> Unit,
+    longPressMs: Long = 420L,
+    onLongPressRepeat: ((S40Key) -> Unit)? = null,
+    onRelease: ((S40Key) -> Unit)? = null,
+    holdRepeatMs: Long = 200L,
     cornerRadius: androidx.compose.ui.unit.Dp = 12.dp,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var pressed by remember { mutableStateOf(false) }
     val active = pressed || isActive
     val scale by animateFloatAsState(
@@ -864,19 +872,55 @@ private fun HardwareButton(
                 contentDescription = contentDesc
                 role = Role.Button
             }
-            .pointerInput(key, hapticEnabled) {
-                detectTapGestures(
-                    onPress = {
-                        pressed = true
-                        if (hapticEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            .pointerInput(key, hapticEnabled, longPressMs, onLongPressRepeat != null) {
+                if (onLongPressRepeat != null) {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            if (hapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            var longFired = false
+                            val holdJob = scope.launch {
+                                kotlinx.coroutines.delay(longPressMs.coerceIn(300L, 900L))
+                                longFired = true
+                                if (hapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onLongPress(key)
+                                while (true) {
+                                    kotlinx.coroutines.delay(holdRepeatMs.coerceIn(100L, 300L))
+                                    onLongPressRepeat(key)
+                                }
+                            }
+                            val released = try {
+                                tryAwaitRelease()
+                            } finally {
+                                holdJob.cancel()
+                                pressed = false
+                                if (longFired) {
+                                    onRelease?.invoke(key)
+                                }
+                            }
+                            if (released && !longFired) {
+                                onPress(key)
+                            }
                         }
-                        tryAwaitRelease()
-                        pressed = false
-                    },
-                    onTap = { onPress(key) },
-                    onLongPress = { onLongPress(key) }
-                )
+                    )
+                } else {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            if (hapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { onPress(key) },
+                        onLongPress = { onLongPress(key) }
+                    )
+                }
             },
         contentAlignment = Alignment.Center
     ) {

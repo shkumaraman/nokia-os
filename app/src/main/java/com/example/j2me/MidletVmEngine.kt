@@ -34,9 +34,9 @@ data class MidletUiSnapshot(
 )
 
 /**
- * Pure-Kotlin J2ME MIDP 2.0 / CLDC 1.1 Virtual Machine runner.
- * Executes real `.jar` MIDlet `.class` bytecode into a live Android [Bitmap] framebuffer
- * with full Nokia keypad routing, persistent RMS storage, timers, and threads.
+ * J2ME MIDP 2.0 / CLDC 1.1 Virtual Machine runner powered by Nokia C++20 OS ([NativeJvmEngine]).
+ * Executes real `.jar` MIDlet `.class` bytecode into a live [Bitmap] pixel buffer composited directly
+ * by `NokiaFramebufferRenderer` (`mode = 7`), with Nokia keypad routing, RMS storage, timers, and threads.
  */
 class MidletVmEngine(
     private val jarFile: File,
@@ -137,7 +137,9 @@ class MidletVmEngine(
                 } else {
                     null
                 }
-                val vm: JvmRuntimeEngine = nativeVm ?: JvmInterpreter(jarLoader, midpBridge)
+                val vm: JvmRuntimeEngine = nativeVm
+                    ?: testRuntimeFactory?.invoke(jarLoader, midpBridge)
+                    ?: throw IllegalStateException("Nokia C++20 J2ME VM unavailable (libnokia_os.so inactive)")
                 interpreter = vm
 
                 midpBridge.onThreadStart = { threadObj -> spawnWorkerThread(threadObj) }
@@ -184,13 +186,7 @@ class MidletVmEngine(
             } catch (_: JvmMidletDestroyedException) {
                 stop()
             } catch (t: Throwable) {
-                running.set(false)
-                _uiState.value = _uiState.value.copy(
-                    running = false,
-                    errorText = "${t.javaClass.simpleName}: ${t.message ?: "Failed to run JAR"}",
-                    statusText = "VM error"
-                )
-                renderFallbackError(t.message ?: "Unable to start MIDlet")
+                reportVmError("${t.javaClass.simpleName}: ${t.message ?: "Failed to run JAR"}")
             }
         }
     }
@@ -411,7 +407,7 @@ class MidletVmEngine(
             } catch (_: JvmMidletDestroyedException) {
                 stop()
             } catch (t: Throwable) {
-                renderFallbackError("paint(): ${t.message ?: t.javaClass.simpleName}")
+                reportVmError("paint(): ${t.message ?: t.javaClass.simpleName}")
             }
         } else {
             renderLcduiScreen(d)
@@ -486,22 +482,19 @@ class MidletVmEngine(
         }
     }
 
-    private fun renderFallbackError(message: String) {
-        synchronized(renderLock) {
-            val canvas = Canvas(backBuffer)
-            canvas.drawColor(0xFF0E1B2A.toInt())
-            val p = Paint().apply {
-                color = 0xFFFF8A80.toInt()
-                textSize = 11f
-                typeface = Typeface.MONOSPACE
-                isAntiAlias = true
-            }
-            canvas.drawText("MIDlet Error", 8f, 22f, p)
-            p.color = 0xFFCFD8DC.toInt()
-            val chunks = message.chunked(26).take(8)
-            chunks.forEachIndexed { idx, line -> canvas.drawText(line, 8f, 42f + idx * 15f, p) }
-            publishBitmapCopyLocked(backBuffer)
+    private fun reportVmError(message: String) {
+        running.set(false)
+        paused.set(false)
+        pauseLock.withLock {
+            pauseCondition.signalAll()
         }
+        _frameBitmap.value = null
+        _uiState.value = _uiState.value.copy(
+            running = false,
+            paused = false,
+            errorText = message,
+            statusText = "VM error"
+        )
     }
 
     private fun publishFlushedImage(src: Bitmap) {
@@ -625,5 +618,10 @@ class MidletVmEngine(
         S40Key.DPAD_DOWN, S40Key.NUM_8 -> 0x0040
         S40Key.SELECT, S40Key.NUM_5 -> 0x0100
         else -> 0
+    }
+
+    companion object {
+        @Volatile
+        internal var testRuntimeFactory: ((JarClassLoader, HostMethodHandler) -> JvmRuntimeEngine)? = null
     }
 }

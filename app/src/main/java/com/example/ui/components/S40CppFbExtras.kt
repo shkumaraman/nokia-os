@@ -1,0 +1,691 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import com.example.data.BookmarkEntity
+import com.example.data.CalendarEventEntity
+import com.example.data.ContactEntity
+import com.example.data.FileItemEntity
+import com.example.data.J2meAppEntity
+import com.example.data.MessageEntity
+import com.example.data.NoteEntity
+import com.example.data.PermissionRecordEntity
+import com.example.engine.FileBrowserEntry
+import com.example.engine.FileStorageEngine
+import com.example.engine.J2meCanvasSnapshot
+import com.example.engine.MidletState
+import com.example.engine.PermissionManager
+import com.example.engine.S40Settings
+import com.example.j2me.MidletUiSnapshot
+import com.example.model.AlarmRingingState
+import com.example.model.InCallState
+import com.example.model.S40Screen
+import com.example.ui.screens.FileManagerHomeRow
+import com.example.viewmodel.ContactEditDraft
+import com.example.viewmodel.MediaUiState
+import com.example.viewmodel.OrganizerUiState
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Pure C++20 framebuffer payloads for system overlays (ScreenSaver, Keyguard, AlarmRinging, ActiveCall).
+ */
+fun buildCppFbOverlayPayload(
+    settings: S40Settings,
+    nowMillis: Long,
+    operatorName: String,
+    isScreenSaverActive: Boolean,
+    ringingAlarm: AlarmRingingState?,
+    keyguardLocked: Boolean,
+    lockedEmergencyBuf: String,
+    inCall: InCallState?
+): CppFbPayload? {
+    val tz = runCatching { TimeZone.getTimeZone(settings.timeZone) }.getOrNull() ?: TimeZone.getDefault()
+    val clockFmt = SimpleDateFormat(if (settings.time24h) "HH:mm" else "h:mm a", Locale.US).apply { timeZone = tz }
+    val dateFmt = runCatching {
+        SimpleDateFormat(settings.dateFormat, Locale.US).apply { timeZone = tz }
+    }.getOrElse {
+        SimpleDateFormat("dd.MM.yyyy", Locale.US).apply { timeZone = tz }
+    }
+
+    if (ringingAlarm != null) {
+        val displayTime = if (ringingAlarm.timeHm.isNotBlank()) {
+            com.example.viewmodel.S40ViewModel.formatTimeForDisplay(ringingAlarm.timeHm, settings.time24h)
+        } else {
+            clockFmt.format(Date(nowMillis))
+        }
+        return CppFbPayload(
+            mode = 3,
+            headerTitle = "Alarm",
+            softLeft = "Stop",
+            softCenter = "Stop",
+            softRight = "Close",
+            heroStatus = "RINGING",
+            heroValue = displayTime,
+            heroSub = ringingAlarm.label.ifBlank { "Alarm" },
+            heroDarkSurface = true
+        )
+    }
+
+    if (inCall != null) {
+        val statusLabel = when {
+            inCall.isConference -> if (inCall.conferenceHeld) "CONF HELD" else "CONFERENCE"
+            inCall.isHeld -> "ON HOLD"
+            inCall.isIncoming && !inCall.isConnected -> "INCOMING"
+            !inCall.isConnected -> "DIALLING"
+            else -> "CONNECTED"
+        }
+        val mm = inCall.durationSeconds / 60
+        val ss = inCall.durationSeconds % 60
+        val dur = String.format(Locale.US, "%02d:%02d", mm, ss)
+        val mainTitle = if (inCall.isConference) {
+            "Conference (${inCall.participants.size})"
+        } else {
+            inCall.contactName.ifBlank { inCall.number }.ifBlank { "Call" }
+        }
+        val rows = buildList {
+            if (inCall.dtmfBuffer.isNotEmpty()) {
+                add("DTMF" to inCall.dtmfBuffer)
+            }
+            add("SIM" to inCall.simSlot)
+            add("Audio" to if (inCall.isSpeaker) "Loudspeaker" else "Handset")
+            add("Mic" to if (inCall.isMuted) "Muted" else "Active")
+            if (inCall.statusNote.isNotBlank()) add("Note" to inCall.statusNote)
+        }
+        return CppFbPayload(
+            mode = 3,
+            headerTitle = "Active call",
+            headerBadge = inCall.simSlot,
+            softLeft = "Options",
+            softCenter = when {
+                inCall.participants.size > 1 && !inCall.isConference -> "Swap"
+                inCall.isMuted -> "Unmute"
+                else -> "Mute"
+            },
+            softRight = if (inCall.dtmfBuffer.isNotEmpty()) "Clear" else if (inCall.isSpeaker) "Handset" else "Loudsp.",
+            heroStatus = statusLabel,
+            heroValue = if (inCall.isConnected) dur else mainTitle.take(12),
+            heroSub = if (inCall.isConnected) mainTitle else inCall.number,
+            heroBars = if (inCall.isConnected && !inCall.isMuted) 4 else 1,
+            heroDarkSurface = true,
+            rowLabels = Array(rows.size) { rows[it].first },
+            rowValues = Array(rows.size) { rows[it].second }
+        )
+    }
+
+    if (isScreenSaverActive) {
+        val showTime = settings.alwaysOnDisplay && !settings.sleepMode && settings.screenSaver != "None"
+        val isAnalogue = showTime && settings.screenSaver == "Analogue clock"
+        val cal = Calendar.getInstance(tz).apply { timeInMillis = nowMillis }
+        return CppFbPayload(
+            mode = 6,
+            headerTitle = "",
+            softLeft = "",
+            softCenter = "",
+            softRight = "",
+            heroStatus = when {
+                !showTime -> "OFF"
+                isAnalogue -> "ANALOGUE"
+                else -> "DIGITAL"
+            },
+            heroValue = if (showTime) clockFmt.format(Date(nowMillis)) else "",
+            heroSub = if (showTime) dateFmt.format(Date(nowMillis)) else "",
+            heroDarkSurface = showTime,
+            heroProgress = if (settings.powerSaver) 1 else 0,
+            calSelectedDay = cal.get(Calendar.HOUR_OF_DAY),
+            calTodayDay = cal.get(Calendar.MINUTE)
+        )
+    }
+
+    if (keyguardLocked) {
+        val isEmergency = lockedEmergencyBuf.isNotEmpty() && com.example.nativeos.NokiaNativeBridge.telIsEmergency(lockedEmergencyBuf)
+        return CppFbPayload(
+            mode = 3,
+            headerTitle = "",
+            softLeft = "Unlock",
+            softCenter = if (isEmergency) "SOS $lockedEmergencyBuf" else "",
+            softRight = if (lockedEmergencyBuf.isNotEmpty()) "Clear" else "",
+            heroStatus = "",
+            heroValue = lockedEmergencyBuf.ifBlank { clockFmt.format(Date(nowMillis)) },
+            heroSub = if (lockedEmergencyBuf.isNotEmpty()) "Press Unlock or Call" else dateFmt.format(Date(nowMillis)),
+            heroDarkSurface = true
+        )
+    }
+
+    return null
+}
+
+/**
+ * Pure C++20 framebuffer payloads for the remaining OS screens (Dialer, Media, Organiser,
+ * Files, Gallery, Apps Installer/Permissions, J2ME VM/HAL runner, Editors, and Address Bar).
+ * Returns null only for hardware/native Android views (Camera, Video, WebView, image viewer/editor/slideshow).
+ */
+fun buildCppFbExtraPayload(
+    screen: S40Screen,
+    settings: S40Settings,
+    nowMillis: Long,
+    contacts: List<ContactEntity>,
+    messages: List<MessageEntity>,
+    events: List<CalendarEventEntity>,
+    notes: List<NoteEntity>,
+    files: List<FileItemEntity>,
+    bookmarks: List<BookmarkEntity>,
+    j2meApps: List<J2meAppEntity>,
+    permRecords: List<PermissionRecordEntity>,
+    dialBuffer: String,
+    media: MediaUiState,
+    org: OrganizerUiState,
+    ussdCode: String,
+    textBuf: String,
+    composeRec: String,
+    composeSubj: String,
+    composeAttachmentName: String,
+    composeFocusRec: Boolean,
+    inputModeBadge: String,
+    contactEditDraft: ContactEditDraft,
+    browserAddressText: String,
+    fileSearchQuery: String,
+    fileMgrHomeRows: List<FileManagerHomeRow>,
+    fileMgrFolderEntries: List<FileBrowserEntry>,
+    activeFileStorage: String,
+    highlightedIsJavaPkg: Boolean = false,
+    j2meSnap: J2meCanvasSnapshot = J2meCanvasSnapshot("", "", MidletState.IDLE, ""),
+    j2meVmUi: MidletUiSnapshot = MidletUiSnapshot(),
+    j2meVmFrame: Bitmap? = null
+): CppFbPayload? {
+    fun list(
+        title: String,
+        rows: List<Pair<String, String>>,
+        left: String = screen.leftSoftLabel,
+        center: String = screen.centerSoftLabel,
+        right: String = screen.rightSoftLabel,
+        badge: String = ""
+    ) = CppFbPayload(
+        mode = 1,
+        headerTitle = title,
+        headerBadge = badge,
+        softLeft = left,
+        softCenter = center,
+        softRight = right,
+        rowLabels = Array(rows.size) { rows[it].first },
+        rowValues = Array(rows.size) { rows[it].second }
+    )
+
+    fun fmtMmSs(ms: Int): String {
+        val sec = (ms / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    return when (screen) {
+        is S40Screen.Dialer -> {
+            val matched = contacts.find {
+                dialBuffer.isNotBlank() && it.phone.replace(" ", "") == dialBuffer.replace(" ", "")
+            }?.name
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Dial",
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                heroStatus = if (matched != null) "MATCH" else "KEYPAD",
+                heroValue = dialBuffer.ifBlank { "_" },
+                heroSub = matched ?: if (dialBuffer.isBlank()) "Type number to dial" else "Press Call to connect",
+                bodyText = "Use keypad 0-9, *, # to enter a number. Press Call or center key to dial."
+            )
+        }
+        is S40Screen.MusicPlayer -> {
+            val tracks = files.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
+            val trackName = media.currentTrackName.ifBlank {
+                tracks.getOrNull(media.trackIdx.coerceIn(0, (tracks.size - 1).coerceAtLeast(0)))?.name ?: "No track"
+            }
+            val pct = if (media.musicDurationMs > 0) ((media.musicPositionMs * 100L) / media.musicDurationMs).toInt().coerceIn(0, 100) else 0
+            val rows = listOf(
+                "Volume" to "${media.musicVolumePercent}%",
+                "Equalizer" to media.equalizerPreset,
+                "Repeat" to if (media.repeatOn) "On" else "Off",
+                "Shuffle" to if (media.shuffleOn) "On" else "Off"
+            )
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Music player",
+                headerBadge = "${tracks.size}",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (media.isPlaying) "Pause" else "Play",
+                softRight = screen.rightSoftLabel,
+                heroStatus = if (media.isPlaying) "PLAYING" else if (media.musicPaused) "PAUSED" else "STOPPED",
+                heroValue = if (media.musicDurationMs > 0) "${fmtMmSs(media.musicPositionMs)}/${fmtMmSs(media.musicDurationMs)}" else "AUDIO",
+                heroSub = trackName.take(26),
+                heroProgress = pct,
+                heroBars = if (media.isPlaying) 4 else 1,
+                rowLabels = Array(rows.size) { rows[it].first },
+                rowValues = Array(rows.size) { rows[it].second }
+            )
+        }
+        is S40Screen.FmRadio -> {
+            val station = media.radioStations.getOrNull(media.radioStationIndex.coerceIn(0, (media.radioStations.size - 1).coerceAtLeast(0)))
+            val rows = listOf(
+                "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
+                "Region" to media.radioRegion,
+                "Presets" to "${media.radioPresets.size}",
+                "Stations" to "${media.radioStations.size}"
+            )
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Live Radio",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (media.fmPlaying) "Stop" else "Play",
+                softRight = screen.rightSoftLabel,
+                heroStatus = when {
+                    media.fmBuffering -> "BUFFERING"
+                    media.fmPlaying -> "ON AIR"
+                    else -> "READY"
+                },
+                heroValue = station?.let {
+                    if (it.bitrateKbps > 0) "${it.bitrateKbps}KBPS" else it.codec.ifBlank { "FM" }
+                }?.take(8)?.uppercase(Locale.US) ?: "RADIO",
+                heroSub = station?.name?.take(26) ?: media.radioError ?: "Press Play to stream",
+                heroBars = if (media.fmPlaying) 5 else 2,
+                rowLabels = Array(rows.size) { rows[it].first },
+                rowValues = Array(rows.size) { rows[it].second }
+            )
+        }
+        is S40Screen.VoiceRecorder -> {
+            val mm = media.recordingSeconds / 60
+            val ss = media.recordingSeconds % 60
+            val recs = files.count { it.folder == "Recordings" }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Recorder",
+                headerBadge = "$recs",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (media.recordingVoice) "Stop" else "Record",
+                softRight = screen.rightSoftLabel,
+                heroStatus = if (media.recordingVoice) "RECORDING" else "READY",
+                heroValue = String.format(Locale.US, "%02d:%02d", mm, ss),
+                heroSub = if (media.recordingVoice) "Recording voice clip..." else "Saved clips: $recs",
+                heroBars = if (media.recordingVoice) 4 else 1,
+                bodyText = "Press Record/Stop to capture real audio into Files -> Recordings."
+            )
+        }
+        is S40Screen.Stopwatch -> {
+            val totalSec = org.swMillis / 1000L
+            val cs = (org.swMillis % 1000L) / 10L
+            val formatted = String.format(Locale.US, "%02d:%02d.%02d", totalSec / 60L, totalSec % 60L, cs)
+            val lapRows = org.swLaps.mapIndexed { idx, ms ->
+                val s = ms / 1000L
+                val c = (ms % 1000L) / 10L
+                "Lap ${idx + 1}" to String.format(Locale.US, "%02d:%02d.%02d", s / 60L, s % 60L, c)
+            }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Stopwatch",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (org.swRunning) "Pause" else "Start",
+                softRight = screen.rightSoftLabel,
+                heroStatus = if (org.swRunning) "RUNNING" else "READY",
+                heroValue = formatted,
+                heroSub = if (lapRows.isEmpty()) "Options for Lap / Reset" else "${lapRows.size} lap(s)",
+                rowLabels = Array(lapRows.size) { lapRows[it].first },
+                rowValues = Array(lapRows.size) { lapRows[it].second }
+            )
+        }
+        is S40Screen.CountdownTimer -> {
+            val left = org.timerSecondsLeft.coerceAtLeast(0)
+            val total = org.timerInitialSeconds.coerceAtLeast(1)
+            val pct = ((left * 100L) / total).toInt().coerceIn(0, 100)
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Timer",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (org.timerRunning) "Pause" else "Start",
+                softRight = screen.rightSoftLabel,
+                heroStatus = when {
+                    org.timerRunning -> "RUNNING"
+                    left == 0 -> "DONE"
+                    else -> "READY"
+                },
+                heroValue = String.format(Locale.US, "%02d:%02d", left / 60, left % 60),
+                heroSub = "Initial: ${String.format(Locale.US, "%02d:%02d", total / 60, total % 60)}",
+                heroProgress = pct,
+                bodyText = "Use Options to set duration or reset countdown."
+            )
+        }
+        is S40Screen.Calculator -> {
+            val opToken = when (org.calcOp) {
+                "×" -> "x"
+                "÷" -> "/"
+                "-" -> "-"
+                "+" -> "+"
+                else -> ""
+            }
+            val expr = when {
+                org.calcPrev != null && org.calcOp != null -> {
+                    val a = if (org.calcPrev % 1.0 == 0.0) org.calcPrev.toLong().toString() else org.calcPrev.toString()
+                    "$a ${org.calcOp}"
+                }
+                else -> org.calcLastExpr
+            }
+            CppFbPayload(
+                mode = 4,
+                headerTitle = "Calculator",
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                heroValue = org.calcDisplay,
+                heroSub = expr,
+                heroStatus = opToken
+            )
+        }
+        is S40Screen.CalendarMonth -> {
+            val monthNames = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+            val mName = monthNames.getOrElse(org.selectedCalMonth.coerceIn(0, 11)) { "Jan" }
+            val todayCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+            val todayDay = if (todayCal.get(Calendar.YEAR) == org.selectedCalYear &&
+                todayCal.get(Calendar.MONTH) == org.selectedCalMonth
+            ) todayCal.get(Calendar.DAY_OF_MONTH) else 0
+            val prefix = String.format(Locale.US, "%04d-%02d-", org.selectedCalYear, org.selectedCalMonth + 1)
+            val calEvents = events.filter { it.type != "ToDo" }
+            var mask = 0
+            calEvents.forEach { ev ->
+                if (ev.dateIso.startsWith(prefix)) {
+                    val d = ev.dateIso.substringAfterLast("-").toIntOrNull()
+                    if (d != null && d in 1..31) mask = mask or (1 shl (d - 1))
+                }
+            }
+            val evRows = calEvents.map {
+                "${com.example.viewmodel.S40ViewModel.formatTimeForDisplay(it.timeHm, settings.time24h)} ${it.title}" to it.dateIso.takeLast(5)
+            }
+            CppFbPayload(
+                mode = 5,
+                headerTitle = "$mName ${org.selectedCalYear}",
+                headerBadge = "${calEvents.size}",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (calEvents.isNotEmpty()) "Open" else "Add",
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(evRows.size) { evRows[it].first },
+                rowValues = Array(evRows.size) { evRows[it].second },
+                calYear = org.selectedCalYear,
+                calMonth = org.selectedCalMonth,
+                calSelectedDay = org.selectedCalDay,
+                calTodayDay = todayDay,
+                calEventMask = mask
+            )
+        }
+        is S40Screen.GalleryHome -> {
+            val mediaItems = files.filter {
+                it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" ||
+                    FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) ||
+                    it.mimeType.startsWith("image/")
+            }
+            list(
+                title = "Gallery",
+                rows = mediaItems.map { it.name to FileStorageEngine.formatSize(it.sizeKb) }
+            )
+        }
+        is S40Screen.GalleryFolder -> {
+            val items = files.filter {
+                it.folder == screen.folder && (fileSearchQuery.isBlank() || it.name.contains(fileSearchQuery, ignoreCase = true))
+            }
+            list(
+                title = screen.folder,
+                rows = items.map { it.name to FileStorageEngine.formatSize(it.sizeKb) },
+                center = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel
+            )
+        }
+        is S40Screen.FileManagerHome -> {
+            val rows = fileMgrHomeRows.map { r ->
+                when (r) {
+                    is FileManagerHomeRow.StorageDrive -> r.label to if (r.isRemovable) "SD" else "Phone"
+                    is FileManagerHomeRow.FolderRow -> r.label to if (r.isCustom) "Folder" else ""
+                }
+            }
+            list(
+                title = if (activeFileStorage == "MemoryCard") "Files (SD)" else "Files",
+                rows = rows
+            )
+        }
+        is S40Screen.FileManagerFolder -> {
+            val norm = FileStorageEngine.sanitizeFolderPath(screen.folder)
+            val title = if (norm.isEmpty()) {
+                if (screen.storage == "MemoryCard") "SD card" else "Phone memory"
+            } else {
+                val base = FileStorageEngine.folderDisplayName(norm)
+                if (screen.storage == "MemoryCard") "$base (SD)" else base
+            }
+            val rows = fileMgrFolderEntries.map { entry ->
+                when (entry) {
+                    is FileBrowserEntry.Directory -> "[${entry.name}]" to "${entry.childCount}"
+                    is FileBrowserEntry.FileItem -> entry.name to FileStorageEngine.formatSize(entry.entity.sizeKb)
+                }
+            }
+            list(
+                title = title,
+                rows = rows,
+                center = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel
+            )
+        }
+        is S40Screen.FileDetail -> {
+            val f = files.find { it.id == screen.fileId }
+            val isImage = f != null && (f.folder == "Images" || f.folder == "Graphics" || f.folder == "Themes" || f.mimeType.startsWith("image/"))
+            if (isImage || f == null) null else {
+                val realFile = if (FileStorageEngine.isRealFilePath(f.resourceKey)) File(f.resourceKey.removePrefix("file://")) else null
+                val body = when {
+                    f.name.endsWith(".jar", true) && realFile?.exists() == true -> {
+                        val info = FileStorageEngine.parseJarFile(realFile)
+                        "Name: ${info.name}\nVendor: ${info.vendor}\nVersion: ${info.version}\nProfile: ${info.profile}\nEntries: ${info.entryCount}\n\n${info.rawManifest}"
+                    }
+                    realFile?.exists() == true && (f.mimeType.startsWith("text/") || f.name.endsWith(".txt", true) || f.name.endsWith(".jad", true)) -> {
+                        runCatching { realFile.readText().take(2000) }.getOrDefault(f.contentText)
+                    }
+                    else -> buildString {
+                        append("Folder: ${f.folder}\n")
+                        append("Size: ${FileStorageEngine.formatSize(f.sizeKb)}\n")
+                        append("Type: ${f.mimeType}\n\n")
+                        append(f.contentText)
+                    }
+                }
+                CppFbPayload(
+                    mode = 2,
+                    headerTitle = f.name.take(18),
+                    softLeft = screen.leftSoftLabel,
+                    softCenter = if (f.name.endsWith(".jar", true) || f.name.endsWith(".jad", true)) "Install" else "",
+                    softRight = screen.rightSoftLabel,
+                    bodyText = body
+                )
+            }
+        }
+        is S40Screen.J2meInstaller -> {
+            val pkgFiles = files.filter {
+                it.name.endsWith(".jar", ignoreCase = true) || it.name.endsWith(".jad", ignoreCase = true)
+            }
+            val rows = if (pkgFiles.isNotEmpty()) {
+                pkgFiles.map { it.name to FileStorageEngine.formatSize(it.sizeKb) }
+            } else {
+                listOf("Open Files -> Apps" to "Browse")
+            }
+            list(title = "Install app", rows = rows)
+        }
+        is S40Screen.AppPermissionDetail -> {
+            val app = j2meApps.find { it.id == screen.appId }
+            val perms = PermissionManager.declaredPermissionsFromManifest(app?.jadMeta.orEmpty())
+            val rows = perms.map { perm ->
+                val decision = permRecords.find { it.appId == screen.appId && it.permission == perm.id }?.decision ?: "PROMPT"
+                perm.label to decision
+            }
+            list(title = app?.name ?: "App info", rows = rows)
+        }
+        is S40Screen.ServiceCommands -> CppFbPayload(
+            mode = 3,
+            headerTitle = "Service cmd",
+            softLeft = screen.leftSoftLabel,
+            softCenter = screen.centerSoftLabel,
+            softRight = if (ussdCode.isNotEmpty()) "Clear" else screen.rightSoftLabel,
+            heroStatus = "USSD",
+            heroValue = ussdCode.ifBlank { "*#06#" },
+            heroSub = if (ussdCode.isBlank()) "Enter code & press Send" else "Press Send to run",
+            bodyText = "Options: *#06# info, *#0000# SW version, *#21# divert status."
+        )
+        is S40Screen.InstantMessaging -> {
+            val imRows = messages.filter { it.folder == "IM" }.takeLast(6).map { m ->
+                m.senderOrRecipient.ifBlank { "Me" } to m.body.take(22)
+            }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Chat / IM",
+                headerBadge = inputModeBadge,
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = if (textBuf.isNotEmpty()) "Clear" else screen.rightSoftLabel,
+                heroStatus = "DRAFT",
+                heroValue = textBuf.ifBlank { "Type..." }.take(20),
+                heroSub = if (imRows.isEmpty()) "No chat messages yet" else "${imRows.size} recent msg(s)",
+                rowLabels = Array(imRows.size) { imRows[it].first },
+                rowValues = Array(imRows.size) { imRows[it].second }
+            )
+        }
+        is S40Screen.MessageCompose -> {
+            val rows = buildList {
+                add((if (composeFocusRec) "> To" else "To") to composeRec.ifBlank { "(Tap Options)" })
+                if (composeSubj.isNotBlank() || screen.type.equals("MMS", true) || screen.type.equals("EMAIL", true)) {
+                    add("Subject" to composeSubj.ifBlank { "(empty)" })
+                }
+                if (composeAttachmentName.isNotBlank()) {
+                    add("Attach" to composeAttachmentName.take(18))
+                }
+                add("Length" to "${textBuf.length} chars")
+            }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = screen.title,
+                headerBadge = inputModeBadge,
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                heroStatus = screen.type.uppercase(Locale.US),
+                heroValue = textBuf.ifBlank { "Empty" }.take(22),
+                heroSub = if (composeFocusRec) "Editing recipient" else "Editing message (Options to type)",
+                rowLabels = Array(rows.size) { rows[it].first },
+                rowValues = Array(rows.size) { rows[it].second }
+            )
+        }
+        is S40Screen.NoteEdit -> {
+            val existing = notes.find { it.id == screen.noteId }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = screen.title,
+                headerBadge = inputModeBadge,
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                heroStatus = if (existing == null) "NEW NOTE" else "EDIT",
+                heroValue = "${textBuf.length} ch",
+                heroSub = "Use keypad or Options -> Write",
+                bodyText = textBuf.ifBlank { "(Empty note - start typing)" }
+            )
+        }
+        is S40Screen.ContactEdit -> {
+            val fields = listOf(
+                "Name" to contactEditDraft.name.ifBlank { "(required)" },
+                "Phone" to contactEditDraft.phone.ifBlank { "(required)" },
+                "Email" to contactEditDraft.email.ifBlank { "(optional)" },
+                "Group" to contactEditDraft.group,
+                "Storage" to contactEditDraft.storage
+            )
+            CppFbPayload(
+                mode = 1,
+                headerTitle = screen.title,
+                headerBadge = inputModeBadge,
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(fields.size) { i ->
+                    if (i == contactEditDraft.focusedField) "> ${fields[i].first}" else fields[i].first
+                },
+                rowValues = Array(fields.size) { fields[it].second }
+            )
+        }
+        is S40Screen.BrowserAddressBar -> {
+            val q = browserAddressText.trim().lowercase(Locale.US)
+            val sugg = bookmarks.filter {
+                q.isEmpty() || it.title.lowercase(Locale.US).contains(q) || it.url.lowercase(Locale.US).contains(q)
+            }.distinctBy { it.url }.take(6)
+            CppFbPayload(
+                mode = 3,
+                headerTitle = "Go to address",
+                softLeft = screen.leftSoftLabel,
+                softCenter = screen.centerSoftLabel,
+                softRight = screen.rightSoftLabel,
+                heroStatus = "URL",
+                heroValue = browserAddressText.ifBlank { "https://" }.take(22),
+                heroSub = "Options to enter URL or pick below",
+                rowLabels = Array(sugg.size) { sugg[it].title.ifBlank { sugg[it].url.take(18) } },
+                rowValues = Array(sugg.size) { sugg[it].url.removePrefix("https://").take(14) }
+            )
+        }
+        is S40Screen.J2meRunner -> {
+            val appName = j2meSnap.appName.ifBlank { j2meVmUi.appName }.ifBlank {
+                j2meApps.find { it.id == screen.appId }?.name ?: screen.title
+            }
+            val isNativeDemo = j2meSnap.midletClass == "NativeDisplayMidlet" || screen.appId == "native_sdk_preview"
+            val hasErr = j2meVmUi.errorText != null
+            val isMissingJar = !isNativeDemo && !hasErr && j2meSnap.infoLines.isNotEmpty() && j2meVmFrame == null && !j2meVmUi.running
+            when {
+                hasErr -> CppFbPayload(
+                    mode = 3,
+                    headerTitle = appName,
+                    softLeft = "Options",
+                    softCenter = "",
+                    softRight = "Back",
+                    heroStatus = "VM ERROR",
+                    heroValue = "VM Error",
+                    heroSub = appName,
+                    bodyText = j2meVmUi.errorText.orEmpty(),
+                    heroDarkSurface = true
+                )
+                isMissingJar -> CppFbPayload(
+                    mode = 3,
+                    headerTitle = appName,
+                    softLeft = "Options",
+                    softCenter = "",
+                    softRight = "Back",
+                    heroStatus = "NO JAR",
+                    heroValue = appName,
+                    heroSub = j2meSnap.statusText.ifBlank { "No executable .jar" },
+                    bodyText = j2meSnap.infoLines.joinToString("\n"),
+                    heroDarkSurface = true
+                )
+                else -> {
+                    val isPaused = j2meSnap.state == MidletState.PAUSED || j2meVmUi.paused
+                    val isVmActiveUnpaused = !isNativeDemo && !isPaused && j2meVmUi.running
+                    val leftLbl = if (isVmActiveUnpaused && j2meVmUi.leftCommandLabel.isNotBlank()) j2meVmUi.leftCommandLabel else "Options"
+                    val centerLbl = if (isPaused) "Resume" else ""
+                    val rightLbl = when {
+                        isPaused || isNativeDemo -> "Back"
+                        j2meVmUi.rightCommandLabel.isNotBlank() -> j2meVmUi.rightCommandLabel
+                        else -> "Exit"
+                    }
+                    CppFbPayload(
+                        mode = 7,
+                        headerTitle = appName,
+                        softLeft = leftLbl,
+                        softCenter = centerLbl,
+                        softRight = rightLbl,
+                        heroValue = appName,
+                        heroSub = j2meVmUi.statusText.ifBlank { j2meSnap.statusText },
+                        heroStatus = if (isPaused) "PAUSED" else "",
+                        j2meNativeDemo = isNativeDemo,
+                        j2meScaleMode = j2meSnap.viewport.mode.nativeId,
+                        j2meTargetW = j2meSnap.viewport.logicalW.coerceAtLeast(64),
+                        j2meTargetH = j2meSnap.viewport.logicalH.coerceAtLeast(64),
+                        j2meTick = j2meSnap.nativeTick,
+                        j2meBitmap = j2meVmFrame
+                    )
+                }
+            }
+        }
+        else -> null
+    }
+}

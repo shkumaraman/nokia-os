@@ -21,7 +21,7 @@ enum class SimSlotResolution : int32_t {
 
 struct NokiaSettingsState {
     std::string languageCode = "en";
-    bool time24h = true;
+    bool time24h = false;
     std::string dateFormat = "dd.MM.yyyy";
     bool autoTimeUpdate = true;
     std::string timeZone = "GMT+05:30";

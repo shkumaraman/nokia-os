@@ -1552,6 +1552,243 @@ void NokiaOsCore::alertClearHistory() {
     emergencyAlertService_.clearHistory();
 }
 
+// ==================== Pure C++20 UI Navigation & State Engine (Phase 1) ====================
+
+void NokiaOsCore::uiResetToStandby() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.resetToStandby();
+}
+
+void NokiaOsCore::uiPushScreen(
+    const std::string& routeKey,
+    const std::string& title,
+    const std::string& leftSoft,
+    const std::string& centerSoft,
+    const std::string& rightSoft,
+    int32_t itemCount,
+    int32_t initialIndex
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.pushScreen(routeKey, title, leftSoft, centerSoft, rightSoft, itemCount, initialIndex);
+}
+
+void NokiaOsCore::uiReplaceTop(
+    const std::string& routeKey,
+    const std::string& title,
+    const std::string& leftSoft,
+    const std::string& centerSoft,
+    const std::string& rightSoft,
+    int32_t itemCount,
+    int32_t initialIndex
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.replaceTop(routeKey, title, leftSoft, centerSoft, rightSoft, itemCount, initialIndex);
+}
+
+bool NokiaOsCore::uiPopBack() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.popBack();
+}
+
+void NokiaOsCore::uiPopToStandby() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.popToStandby();
+}
+
+void NokiaOsCore::uiSetSelectedIndex(int32_t index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.setSelectedIndex(index);
+}
+
+void NokiaOsCore::uiSetItemCount(int32_t count) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.setItemCount(count);
+}
+
+void NokiaOsCore::uiSetMainMenuGridMode(bool isGrid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.setMainMenuGridMode(isGrid);
+}
+
+void NokiaOsCore::uiOpenContextMenu(int32_t itemCount, int32_t initialIndex) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.openContextMenu(itemCount, initialIndex);
+}
+
+void NokiaOsCore::uiCloseContextMenu() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.closeContextMenu();
+}
+
+void NokiaOsCore::uiOpenDialog(bool isConfirm, bool confirmOnRight, const std::string& title) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.openDialog(isConfirm, confirmOnRight, title);
+}
+
+void NokiaOsCore::uiCloseDialog() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiEngine_.closeDialog();
+}
+
+int32_t NokiaOsCore::uiActiveOverlay() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<int32_t>(uiEngine_.activeOverlay());
+}
+
+int32_t NokiaOsCore::uiContextMenuIndex() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.contextMenuIndex();
+}
+
+int32_t NokiaOsCore::uiContextMenuCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.contextMenuCount();
+}
+
+int32_t NokiaOsCore::uiMoveSelection(int32_t delta, int32_t itemCount, bool wrap) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.moveSelection(delta, itemCount, wrap);
+}
+
+int32_t NokiaOsCore::uiMoveGrid3(int32_t currentIdx, int32_t size, int32_t keyCode) noexcept {
+    return NokiaUiEngine::moveGrid3(currentIdx, size, static_cast<NokiaUiKey>(keyCode));
+}
+
+NokiaUiActionResult NokiaOsCore::uiHandleKey(int32_t keyCode, int32_t itemCount) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.handleKey(static_cast<NokiaUiKey>(keyCode), itemCount);
+}
+
+NokiaUiActionResult NokiaOsCore::uiHandleOverlayKey(int32_t keyCode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.handleOverlayKey(static_cast<NokiaUiKey>(keyCode));
+}
+
+std::string NokiaOsCore::uiCurrentRoute() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.currentRoute();
+}
+
+std::string NokiaOsCore::uiCurrentTitle() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.currentTitle();
+}
+
+int32_t NokiaOsCore::uiCurrentSelectedIndex() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.currentSelectedIndex();
+}
+
+int32_t NokiaOsCore::uiCurrentItemCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.currentItemCount();
+}
+
+int32_t NokiaOsCore::uiBackstackDepth() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.backstackDepth();
+}
+
+NokiaUiSoftkeys NokiaOsCore::uiCurrentSoftkeys() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.currentSoftkeys();
+}
+
+std::vector<std::string> NokiaOsCore::uiBackstackRoutes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.backstackRoutes();
+}
+
+int32_t NokiaOsCore::uiMainMenuItemCount() noexcept {
+    return NokiaUiEngine::mainMenuItemCount();
+}
+
+std::string NokiaOsCore::uiMainMenuRouteForIndex(int32_t index) {
+    return NokiaUiEngine::mainMenuRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiSettingsHomeItemCount() noexcept {
+    return NokiaUiEngine::settingsHomeItemCount();
+}
+
+std::string NokiaOsCore::uiSettingsHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::settingsHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiMessagingHomeItemCount() noexcept {
+    return NokiaUiEngine::messagingHomeItemCount();
+}
+
+std::string NokiaOsCore::uiMessagingHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::messagingHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiCallRegisterHomeItemCount() noexcept {
+    return NokiaUiEngine::callRegisterHomeItemCount();
+}
+
+std::string NokiaOsCore::uiCallRegisterHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::callRegisterHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiProfilesItemCount() noexcept {
+    return NokiaUiEngine::profilesItemCount();
+}
+
+std::string NokiaOsCore::uiProfileIdForIndex(int32_t index) {
+    return NokiaUiEngine::profileIdForIndex(index);
+}
+
+int32_t NokiaOsCore::uiMediaHomeItemCount() noexcept {
+    return NokiaUiEngine::mediaHomeItemCount();
+}
+
+std::string NokiaOsCore::uiMediaHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::mediaHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiOrganiserHomeItemCount() noexcept {
+    return NokiaUiEngine::organiserHomeItemCount();
+}
+
+std::string NokiaOsCore::uiOrganiserHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::organiserHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiWebHomeItemCount() noexcept {
+    return NokiaUiEngine::webHomeItemCount();
+}
+
+std::string NokiaOsCore::uiWebHomeRouteForIndex(int32_t index) {
+    return NokiaUiEngine::webHomeRouteForIndex(index);
+}
+
+int32_t NokiaOsCore::uiShortcutsItemCount() noexcept {
+    return NokiaUiEngine::shortcutsItemCount();
+}
+
+std::string NokiaOsCore::uiShortcutIdForIndex(int32_t index) {
+    return NokiaUiEngine::shortcutIdForIndex(index);
+}
+
+std::string NokiaOsCore::uiStatusSummary() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uiEngine_.statusSummary();
+}
+
+bool NokiaOsCore::uiRenderFramebuffer(
+    uint32_t* pixels,
+    int32_t stridePx,
+    int32_t width,
+    int32_t height,
+    const NokiaFbRenderState& state
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    NokiaFbRenderState local = state;
+    local.displayDpi = dpi_;
+    return NokiaFramebufferRenderer::render(pixels, stridePx, width, height, uiEngine_, local);
+}
+
 std::string NokiaOsCore::telemetrySummary() const {
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t upSec = 0;
@@ -1583,6 +1820,7 @@ std::string NokiaOsCore::telemetrySummary() const {
        << " | Conn: " << connectivityService_.statusSummary()
        << " | Settings: " << settingsService_.statusSummary()
        << " | A11y: " << accessibilityService_.statusSummary()
+       << " | UI: " << uiEngine_.statusSummary()
        << " | Bat: " << static_cast<int>(bat) << "%"
        << " | Torch: " << (torchOn_ ? "ON" : "OFF")
        << " | Cam: " << (cam.isOpen ? (cam.recording ? "REC" : (cam.frontLens ? "FRONT" : "BACK")) : "OFF")
