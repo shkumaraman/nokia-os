@@ -61,3 +61,31 @@ jobs:
 
       - name: Run CTest suite
         run: ctest --test-dir build-linux-mesa --output-on-failure
+
+  chromium-cef-linux:
+    name: Prebuilt CEF + libnokia_chromium_content.so
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ curl python3 xz-utils libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || \
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ curl python3 xz-utils libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+
+      - name: Fetch prebuilt Linux CEF and build libnokia_chromium_content.so
+        run: bash scripts/fetch_and_build_cef_linux.sh /tmp/cef_prebuilt build-linux-cef
+
+      - name: Upload libnokia_chromium_content.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: nokia-chromium-cef-linux64
+          path: |
+            build-linux-cef/libnokia_chromium_content.so
+            build-linux-cef/libnokia_os_linux.so
+          if-no-files-found: error

@@ -236,12 +236,16 @@ data class OrganizerUiState(
     val selectedCalYear: Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
     val selectedCalMonth: Int = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH),
     val selectedCalDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
-)
+) {
+    val hasCalcContent: Boolean
+        get() = calcDisplay != "0" || calcPrev != null || calcOp != null || calcLastExpr.isNotEmpty()
+}
 
 class S40ViewModel(application: Application) : AndroidViewModel(application), J2meHostBridge {
     private val db = S40Database.getInstance(application)
     private val repository = S40Repository(db.dao())
     val soundEngine = SoundEngine(application)
+    private val voiceRecorder = com.example.engine.VoiceRecorderEngine()
     private val permissionManager = PermissionManager(repository)
     val j2meRuntime = J2meRuntime(this)
 
@@ -961,7 +965,6 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     appendLine("HAL Telemetry: ${NokiaNativeBridge.getTelemetry()}")
                     appendLine("Boot Failures: ${maxOf(snap.uncleanBootCount, NokiaNativeBridge.bootFailureCount())}")
                     appendLine("Last Boot Mode: ${snap.lastBootMode}")
-                    appendLine("Browser Low-RAM: ${if (settings.value.browserLowRamMode) "512MB Cap ON" else "Standard"}")
                     appendLine("JVM Heap: ${usedMb}MB / ${maxMb}MB")
                     append("Crash Log: ${snap.lastCrashSummary ?: "None (Healthy)"}")
                 }
@@ -1612,6 +1615,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             j2meRuntime.destroyApp()
         }
         _inCall.value = null
+        cancelVoiceRecord()
         _ringingAlarm.value = null
         _powerOffAlarmBootPrompt.value = false
         powerOffPromptShownAtMs = 0L
@@ -1708,7 +1712,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             title = screen.title,
             leftSoft = screen.leftSoftLabel,
             centerSoft = screen.centerSoftLabel,
-            rightSoft = screen.rightSoftLabel,
+            rightSoft = rightSoftLabelFor(screen),
             itemCount = 0,
             initialIndex = 0
         )
@@ -1853,6 +1857,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val app = j2meApps.value.find { it.id == screen.appId }
             if (app != null) {
                 val declared = PermissionManager.declaredPermissionsFromManifest(app.jadMeta).toSet()
+                val ctx = getApplication<android.app.Application>()
+                val safeAppKey = app.id.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+                val appSandboxDir = java.io.File(ctx.filesDir, "s40_j2me_sandbox/$safeAppKey")
+                val sharedOsDir = FileStorageEngine.rootDir(ctx)
                 j2meRuntime.startApp(
                     appId = app.id,
                     appName = app.name,
@@ -1862,7 +1870,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     displayProfile = profile,
                     scaleMode = mode,
                     themeHeaderColor = headerColorInt,
-                    themeAccentColor = accentColorInt
+                    themeAccentColor = accentColorInt,
+                    privateStorageDir = appSandboxDir,
+                    sharedStorageDir = sharedOsDir
                 )
                 startJ2meLoop()
             } else {
@@ -1884,7 +1894,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             title = screen.title,
             leftSoft = screen.leftSoftLabel,
             centerSoft = screen.centerSoftLabel,
-            rightSoft = screen.rightSoftLabel,
+            rightSoft = rightSoftLabelFor(screen),
             itemCount = 0,
             initialIndex = _selectedIndex.value
         )
@@ -1906,7 +1916,31 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 title = screen.title,
                 leftSoft = screen.leftSoftLabel,
                 centerSoft = screen.centerSoftLabel,
-                rightSoft = screen.rightSoftLabel,
+                rightSoft = rightSoftLabelFor(screen),
+                itemCount = 0,
+                initialIndex = _selectedIndex.value
+            )
+        }
+    }
+
+    private fun rightSoftLabelFor(screen: S40Screen): String =
+        if (screen is S40Screen.Calculator && _organizerState.value.hasCalcContent) {
+            "Clear"
+        } else {
+            screen.rightSoftLabel
+        }
+
+    private fun syncCalculatorSoftkeys() {
+        val screen = currentScreen.value
+        if (screen !is S40Screen.Calculator) return
+        val expected = rightSoftLabelFor(screen)
+        if (NokiaNativeBridge.uiCurrentSoftkeys().right != expected) {
+            NokiaNativeBridge.uiReplaceTop(
+                routeKey = s40OsRouteKey(screen),
+                title = screen.title,
+                leftSoft = screen.leftSoftLabel,
+                centerSoft = screen.centerSoftLabel,
+                rightSoft = expected,
                 itemCount = 0,
                 initialIndex = _selectedIndex.value
             )
@@ -2656,7 +2690,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_bootState.value == S40BootState.BOOTING) {
             if (key == S40Key.STAR) {
                 startBootSequence(forceRecovery = true)
-            } else {
+            } else if (key != S40Key.END_POWER) {
                 skipBoot()
             }
             return
@@ -3721,7 +3755,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_UP -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 val nextIdx = if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(15)
+                    val count = itemCount.coerceAtLeast(18)
                     NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.UP)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
@@ -3735,7 +3769,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_DOWN -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 val nextIdx = if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(15)
+                    val count = itemCount.coerceAtLeast(18)
                     NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.DOWN)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
@@ -3749,7 +3783,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_LEFT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(15)
+                    val count = itemCount.coerceAtLeast(18)
                     val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.LEFT)
                     _selectedIndex.value = nextIdx
                     NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
@@ -3761,7 +3795,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_RIGHT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(15)
+                    val count = itemCount.coerceAtLeast(18)
                     val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.RIGHT)
                     _selectedIndex.value = nextIdx
                     NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
@@ -3906,6 +3940,20 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             return
         }
+        if (screen is S40Screen.FmRadio) {
+            if (key == S40Key.DPAD_LEFT || key == S40Key.DPAD_RIGHT) {
+                val upward = (key == S40Key.DPAD_RIGHT)
+                val m = _mediaState.value
+                if (m.radioOfflineMode && m.radioHwSupported) {
+                    if (!isRepeat) {
+                        seekHwRadio(upward)
+                    }
+                } else {
+                    stepRadioStation(if (upward) +1 else -1)
+                }
+                return
+            }
+        }
         if (screen is S40Screen.Standby) {
             when (key) {
                 S40Key.NUM_0 -> {
@@ -3969,6 +4017,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 lastDialKey = null
                 lastDialKeyTime = 0L
                 navigateBack()
+            }
+        } else if (screen is S40Screen.Calculator) {
+            if (!isRepeat && key == S40Key.SOFT_RIGHT) {
+                if (_organizerState.value.hasCalcContent) {
+                    clearAllCalc()
+                } else {
+                    navigateBack()
+                }
             }
         } else if (
             screen is S40Screen.MessageCompose ||
@@ -6725,8 +6781,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return@launch
         }
 
+        val requireTls = settings.value.configTlsRequired
         val isHttps = lower.startsWith("https://")
-        if (!isHttps) {
+        val isHttp = lower.startsWith("http://")
+        if (!isHttps && !(isHttp && !requireTls)) {
             repository.insertBrowserDownload(
                 BrowserDownloadEntity(
                     fileName = safeName,
@@ -6759,7 +6817,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     reqBuilder.header("Referer", referer)
                 }
                 client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.request.url.isHttps) {
+                    if (requireTls && !resp.request.url.isHttps) {
                         failReason = "Blocked (HTTP redirect)"
                         return@use null
                     }
@@ -7947,7 +8005,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (!_mediaState.value.radioOfflineMode) {
             loadLiveRadioStations(countryCode = norm, query = "")
         }
-        showToast("Region: ${name.take(22)}", 1000L)
+        showToast("Country: ${name.take(22)}", 1000L)
     }
 
     fun refreshRadioHwStatus() {
@@ -8847,14 +8905,44 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _mediaState.value = m.copy(videoRecording = true, videoSeconds = 0)
         }
     }
-    fun toggleVoiceRecord() {
+    fun startRealVoiceRecord() {
+        val m = _mediaState.value
+        if (m.recordingVoice || voiceRecorder.isRecording) return
+        val ctx = getApplication<Application>()
+        val result = voiceRecorder.start(ctx)
+        if (result.isSuccess) {
+            _mediaState.value = m.copy(recordingVoice = true, recordingSeconds = 0)
+        } else {
+            _mediaState.value = m.copy(recordingVoice = false, recordingSeconds = 0)
+            showToast(result.exceptionOrNull()?.message ?: "Microphone unavailable")
+        }
+    }
+
+    fun stopRealVoiceRecord() {
+        val m = _mediaState.value
+        val secs = m.recordingSeconds
+        _mediaState.value = m.copy(recordingVoice = false, recordingSeconds = 0)
+        val saved = voiceRecorder.stop()
+        if (saved != null) {
+            registerCapturedMediaFile(saved, "Recordings", "audio/mp4", "Voice recording (${secs}s)")
+        } else {
+            showToast("Recording too short or failed")
+        }
+    }
+
+    fun cancelVoiceRecord() {
+        voiceRecorder.cancel()
         val m = _mediaState.value
         if (m.recordingVoice) {
-            val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
             _mediaState.value = m.copy(recordingVoice = false, recordingSeconds = 0)
-            createGalleryFolderFile("Memo_$stamp.amr", "Recordings", "Phone", "Voice recording (${m.recordingSeconds}s)")
+        }
+    }
+
+    fun toggleVoiceRecord() {
+        if (_mediaState.value.recordingVoice || voiceRecorder.isRecording) {
+            stopRealVoiceRecord()
         } else {
-            _mediaState.value = m.copy(recordingVoice = true, recordingSeconds = 0)
+            startRealVoiceRecord()
         }
     }
 
@@ -9235,6 +9323,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     calcDisplay = (if (base.isEmpty() && digit == ".") "0." else base + digit).take(12),
                     calcFresh = false
                 )
+                syncCalculatorSoftkeys()
             }
             key == S40Key.DPAD_UP -> setCalcOp("+")
             key == S40Key.DPAD_DOWN -> setCalcOp("-")
@@ -9275,12 +9364,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun clearOrBackspaceCalc() {
         val org = _organizerState.value
+        if (!org.hasCalcContent) {
+            navigateBack()
+            return
+        }
         if (!org.calcFresh && org.calcDisplay != "Error" && org.calcDisplay != "0") {
             val next = org.calcDisplay.dropLast(1)
             _organizerState.value = org.copy(
                 calcDisplay = if (next.isEmpty() || next == "-") "0" else next,
                 calcFresh = next.isEmpty() || next == "-"
             )
+            syncCalculatorSoftkeys()
         } else {
             clearAllCalc()
         }
@@ -9295,6 +9389,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             calcFresh = true,
             calcLastExpr = ""
         )
+        syncCalculatorSoftkeys()
     }
 
     fun setCalcOp(op: String) {
@@ -9336,6 +9431,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else {
             _organizerState.value = org.copy(calcPrev = curVal, calcOp = op, calcFresh = true)
         }
+        syncCalculatorSoftkeys()
     }
 
     fun evalCalc() {
@@ -9359,6 +9455,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             calcLastExpr = expr,
             calcHistory = if (expr.isNotEmpty()) (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
         )
+        syncCalculatorSoftkeys()
     }
 
     fun applyCalcPercent() {
@@ -9377,6 +9474,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             calcLastExpr = expr,
             calcHistory = if (org.calcPrev == null && fmt != "Error") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
         )
+        syncCalculatorSoftkeys()
     }
 
     fun applyCalcUnary(fn: String) {
@@ -9398,6 +9496,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             calcLastExpr = expr,
             calcHistory = if (fmt != "Error" && fn != "+/−") (listOf(expr) + org.calcHistory).take(10) else org.calcHistory
         )
+        syncCalculatorSoftkeys()
     }
 
     fun applyCalcMemory(action: String) {
@@ -9432,6 +9531,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             "MR" -> {
                 val mem = org.calcMemory ?: return
                 _organizerState.value = org.copy(calcDisplay = formatCalcNumber(mem), calcFresh = false)
+                syncCalculatorSoftkeys()
             }
             "MC" -> {
                 _organizerState.value = org.copy(calcMemory = null)
@@ -9446,6 +9546,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             calcDisplay = formatCalcNumber(value),
             calcFresh = false
         )
+        syncCalculatorSoftkeys()
     }
 
     private fun showCalcHistory() {
@@ -10207,6 +10308,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             usbReceiverRegistered = false
         }
         soundEngine.stopMelody()
+        voiceRecorder.cancel()
         com.example.engine.HardwareFmTuner.close()
         closeCameraSession()
         if (_torchEnabled.value) {

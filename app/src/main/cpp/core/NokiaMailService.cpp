@@ -66,6 +66,109 @@ bool isValidDomainName(std::string_view domain) {
     }
     return anyAlpha;
 }
+
+bool isValidIpv4Address(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 15) return false;
+    int parts = 0;
+    int val = 0;
+    int digits = 0;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == '.') {
+            if (digits == 0 || val > 255) return false;
+            ++parts;
+            val = 0;
+            digits = 0;
+        } else {
+            const unsigned char ch = static_cast<unsigned char>(s[i]);
+            if (!std::isdigit(ch)) return false;
+            val = val * 10 + (s[i] - '0');
+            ++digits;
+            if (digits > 3 || val > 255) return false;
+        }
+    }
+    return parts == 4;
+}
+
+bool isValidIpv6Address(std::string_view inner) noexcept {
+    if (inner.empty() || inner.size() > 45) return false;
+    const size_t dbl = inner.find("::");
+    if (dbl != std::string_view::npos && inner.find("::", dbl + 2) != std::string_view::npos) {
+        return false; // At most one "::" compression
+    }
+
+    auto countGroups = [](std::string_view part, bool allowTrailingIpv4, int& outGroups) noexcept -> bool {
+        outGroups = 0;
+        if (part.empty()) return true;
+        if (part.front() == ':' || part.back() == ':') return false;
+        size_t pos = 0;
+        while (pos < part.size()) {
+            size_t next = part.find(':', pos);
+            if (next == std::string_view::npos) next = part.size();
+            const std::string_view tok = part.substr(pos, next - pos);
+            if (tok.empty()) return false;
+            if (tok.find('.') != std::string_view::npos) {
+                if (!allowTrailingIpv4 || next != part.size()) return false;
+                if (!isValidIpv4Address(tok)) return false;
+                outGroups += 2;
+            } else {
+                if (tok.size() > 4) return false;
+                for (unsigned char c : tok) {
+                    if (!std::isxdigit(c)) return false;
+                }
+                ++outGroups;
+            }
+            if (next == part.size()) break;
+            pos = next + 1;
+        }
+        return true;
+    };
+
+    if (dbl == std::string_view::npos) {
+        int groups = 0;
+        return countGroups(inner, true, groups) && groups == 8;
+    }
+    const std::string_view left = inner.substr(0, dbl);
+    const std::string_view right = inner.substr(dbl + 2);
+    int leftGroups = 0;
+    int rightGroups = 0;
+    if (!countGroups(left, false, leftGroups)) return false;
+    if (!countGroups(right, true, rightGroups)) return false;
+    return (leftGroups + rightGroups) < 8;
+}
+
+bool hasNonAscii(std::string_view s) noexcept {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return true;
+    }
+    return false;
+}
+
+std::string encodeBase64(std::string_view input) {
+    static constexpr char kTable[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((input.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < input.size(); i += 3) {
+        const uint32_t b0 = static_cast<unsigned char>(input[i]);
+        const bool has1 = (i + 1 < input.size());
+        const bool has2 = (i + 2 < input.size());
+        const uint32_t b1 = has1 ? static_cast<unsigned char>(input[i + 1]) : 0u;
+        const uint32_t b2 = has2 ? static_cast<unsigned char>(input[i + 2]) : 0u;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kTable[(triple >> 18) & 0x3Fu]);
+        out.push_back(kTable[(triple >> 12) & 0x3Fu]);
+        out.push_back(has1 ? kTable[(triple >> 6) & 0x3Fu] : '=');
+        out.push_back(has2 ? kTable[triple & 0x3Fu] : '=');
+    }
+    return out;
+}
+
+std::string encodeRfc2047IfNeeded(std::string_view cleanValue) {
+    if (!hasNonAscii(cleanValue)) {
+        return std::string(cleanValue);
+    }
+    return "=?UTF-8?B?" + encodeBase64(cleanValue) + "?=";
+}
 } // namespace
 
 NokiaMailService::NokiaMailService(NokiaMailAppMode defaultMode) : mode_(defaultMode) {}
@@ -153,42 +256,10 @@ bool NokiaMailService::isValidSmtpHost(const std::string& host) {
     }
     if (s.front() == '[' && s.back() == ']' && s.size() > 3) {
         const std::string_view inner = std::string_view(s).substr(1, s.size() - 2);
-        bool hasColon = false;
-        for (unsigned char c : inner) {
-            if (c == ':') {
-                hasColon = true;
-            } else if (!std::isxdigit(c) && c != '.') {
-                return false;
-            }
-        }
-        return hasColon;
+        return isValidIpv6Address(inner);
     }
-    // Accept IPv4 dotted quad
-    bool allDigitsOrDot = true;
-    int dots = 0;
-    for (unsigned char c : s) {
-        if (c == '.') ++dots;
-        else if (!std::isdigit(c)) {
-            allDigitsOrDot = false;
-            break;
-        }
-    }
-    if (allDigitsOrDot && dots == 3) {
-        int part = 0;
-        int val = 0;
-        bool hasDigit = false;
-        for (size_t i = 0; i <= s.size(); ++i) {
-            if (i == s.size() || s[i] == '.') {
-                if (!hasDigit || val > 255) return false;
-                ++part;
-                val = 0;
-                hasDigit = false;
-            } else {
-                val = val * 10 + (s[i] - '0');
-                hasDigit = true;
-            }
-        }
-        return part == 4;
+    if (isValidIpv4Address(s)) {
+        return true;
     }
     return isValidDomainName(s);
 }
@@ -206,7 +277,7 @@ std::string NokiaMailService::sanitizeHeaderValue(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
     for (unsigned char c : raw) {
-        if (c == '\r' || c == '\n' || c == '\0') {
+        if (c < 0x20 || c == 0x7F) {
             out.push_back(' ');
         } else {
             out.push_back(static_cast<char>(c));
@@ -252,21 +323,24 @@ std::string NokiaMailService::buildRfc5322Message(
     const std::string& dateRfc2822
 ) {
     const std::string safeFromEmail = sanitizeHeaderValue(trimAscii(fromEmail));
-    std::string safeFromName = sanitizeHeaderValue(trimAscii(fromName));
-    // Escape quotes/backslashes in display name
-    std::string escapedName;
-    escapedName.reserve(safeFromName.size());
-    for (char c : safeFromName) {
-        if (c == '"' || c == '\\') escapedName.push_back('\\');
-        escapedName.push_back(c);
-    }
+    const std::string safeFromName = sanitizeHeaderValue(trimAscii(fromName));
     const std::string safeTo = sanitizeHeaderValue(trimAscii(toEmail));
-    const std::string safeSubject = sanitizeHeaderValue(trimAscii(subject));
+    const std::string safeSubject = encodeRfc2047IfNeeded(sanitizeHeaderValue(trimAscii(subject)));
     const std::string safeDate = sanitizeHeaderValue(trimAscii(dateRfc2822));
 
     std::ostringstream os;
-    if (!escapedName.empty()) {
-        os << "From: \"" << escapedName << "\" <" << safeFromEmail << ">\r\n";
+    if (!safeFromName.empty()) {
+        if (hasNonAscii(safeFromName)) {
+            os << "From: " << encodeRfc2047IfNeeded(safeFromName) << " <" << safeFromEmail << ">\r\n";
+        } else {
+            std::string escapedName;
+            escapedName.reserve(safeFromName.size());
+            for (char c : safeFromName) {
+                if (c == '"' || c == '\\') escapedName.push_back('\\');
+                escapedName.push_back(c);
+            }
+            os << "From: \"" << escapedName << "\" <" << safeFromEmail << ">\r\n";
+        }
     } else {
         os << "From: <" << safeFromEmail << ">\r\n";
     }

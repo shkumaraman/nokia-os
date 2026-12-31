@@ -23,6 +23,10 @@ public:
               return engine;
           }()) {}
 
+    void setHostObserver(nokia::browser::IBrowserHostObserver* observer) {
+        browser_.setHostObserver(observer);
+    }
+
     bool start(int32_t targetRamMb, const std::string& initialUrl) {
         osCore_.initialize(0, 0, 160);
         const auto vp = osCore_.currentViewport();
@@ -53,6 +57,38 @@ public:
 
     void sendPointerEvent(float normX, float normY, int32_t eventKind) {
         browser_.sendPointerEvent(normX, normY, eventKind);
+    }
+
+    void scrollBy(int32_t dxPx, int32_t dyPx) {
+        browser_.scrollBy(dxPx, dyPx);
+    }
+
+    void scrollToEdge(bool bottom) {
+        browser_.scrollToEdge(bottom);
+    }
+
+    void activateNode(int32_t nodeId, float normX, float normY) {
+        browser_.activateNode(nodeId, normX, normY);
+    }
+
+    void scanFocusNodes() {
+        browser_.scanFocusNodes();
+    }
+
+    void inspectAtPointer(float normX, float normY) {
+        browser_.inspectAtPointer(normX, normY);
+    }
+
+    void injectText(const std::string& text, bool replaceAll) {
+        browser_.injectText(text, replaceAll);
+    }
+
+    void readSelection() {
+        browser_.readSelection();
+    }
+
+    void setDownloadDirectory(const std::string& dirPath) {
+        browser_.setDownloadDirectory(dirPath);
     }
 
     void clearBrowsingData() {

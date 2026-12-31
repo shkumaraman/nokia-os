@@ -4,17 +4,22 @@ Nokia OS keeps Chromium outside this repository so normal builds stay fast and s
 
 ## Option A (Recommended): Prebuilt CEF / Chromium via C ABI (`~150–300 MB`, NO 100+ GB Checkout)
 
-Android `WebView` has been **completely removed** from Nokia OS. The browser runs exclusively through the versioned C17 ABI contract in [`nokia_chromium_c_api.h`](nokia_chromium_c_api.h) (lifecycle, host callbacks, `attach_surface`/`detach_surface`, offscreen `copy_frame_rgba`, keypad/pointer events, and `clear_browsing_data`).
+The portable **C++20 OS core** contains **zero Android `WebView`**. Native browser execution runs through the versioned C17 ABI contract in [`nokia_chromium_c_api.h`](nokia_chromium_c_api.h) (lifecycle, unified mobile Chrome `user_agent`, bidirectional `NokiaChromiumHostCallbacksV1` → `IBrowserHostObserver` → JNI callback dispatcher, `attach_surface`/`detach_surface`, offscreen `copy_frame_rgba`, keypad/pointer/scroll/edge/activate events, multi-tab sync, `clear_browsing_data`, DOM focus scan, pointer hover inspection, editable text-input hook, caret text injection, selection read, and manual-only download notifications). On Android APKs where `libnokia_chromium_content.so` is not bundled, only the thin Android host layer falls back to hardened `Android WebView` (`NokiaAndroidWebViewFallback.kt`), sharing `NokiaBrowserViewportOverlay` with `CR` mode.
 
-1. **Ready-to-build Linux/OS CEF C++ OSR wrapper**: [`wrappers/nokia_cef_wrapper.cpp`](wrappers/nokia_cef_wrapper.cpp) implements `NokiaChromiumApiTable` v1 over the official prebuilt Linux CEF C++ Off-Screen Rendering API (`CefApp`, `CefClient`, `CefRenderHandler`, `CefLoadHandler`, `CefDisplayHandler`) with dirty-rect BGRA→RGBA swizzling and `nokia_gpu_hal` blit support, and exports `nokia_chromium_get_api_v1`.
-   ```bash
-   cmake -S app/src/main/cpp -B build-os -DNOKIA_CEF_ROOT=/path/to/cef_binary_linux64
-   cmake --build build-os --target nokia_os_linux nokia_chromium_content
-   ```
-   > Note: `nokia_cef_wrapper.cpp` is only compiled when `-DNOKIA_CEF_ROOT` points to a real Linux CEF C++ binary distribution containing `include/cef_app.h` (and links `libcef` + `libcef_dll_wrapper` when present).
-2. **Automatic dynamic loading is already wired**: Linux (`linux_browser_host.cpp`) and host bridges use `platform/common/ChromiumDynamicLoader.hpp` (`dlopen` + `dlsym("nokia_chromium_get_api_v1")`) to validate and attach `libnokia_chromium_content.so` automatically at startup.
+1. **Ready-to-build Linux/OS CEF C++ OSR wrapper (verified against real CEF 150 headers)**: [`wrappers/nokia_cef_wrapper.cpp`](wrappers/nokia_cef_wrapper.cpp) implements `NokiaChromiumApiTable` v1 over the official prebuilt Linux CEF C++ Off-Screen Rendering API (`CefApp`, `CefClient`, `CefRenderHandler`, `CefLoadHandler`, `CefDisplayHandler`, `CefDownloadHandler`, `CefRequestHandler`, `CefLifeSpanHandler`) with `CefSettings.user_agent`, `can_go_back`/`can_go_forward` navigation telemetry, dirty-rect BGRA→RGBA swizzling, `nokia_gpu_hal` blit support, DOM focus/hover/selection/editable JS hooks, TLS certificate cancellation, single-tab popup routing (`CEF_VERSION_MAJOR >= 131` `popup_id` guard), and manual-only `.jar`/`.jad`/file downloads, and exports `nokia_chromium_get_api_v1`.
+   - **Automated one-command fetch & build (also runs in GitHub Actions `chromium-cef-linux`)**:
+     ```bash
+     bash scripts/fetch_and_build_cef_linux.sh
+     ```
+   - Or manual CMake invocation:
+     ```bash
+     cmake -S app/src/main/cpp -B build-os -DNOKIA_CEF_ROOT=/path/to/cef_binary_linux64
+     cmake --build build-os --target nokia_os_linux nokia_chromium_content
+     ```
+     > Note: `nokia_cef_wrapper.cpp` compiles when `-DNOKIA_CEF_ROOT` points to a real Linux CEF C++ binary distribution containing `include/cef_app.h` (linking `libcef` + `libcef_dll_wrapper` with `$ORIGIN` RPATH). Android APK packaging already configures `androidResources.noCompress` for `.pak`, `.dat`, and `.bin` in `app/build.gradle.kts`.
+2. **Automatic dynamic loading is already wired**: Linux (`linux_browser_host.cpp`) and Android JNI (`browser_jni_bridge.cpp`) use `platform/common/ChromiumDynamicLoader.hpp` (`dlopen` + `dlsym("nokia_chromium_get_api_v1")`) to validate and attach `libnokia_chromium_content.so` automatically at startup.
 3. Place `libnokia_chromium_content.so` (plus `libcef.so` and `.pak`/`.dat` resources) on `LD_LIBRARY_PATH` (Linux/OS) or in the host library path.
-4. **Platform availability note**: Official **CEF** publishes prebuilt binaries for **Linux, Windows, and macOS** (not Android). For custom Chromium builds, implement the same `nokia_chromium_c_api.h` contract over your Chromium Content API `.so` (Option B below).
+4. **Platform availability note**: Official **CEF** publishes prebuilt binaries for **Linux, Windows, and macOS** (not Android). For custom Chromium builds, implement the same `nokia_chromium_c_api.h` contract over your Chromium Content API `.so` (Option B below). On Android APKs without a bundled `.so`, `NokiaAndroidWebViewFallback` (`WV` badge) serves as the active runtime backend.
 
 ## Option B (Advanced): Full Source Chromium Content API Build
 

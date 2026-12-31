@@ -267,6 +267,38 @@ class NokiaFramebufferUiTest {
         val calc = buildFor(S40Screen.Calculator)
         assertEquals(4, calc?.mode)
         assertEquals("x", calc?.heroStatus)
+        assertEquals("Clear", calc?.softRight)
+
+        val emptyCalc = buildCppFbExtraPayload(
+            screen = S40Screen.Calculator,
+            settings = st,
+            nowMillis = System.currentTimeMillis(),
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = emptyList(),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone"
+        )
+        assertEquals("Back", emptyCalc?.softRight)
 
         val cal = buildFor(S40Screen.CalendarMonth)
         assertEquals(5, cal?.mode)

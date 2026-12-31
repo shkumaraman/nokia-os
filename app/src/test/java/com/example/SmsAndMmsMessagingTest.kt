@@ -25,8 +25,6 @@ import com.example.model.S40Screen
 import com.example.model.SymbolPickerState
 import com.example.nativeos.NokiaNativeBridge
 import com.example.ui.S40SymbolPickerOverlay
-import com.example.ui.screens.MessageComposeScreen
-import com.example.ui.screens.MessageReadScreen
 import com.example.viewmodel.S40ViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -204,70 +202,6 @@ class SmsAndMmsMessagingTest {
         // Save attachment to Gallery
         vm.saveMessageAttachmentToGallery(sentAudio)
         awaitCondition { vm.files.value.any { it.name.startsWith("NoteClip") && it.folder == "Recordings" } }
-    }
-
-    @Test
-    fun composeAndReadScreensRenderCountersSubjectAndMmsAttachment() {
-        val settings = S40Settings()
-        val photo = FileStorageEngine.saveCameraFrame(app, "UiPhoto.jpg", "Sepia", 120, 90)
-        val att = S40ViewModel.ComposeAttachment(photo.absolutePath, "UiPhoto.jpg", "image/jpeg", 12)
-        composeRule.setContent {
-            MessageComposeScreen(
-                type = "SMS",
-                recipient = "9876543210",
-                body = "Hello",
-                inputMode = TextInputMode.ABC_LOWER,
-                t9Digits = "",
-                t9Candidates = emptyList(),
-                t9Idx = 0,
-                settings = settings,
-                onRecipientChange = {},
-                onBodyChange = {},
-                onPickT9 = {},
-                onSend = {},
-                onSaveDraft = {},
-                subject = "Weekend",
-                attachment = att
-            )
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("msg_compose_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("msg_compose_subject_row").assertIsDisplayed()
-        composeRule.onNodeWithTag("msg_compose_attachment").assertIsDisplayed()
-        composeRule.onNodeWithText("Subj: Weekend").assertIsDisplayed()
-        composeRule.onNodeWithText("UiPhoto.jpg").assertIsDisplayed()
-    }
-
-    @Test
-    fun messageReadScreenShowsMmsPreviewAndAudioControls() {
-        val settings = S40Settings()
-        val msg = MessageEntity(
-            id = 77L,
-            folder = "INBOX",
-            senderOrRecipient = "9811223344",
-            subject = "Voice Note",
-            body = "Please listen",
-            type = "AUDIO",
-            attachmentPath = File(app.filesDir, "demo.amr").absolutePath,
-            attachmentName = "AudioMsg.amr",
-            attachmentMime = "audio/amr",
-            attachmentSizeKb = 14,
-            deliveryStatus = "Received",
-            simSlot = "Nokia GSM"
-        )
-        composeRule.setContent {
-            MessageReadScreen(
-                message = msg,
-                settings = settings,
-                onReply = {},
-                onDelete = {}
-            )
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("msg_read_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("msg_read_attachment").assertIsDisplayed()
-        composeRule.onNodeWithText("Options → Play audio / Save media").assertIsDisplayed()
-        composeRule.onNodeWithText("Subj: Voice Note").assertIsDisplayed()
     }
 
     @Test

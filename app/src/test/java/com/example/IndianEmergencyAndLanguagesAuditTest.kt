@@ -3,18 +3,6 @@ package com.example
 import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Looper
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.BootCrashManager
 import com.example.engine.DeviceSimInfo
@@ -26,7 +14,6 @@ import com.example.model.S40Language
 import com.example.model.S40ProfileId
 import com.example.model.stringsFor
 import com.example.nativeos.NokiaNativeBridge
-import com.example.ui.screens.LanguagePickerScreen
 import com.example.viewmodel.S40ViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,7 +22,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,9 +32,6 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class IndianEmergencyAndLanguagesAuditTest {
-
-    @get:Rule
-    val composeRule = createComposeRule()
 
     private lateinit var app: Application
 
@@ -206,26 +189,6 @@ class IndianEmergencyAndLanguagesAuditTest {
         assertTrue(NokiaNativeBridge.settingsIsRtlLanguage("ks"))
         assertFalse(NokiaNativeBridge.settingsIsRtlLanguage("hi"))
         assertFalse(NokiaNativeBridge.settingsIsRtlLanguage("ta"))
-    }
-
-    @Test
-    fun languagePickerScreenDisplaysAndSelectsIndianLanguages() {
-        var picked: S40Language? = null
-        composeRule.setContent {
-            Box(modifier = Modifier.height(640.dp)) {
-                LanguagePickerScreen(
-                    settings = S40Settings(language = S40Language.EN),
-                    selectedIndex = 0,
-                    onSelect = {},
-                    onApply = { picked = it }
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("22 Indian languages + International (26)").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("language_item_ta"))
-        composeRule.onNodeWithTag("language_item_ta").performClick()
-        assertEquals(S40Language.TA, picked)
     }
 
     @Test

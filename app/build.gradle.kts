@@ -75,6 +75,9 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    noCompress += listOf("pak", "dat", "bin")
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

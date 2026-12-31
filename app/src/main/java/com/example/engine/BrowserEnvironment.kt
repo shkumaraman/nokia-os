@@ -3,12 +3,14 @@ package com.example.engine
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import com.example.browser.NokiaBrowserFacade
 import java.util.Locale
 
 /**
- * Provides strict HTTPS URL normalization, device User-Agent metadata, and OS Chromium
- * browsing-data clearing helpers without any dependency on Android WebView.
+ * Provides strict HTTPS URL normalization, device User-Agent metadata, and browsing-data
+ * clearing helpers for both native OS Chromium C ABI and Android WebView fallback.
  */
 object BrowserEnvironment {
 
@@ -35,6 +37,9 @@ object BrowserEnvironment {
         }
     }
 
+    const val DEFAULT_MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Nokia) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     /**
      * Returns a compatible mobile User-Agent string without referencing Android WebView.
      */
@@ -55,20 +60,29 @@ object BrowserEnvironment {
     }
 
     /**
-     * Reports the active OS Chromium backend status without querying Android WebView.
+     * Reports the active browser engine (native OS Chromium C ABI when bundled, else Android WebView).
      */
     fun engineSummary(@Suppress("UNUSED_PARAMETER") context: Context): String {
         return if (NokiaBrowserFacade.isChromiumContentApiActive) {
             "Nokia OS Chromium C ABI"
         } else {
-            "Chromium Engine Not Bundled"
+            "Android WebView (Chromium C ABI ready)"
         }
     }
 
     /**
-     * Clears browsing cookies/storage inside the attached OS Chromium backend.
+     * Clears browsing cookies/storage inside both native OS Chromium and Android WebView fallback.
      */
     fun clearChromiumData() {
         NokiaBrowserFacade.clearBrowsingData()
+        runCatching {
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                flush()
+            }
+        }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
     }
 }

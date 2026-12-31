@@ -34,6 +34,7 @@ public:
     bool attachPrebuiltApi(const NokiaChromiumApiTable* api) noexcept;
     void detachPrebuiltApi() noexcept;
     void setHostCallbacks(const NokiaChromiumHostCallbacksV1* callbacks) noexcept;
+    void setHostObserver(IBrowserHostObserver* observer) override;
     [[nodiscard]] static bool isValidApiTable(const NokiaChromiumApiTable* api) noexcept;
 
     [[nodiscard]] EngineBackendKind backendKind() const noexcept override;
@@ -72,6 +73,11 @@ public:
     void sendKeyEvent(int32_t tabId, int32_t halKeyCode, bool pressed, bool isLongPress) override;
     void sendPointerEvent(int32_t tabId, float normX, float normY, int32_t eventKind) override;
     void clearBrowsingData() override;
+    void scanFocusNodes(int32_t tabId) override;
+    void inspectAtPointer(int32_t tabId, float normX, float normY) override;
+    void injectText(int32_t tabId, const std::string& text, bool replaceAll) override;
+    void readSelection(int32_t tabId) override;
+    void setDownloadDirectory(const std::string& downloadDirPath) override;
 
     [[nodiscard]] BrowserAppProfile appProfile() const noexcept { return appProfile_; }
     [[nodiscard]] const std::vector<std::string>& activeSwitches() const noexcept { return activeSwitches_; }
@@ -88,9 +94,37 @@ private:
 
     [[nodiscard]] NokiaChromiumConfigV1 buildConfigV1(const std::string& switchesCsv) const noexcept;
     [[nodiscard]] std::string joinSwitchesCsv() const;
+    void applyEffectiveCallbacksLocked() noexcept;
+
+    static void cbOnNavigationState(void* userData, const NokiaChromiumNavigationEventV1* event);
+    static void cbOnFrameReady(void* userData, int32_t tabId, int32_t widthPx, int32_t heightPx);
+    static void cbOnFocusNodesJson(void* userData, int32_t tabId, const char* nodesJson);
+    static void cbOnPointerHoverJson(void* userData, int32_t tabId, const char* hoverJson);
+    static void cbOnEditableActivated(
+        void* userData,
+        int32_t tabId,
+        const char* fieldLabel,
+        const char* initialValue,
+        const char* htmlInputType
+    );
+    static void cbOnSelectionRead(void* userData, int32_t tabId, const char* selectedText);
+    static void cbOnDownloadRequested(
+        void* userData,
+        int32_t tabId,
+        const char* fileName,
+        const char* url,
+        const char* mimeType,
+        int64_t totalBytes,
+        const char* referer
+    );
 
     const NokiaChromiumApiTable* api_ = nullptr;
     void* apiCtx_ = nullptr;
+    mutable std::mutex callbackMutex_;
+    bool hasExplicitCallbacks_ = false;
+    NokiaChromiumHostCallbacksV1 explicitCallbacks_{};
+    NokiaChromiumHostCallbacksV1 bridgeCallbacks_{};
+    IBrowserHostObserver* hostObserver_ = nullptr;
     BrowserMemoryPolicy memoryPolicy_{};
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};

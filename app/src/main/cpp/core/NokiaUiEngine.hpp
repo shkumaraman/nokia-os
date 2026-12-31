@@ -248,7 +248,7 @@ public:
 
     // Canonical OS route tables & helpers (Phase 1 + Phase 2 + Phase 3)
     [[nodiscard]] static NokiaUiScreenId classifyRoute(const std::string& routeKey);
-    [[nodiscard]] static int32_t mainMenuItemCount() noexcept { return 16; }
+    [[nodiscard]] static int32_t mainMenuItemCount() noexcept { return 19; }
     [[nodiscard]] static std::string mainMenuRouteForIndex(int32_t index);
     [[nodiscard]] static int32_t settingsHomeItemCount() noexcept { return 20; }
     [[nodiscard]] static std::string settingsHomeRouteForIndex(int32_t index);

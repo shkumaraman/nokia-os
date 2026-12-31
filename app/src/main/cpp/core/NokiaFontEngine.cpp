@@ -1,4 +1,5 @@
 #include "NokiaFontEngine.hpp"
+#include "NokiaGpos.hpp"
 
 #include <algorithm>
 #include <array>
@@ -443,6 +444,7 @@ struct FontSlot {
     std::vector<uint8_t> bytes;
     stbtt_fontinfo info{};
     GsubData gsub;
+    NokiaGposTable gpos;
 };
 
 struct GlyphCacheKey {
@@ -602,17 +604,23 @@ bool NokiaFontEngine::isRtlCodepoint(uint32_t cp) noexcept {
 
 bool NokiaFontEngine::isCombiningCodepoint(uint32_t cp) noexcept {
     return (cp >= 0x0300u && cp <= 0x036Fu) ||
+           (cp >= 0x0610u && cp <= 0x061Au) ||
            (cp >= 0x064Bu && cp <= 0x065Fu) || cp == 0x0670u ||
+           (cp >= 0x06D6u && cp <= 0x06DCu) || (cp >= 0x06DFu && cp <= 0x06E4u) ||
+           (cp >= 0x06E7u && cp <= 0x06E8u) || (cp >= 0x06EAu && cp <= 0x06EDu) ||
            cp == 0x0900u || cp == 0x0901u || cp == 0x0902u || cp == 0x093Cu ||
            (cp >= 0x0941u && cp <= 0x0948u) || cp == 0x094Du ||
+           (cp >= 0x0951u && cp <= 0x0954u) || (cp >= 0x0962u && cp <= 0x0963u) ||
            cp == 0x0981u || cp == 0x09BCu || (cp >= 0x09C1u && cp <= 0x09C4u) || cp == 0x09CDu ||
+           (cp >= 0x09E2u && cp <= 0x09E3u) ||
            cp == 0x0A01u || cp == 0x0A02u || cp == 0x0A3Cu || (cp >= 0x0A41u && cp <= 0x0A4Du) ||
+           (cp >= 0x0A70u && cp <= 0x0A71u) ||
            cp == 0x0A81u || cp == 0x0A82u || cp == 0x0ABCu || (cp >= 0x0AC1u && cp <= 0x0ACDu) ||
            cp == 0x0B01u || cp == 0x0B3Cu || (cp >= 0x0B41u && cp <= 0x0B4Du) ||
            cp == 0x0B82u || cp == 0x0BCDu ||
-           (cp >= 0x0C46u && cp <= 0x0C4Du) ||
+           (cp >= 0x0C46u && cp <= 0x0C4Du) || (cp >= 0x0C55u && cp <= 0x0C56u) ||
            (cp >= 0x0CCCu && cp <= 0x0CCDu) ||
-           cp == 0x0D4Du ||
+           (cp >= 0x0D3Bu && cp <= 0x0D3Cu) || cp == 0x0D4Du ||
            cp == 0x200Cu || cp == 0x200Du;
 }
 
@@ -676,6 +684,7 @@ bool NokiaFontEngine::loadFontFromMemory(NokiaFontScript script, const uint8_t* 
         return false;
     }
     candidate.gsub.parseFromFont(candidate.bytes.data(), candidate.bytes.size());
+    candidate.gpos.parseFromFont(candidate.bytes.data(), candidate.bytes.size());
     candidate.loaded = true;
 
     const bool wasLoaded = impl_->slots[idx].loaded;
@@ -733,6 +742,7 @@ void NokiaFontEngine::clear() {
         s.loaded = false;
         s.bytes.clear();
         s.gsub.clear();
+        s.gpos.clear();
     }
     impl_->cache.clear();
     impl_->loadedCount = 0;
@@ -871,18 +881,52 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
             else if (joinNext) arabicCtxForms[i] = 2u;
         }
         cps = applyArabicJoining(cps);
-        // Simple BiDi visual ordering: reverse RTL runs while keeping combining marks attached
-        // to their base glyph, preserving embedded LTR/Indic runs, and mirroring brackets.
-        if (preferRtl || hasRtl) {
-            std::reverse(cps.begin(), cps.end());
-            std::reverse(arabicCtxForms.begin(), arabicCtxForms.end());
-            // Re-order any combining marks so they follow (not precede) their base glyph
-            size_t m = 0;
-            while (m < cps.size()) {
+
+        auto mirrorBracket = [](uint32_t c) noexcept -> uint32_t {
+            switch (c) {
+                case '(': return ')';
+                case ')': return '(';
+                case '[': return ']';
+                case ']': return '[';
+                case '{': return '}';
+                case '}': return '{';
+                case '<': return '>';
+                case '>': return '<';
+                case 0x00ABu: return 0x00BBu; // « -> »
+                case 0x00BBu: return 0x00ABu; // » -> «
+                default: return c;
+            }
+        };
+
+        auto isStrongLtr = [](uint32_t c) noexcept -> bool {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+            if ((c >= 0x00C0u && c <= 0x024Fu) || (c >= 0x0370u && c <= 0x052Fu)) return true;
+            const NokiaFontScript s = scriptForCodepoint(c);
+            return isIndicScript(s) || s == NokiaFontScript::OL_CHIKI;
+        };
+
+        auto isLtrRunChar = [](uint32_t c) noexcept -> bool {
+            return (c >= '0' && c <= '9') ||
+                   (c >= 'A' && c <= 'Z') ||
+                   (c >= 'a' && c <= 'z') ||
+                   (c >= 0x00C0u && c <= 0x024Fu) ||
+                   isIndicScript(scriptForCodepoint(c)) ||
+                   scriptForCodepoint(c) == NokiaFontScript::OL_CHIKI;
+        };
+
+        auto reverseRtlSegment = [&](size_t segStart, size_t segEnd) {
+            if (segEnd <= segStart + 1u) return;
+            std::reverse(cps.begin() + static_cast<std::ptrdiff_t>(segStart),
+                         cps.begin() + static_cast<std::ptrdiff_t>(segEnd));
+            std::reverse(arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(segStart),
+                         arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(segEnd));
+            // Keep combining marks immediately after their base glyph inside the reversed span
+            size_t m = segStart;
+            while (m < segEnd) {
                 if (isCombiningCodepoint(cps[m])) {
                     size_t endM = m;
-                    while (endM < cps.size() && isCombiningCodepoint(cps[endM])) ++endM;
-                    if (endM < cps.size()) {
+                    while (endM < segEnd && isCombiningCodepoint(cps[endM])) ++endM;
+                    if (endM < segEnd) {
                         const uint32_t base = cps[endM];
                         const uint8_t baseCtx = arabicCtxForms[endM];
                         for (size_t k = endM; k > m; --k) {
@@ -891,7 +935,6 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
                         }
                         cps[m] = base;
                         arabicCtxForms[m] = baseCtx;
-                        // Keep combining mark relative order
                         std::reverse(cps.begin() + static_cast<std::ptrdiff_t>(m + 1u),
                                      cps.begin() + static_cast<std::ptrdiff_t>(endM + 1u));
                         std::reverse(arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(m + 1u),
@@ -902,36 +945,74 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
                 }
                 ++m;
             }
-            for (uint32_t& c : cps) {
-                if (c == '(') c = ')';
-                else if (c == ')') c = '(';
-                else if (c == '[') c = ']';
-                else if (c == ']') c = '[';
+            for (size_t k = segStart; k < segEnd; ++k) {
+                cps[k] = mirrorBracket(cps[k]);
             }
-            size_t i = 0;
-            while (i < cps.size()) {
-                const bool isLtrToken = (cps[i] >= '0' && cps[i] <= '9') ||
-                                        (cps[i] >= 'A' && cps[i] <= 'Z') ||
-                                        (cps[i] >= 'a' && cps[i] <= 'z') ||
-                                        isIndicScript(scriptForCodepoint(cps[i]));
-                if (isLtrToken) {
-                    size_t j = i;
-                    while (j < cps.size() &&
-                           ((cps[j] >= '0' && cps[j] <= '9') ||
-                            (cps[j] >= 'A' && cps[j] <= 'Z') ||
-                            (cps[j] >= 'a' && cps[j] <= 'z') ||
-                            isIndicScript(scriptForCodepoint(cps[j])) ||
-                            cps[j] == ':' || cps[j] == '.' || cps[j] == '-')) {
-                        ++j;
+            // Re-reverse embedded LTR/number runs inside this RTL span
+            size_t r = segStart;
+            while (r < segEnd) {
+                if (isLtrRunChar(cps[r])) {
+                    size_t rEnd = r;
+                    while (rEnd < segEnd) {
+                        const uint32_t ch = cps[rEnd];
+                        if (isLtrRunChar(ch)) {
+                            ++rEnd;
+                        } else if ((ch == ':' || ch == '.' || ch == '-' || ch == '/' || ch == '+') &&
+                                   rEnd + 1u < segEnd && isLtrRunChar(cps[rEnd + 1u])) {
+                            ++rEnd;
+                        } else {
+                            break;
+                        }
                     }
-                    std::reverse(cps.begin() + static_cast<std::ptrdiff_t>(i),
-                                 cps.begin() + static_cast<std::ptrdiff_t>(j));
-                    std::reverse(arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(i),
-                                 arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(j));
-                    i = j;
+                    std::reverse(cps.begin() + static_cast<std::ptrdiff_t>(r),
+                                 cps.begin() + static_cast<std::ptrdiff_t>(rEnd));
+                    std::reverse(arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(r),
+                                 arabicCtxForms.begin() + static_cast<std::ptrdiff_t>(rEnd));
+                    r = rEnd;
                 } else {
-                    ++i;
+                    ++r;
                 }
+            }
+        };
+
+        // Determine UAX #9 base paragraph direction from explicit preferRtl or first strong char
+        bool paragraphIsRtl = preferRtl;
+        if (!preferRtl) {
+            for (uint32_t c : cps) {
+                if (isRtlCodepoint(c)) { paragraphIsRtl = true; break; }
+                if (isStrongLtr(c)) { paragraphIsRtl = false; break; }
+            }
+        }
+
+        if (paragraphIsRtl) {
+            reverseRtlSegment(0u, cps.size());
+        } else {
+            // LTR paragraph containing embedded RTL run(s): reverse only each RTL run
+            size_t p = 0u;
+            while (p < cps.size()) {
+                if (!isRtlCodepoint(cps[p])) {
+                    ++p;
+                    continue;
+                }
+                const size_t runStart = p;
+                size_t lastRtlEnd = p + 1u;
+                size_t q = p + 1u;
+                while (q < cps.size()) {
+                    const uint32_t c = cps[q];
+                    if (isRtlCodepoint(c)) {
+                        lastRtlEnd = q + 1u;
+                        ++q;
+                    } else if (isCombiningCodepoint(c) && lastRtlEnd == q) {
+                        lastRtlEnd = q + 1u;
+                        ++q;
+                    } else if (isStrongLtr(c)) {
+                        break;
+                    } else {
+                        ++q;
+                    }
+                }
+                reverseRtlSegment(runStart, lastRtlEnd);
+                p = lastRtlEnd;
             }
         }
     }
@@ -955,6 +1036,44 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
             gids.reserve(j - i);
             std::vector<uint32_t> runCps;
             runCps.reserve(j - i);
+            auto flushRun = [&](std::vector<uint16_t>& bufGids, std::vector<uint32_t>& bufCps) {
+                if (bufGids.empty()) return;
+                if (isIndicScript(runScript)) {
+                    slot.gsub.applyLookups(bufGids, slot.gsub.indicOrderedLookups, &bufCps);
+                }
+                const float pxScale = stbtt_ScaleForPixelHeight(&slot.info, static_cast<float>(std::clamp(pixelHeight, 6, 128)));
+                std::vector<GposOffset> gposOffsets;
+                if (!slot.gpos.empty()) {
+                    std::vector<float> advUnits(bufGids.size(), 0.0f);
+                    std::vector<uint8_t> markFlags(bufGids.size(), 0u);
+                    for (size_t g = 0; g < bufGids.size(); ++g) {
+                        int adv = 0, lsb = 0;
+                        stbtt_GetGlyphHMetrics(&slot.info, static_cast<int>(bufGids[g]), &adv, &lsb);
+                        advUnits[g] = static_cast<float>(adv);
+                        const uint32_t cpVal = g < bufCps.size() ? bufCps[g] : 0u;
+                        markFlags[g] = isCombiningCodepoint(cpVal) ? 1u : 0u;
+                    }
+                    slot.gpos.apply(bufGids, advUnits, markFlags, runScript == NokiaFontScript::ARABIC, gposOffsets);
+                }
+                for (size_t g = 0; g < bufGids.size(); ++g) {
+                    const auto* bmp = impl_->rasterizeLocked(runScript, bufGids[g], pixelHeight);
+                    NokiaShapedGlyph sg;
+                    sg.script = runScript;
+                    sg.glyphIndex = bufGids[g];
+                    sg.codepoint = g < bufCps.size() ? bufCps[g] : 0;
+                    sg.advanceX = bmp ? bmp->advanceX : (pixelHeight / 2);
+                    sg.isCombining = isCombiningCodepoint(sg.codepoint);
+                    if (g < gposOffsets.size()) {
+                        sg.offsetX = static_cast<int32_t>(std::lround(gposOffsets[g].xPlacement * pxScale));
+                        sg.offsetY = -static_cast<int32_t>(std::lround(gposOffsets[g].yPlacement * pxScale));
+                        const int32_t dAdv = static_cast<int32_t>(std::lround(gposOffsets[g].xAdvance * pxScale));
+                        sg.advanceX = std::max<int32_t>(0, sg.advanceX + dAdv);
+                    }
+                    result.push_back(sg);
+                }
+                bufGids.clear();
+                bufCps.clear();
+            };
             for (size_t k = i; k < j; ++k) {
                 auto [resolvedScript, gi] = impl_->resolveGlyph(runScript, cps[k]);
                 if (resolvedScript == runScript && gi > 0) {
@@ -968,22 +1087,7 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
                     gids.push_back(gid);
                     runCps.push_back(cps[k]);
                 } else {
-                    // Flush prior run glyphs before emitting fallback glyph
-                    if (!gids.empty()) {
-                        if (isIndicScript(runScript)) slot.gsub.applyLookups(gids, slot.gsub.indicOrderedLookups, &runCps);
-                        for (size_t g = 0; g < gids.size(); ++g) {
-                            const auto* bmp = impl_->rasterizeLocked(runScript, gids[g], pixelHeight);
-                            NokiaShapedGlyph sg;
-                            sg.script = runScript;
-                            sg.glyphIndex = gids[g];
-                            sg.codepoint = g < runCps.size() ? runCps[g] : 0;
-                            sg.advanceX = bmp ? bmp->advanceX : (pixelHeight / 2);
-                            sg.isCombining = isCombiningCodepoint(sg.codepoint);
-                            result.push_back(sg);
-                        }
-                        gids.clear();
-                        runCps.clear();
-                    }
+                    flushRun(gids, runCps);
                     NokiaShapedGlyph fb;
                     fb.script = resolvedScript;
                     fb.glyphIndex = gi;
@@ -994,21 +1098,7 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
                     result.push_back(fb);
                 }
             }
-            if (!gids.empty()) {
-                if (isIndicScript(runScript)) {
-                    slot.gsub.applyLookups(gids, slot.gsub.indicOrderedLookups, &runCps);
-                }
-                for (size_t g = 0; g < gids.size(); ++g) {
-                    const auto* bmp = impl_->rasterizeLocked(runScript, gids[g], pixelHeight);
-                    NokiaShapedGlyph sg;
-                    sg.script = runScript;
-                    sg.glyphIndex = gids[g];
-                    sg.codepoint = g < runCps.size() ? runCps[g] : 0;
-                    sg.advanceX = bmp ? bmp->advanceX : (pixelHeight / 2);
-                    sg.isCombining = isCombiningCodepoint(sg.codepoint);
-                    result.push_back(sg);
-                }
-            }
+            flushRun(gids, runCps);
         } else {
             for (size_t k = i; k < j; ++k) {
                 auto [resolvedScript, gi] = impl_->resolveGlyph(runScript, cps[k]);

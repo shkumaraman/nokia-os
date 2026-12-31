@@ -60,7 +60,9 @@ class MidletVmEngine(
     private val onCheckPermission: (String) -> Int = { 0 },
     private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
     private val themeHeaderColor: Int = 0xFF1565C0.toInt(),
-    private val themeAccentColor: Int = 0xFF1472D4.toInt()
+    private val themeAccentColor: Int = 0xFF1472D4.toInt(),
+    private val privateStorageDir: File? = null,
+    private val sharedStorageDir: File? = null
 ) {
     private val _frameBitmap = MutableStateFlow<Bitmap?>(null)
     val frameBitmap: StateFlow<Bitmap?> = _frameBitmap.asStateFlow()
@@ -134,7 +136,13 @@ class MidletVmEngine(
                     onLog = { /* sandboxed stdout */ },
                     onCheckPermission = onCheckPermission,
                     onRequestPermission = onRequestPermission,
-                    onCooperativeProgress = ::handleCooperativeProgress
+                    onCooperativeProgress = ::handleCooperativeProgress,
+                    virtualFs = if (privateStorageDir != null || sharedStorageDir != null) {
+                        MidpVirtualFileSystem(privateStorageDir, sharedStorageDir)
+                    } else {
+                        null
+                    },
+                    isStillRunning = { running.get() }
                 )
                 bridge = midpBridge
                 val nativeVm = if (com.example.nativeos.NokiaNativeBridge.isNativeActive) {
@@ -255,10 +263,14 @@ class MidletVmEngine(
         midletObj = null
         val vm = interpreter
         interpreter = null
+        val activeBridge = bridge
+        bridge = null
         if (!wasRunning) {
+            runCatching { activeBridge?.closeAllConnections() }
             runCatching { vm?.close() }
             return
         }
+        runCatching { activeBridge?.closeAllConnections() }
         synchronized(workerThreads) {
             workerThreads.forEach { it.interrupt() }
             workerThreads.clear()

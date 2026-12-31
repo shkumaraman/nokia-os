@@ -146,14 +146,14 @@ sealed class S40Screen(
     data class Slideshow(val startFileId: Long? = null) : S40Screen("Slideshow", "Options", "Pause", "Back")
 
     // F. Media
-    data object MediaHome : S40Screen("Media", "Select", "Open", "Back")
+    data object MediaHome : S40Screen("Media", "Options", "Play", "Back")
     data object CameraApp : S40Screen("Camera", "Options", "Capture", "Back")
     data object VideoRecorder : S40Screen("Video", "Options", "Record", "Back")
     data class VideoPlayer(val fileId: Long) : S40Screen("Video player", "Options", "Pause", "Back")
     data object MusicPlayer : S40Screen("Music player", "Options", "Play", "Back")
     data object EqualizerSettings : S40Screen("Equalizer", "Select", "Apply", "Back")
     data object FmRadio : S40Screen("Live Radio", "Options", "Play", "Back")
-    data object RadioCountryPicker : S40Screen("Select region", "Cancel", "Select", "")
+    data object RadioCountryPicker : S40Screen("Country", "Cancel", "Select", "")
     data object VoiceRecorder : S40Screen("Recorder", "Options", "Record", "Back")
 
     // G. Organiser
@@ -166,7 +166,7 @@ sealed class S40Screen(
     data class NoteEdit(val noteId: Long? = null) : S40Screen(
         if (noteId == null) "New note" else "Edit note", "Options", "Save", "Back"
     )
-    data object Calculator : S40Screen("Calculator", "Options", "=", "Clear")
+    data object Calculator : S40Screen("Calculator", "Options", "=", "Back")
     data object CountdownTimer : S40Screen("Timer", "Options", "Start", "Back")
     data object Stopwatch : S40Screen("Stopwatch", "Options", "Start", "Back")
 
@@ -193,7 +193,7 @@ sealed class S40Screen(
     data object BrowserDownloads : S40Screen("Downloads", "Options", "Open", "Back")
     data object BrowserTabs : S40Screen("Tabs", "Options", "Open", "Back")
     data object BrowserPageInfo : S40Screen("Page info", "OK", "", "Back")
-    data object BrowserSettings : S40Screen("Browser sett.", "Select", "Toggle", "Back")
+    data object BrowserSettings : S40Screen("Settings", "Select", "Toggle", "Back")
 }
 
 data class ContextOption(

@@ -67,8 +67,7 @@ std::string NokiaCalculatorService::formatNumber(double value) {
         std::snprintf(buf, sizeof(buf), "%.4e", clean);
         return std::string(buf);
     }
-    const double maxSafeLong = 9.0e15;
-    if (std::fmod(clean, 1.0) == 0.0 && absVal < maxSafeLong) {
+    if (std::fmod(clean, 1.0) == 0.0) {
         std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(clean));
         return std::string(buf);
     }

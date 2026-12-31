@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -378,7 +379,7 @@ fun NokiaVideoPlayerScreen(
         hudInteractTick += 1
     }
 
-    LaunchedEffect(playPauseTrigger, seekRequestSeq, restartTrigger, isFullscreen, fillMode, isMuted) {
+    LaunchedEffect(playPauseTrigger, seekRequestSeq, restartTrigger, isFullscreen, fillMode, isMuted, volumePercent) {
         if (errorMsg == null) {
             showHud = true
             hudInteractTick += 1
@@ -556,7 +557,7 @@ fun NokiaVideoPlayerScreen(
             }
         }
 
-        // Top HUD overlay (auto-hides during playback; keeps aspect-ratio & fullscreen controls accessible)
+        // Modern minimal top HUD bar (auto-hides during playback)
         AnimatedVisibility(
             visible = showHud || errorMsg != null,
             enter = fadeIn(),
@@ -566,9 +567,9 @@ fun NokiaVideoPlayerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
+                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
                     .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -592,36 +593,33 @@ fun NokiaVideoPlayerScreen(
                 ) {
                     Text(
                         text = file.name,
-                        fontSize = if (isFullscreen) 13.sp else 11.sp,
+                        fontSize = if (isFullscreen) 13.5.sp else 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (videoIndexLabel.isNotEmpty() || (videoW > 0 && videoH > 0)) {
-                        val resTag = if (videoW > 0 && videoH > 0) "${videoW}x${videoH}" else ""
-                        val meta = listOf(videoIndexLabel, resTag).filter { it.isNotEmpty() }.joinToString("  •  ")
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                fontFamily = S40Mono,
-                                fontSize = if (isFullscreen) 10.sp else 8.5.sp,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1
-                            )
-                        }
+                    if (videoW > 0 && videoH > 0) {
+                        Text(
+                            text = "${videoW}×${videoH}",
+                            fontFamily = S40Mono,
+                            fontSize = if (isFullscreen) 9.5.sp else 8.5.sp,
+                            color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1
+                        )
                     }
                 }
                 Row(
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(Color.White.copy(alpha = if (fillMode) 0.28f else 0.14f))
                             .clickable { onToggleFillMode(); bumpHud() }
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("video_ratio_toggle"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -712,27 +710,27 @@ fun NokiaVideoPlayerScreen(
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 22.dp else 12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 26.dp else 16.dp)
                 ) {
                     IconButton(
                         onClick = { onSeekDelta(-10_000); bumpHud() },
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x88000000))
+                            .background(Color(0x66000000))
                             .testTag("video_seek_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Replay10,
                             contentDescription = "Back 10 seconds",
                             tint = Color.White,
-                            modifier = Modifier.size(if (isFullscreen) 24.dp else 18.dp)
+                            modifier = Modifier.size(if (isFullscreen) 26.dp else 20.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(if (isFullscreen) 58.dp else 48.dp)
+                            .size(if (isFullscreen) 64.dp else 52.dp)
                             .clip(CircleShape)
-                            .background(Color(0xBB000000))
+                            .background(settings.theme.accent.copy(alpha = 0.90f))
                             .clickable { onTogglePlayPause(); bumpHud() }
                             .semantics { role = Role.Button }
                             .testTag("video_play_pause_button"),
@@ -750,28 +748,28 @@ fun NokiaVideoPlayerScreen(
                                 else -> "Play video"
                             },
                             tint = Color.White,
-                            modifier = Modifier.size(if (isFullscreen) 32.dp else 26.dp)
+                            modifier = Modifier.size(if (isFullscreen) 34.dp else 28.dp)
                         )
                     }
                     IconButton(
                         onClick = { onSeekDelta(10_000); bumpHud() },
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x88000000))
+                            .background(Color(0x66000000))
                             .testTag("video_seek_forward_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Forward10,
                             contentDescription = "Forward 10 seconds",
                             tint = Color.White,
-                            modifier = Modifier.size(if (isFullscreen) 24.dp else 18.dp)
+                            modifier = Modifier.size(if (isFullscreen) 26.dp else 20.dp)
                         )
                     }
                 }
             }
         }
 
-        // Bottom interactive seekbar + time & volume bar (auto-hides during playback)
+        // Modern floating frosted-glass bottom seekbar + time & mute capsule
         AnimatedVisibility(
             visible = errorMsg == null && (showHud || !isPlaying),
             enter = fadeIn(),
@@ -780,87 +778,109 @@ fun NokiaVideoPlayerScreen(
         ) {
             val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
             var seekBarWidthPx by remember { mutableIntStateOf(1) }
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE0000000))))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD8000000))))
                     .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .onSizeChanged { seekBarWidthPx = it.width.coerceAtLeast(1) }
-                        .pointerInput(durationMs, isPrepared) {
-                            detectTapGestures { offset ->
-                                if (durationMs > 0) {
-                                    val target = ((offset.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
-                                    seekToDirectMs(target)
-                                }
-                            }
-                        }
-                        .pointerInput(durationMs, isPrepared) {
-                            detectHorizontalDragGestures { change, _ ->
-                                change.consume()
-                                if (durationMs > 0) {
-                                    val target = ((change.position.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
-                                    seekToDirectMs(target)
-                                }
-                            }
-                        }
-                        .testTag("video_seek_bar"),
-                    contentAlignment = Alignment.CenterStart
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xAA0F172A))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (isFullscreen) 5.dp else 4.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color.White.copy(alpha = 0.28f))
+                            .minimumInteractiveComponentSize()
+                            .onSizeChanged { seekBarWidthPx = it.width.coerceAtLeast(1) }
+                            .pointerInput(durationMs, isPrepared) {
+                                detectTapGestures { offset ->
+                                    if (durationMs > 0) {
+                                        val target = ((offset.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
+                                        seekToDirectMs(target)
+                                    }
+                                }
+                            }
+                            .pointerInput(durationMs, isPrepared) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    if (durationMs > 0) {
+                                        val target = ((change.position.x / seekBarWidthPx.toFloat()).coerceIn(0f, 1f) * durationMs).toInt()
+                                        seekToDirectMs(target)
+                                    }
+                                }
+                            }
+                            .testTag("video_seek_bar"),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Box(
+                        androidx.compose.foundation.Canvas(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(fraction.coerceAtLeast(0.01f))
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(settings.theme.accent)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${S40ViewModel.formatDuration(positionMs / 1000)} / ${S40ViewModel.formatDuration(durationMs / 1000)}",
-                        fontFamily = S40Mono,
-                        fontSize = if (isFullscreen) 11.5.sp else 10.sp,
-                        color = Color.White
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(
-                            onClick = { onToggleMute(); bumpHud() },
-                            modifier = Modifier.testTag("video_mute_button")
+                                .fillMaxWidth()
+                                .height(16.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (isMuted) "Muted" else "Volume $volumePercent percent",
-                                tint = if (isMuted) Color(0xFFFFAB91) else Color.White,
-                                modifier = Modifier.size(16.dp)
+                            val cy = size.height * 0.5f
+                            val trackH = if (isFullscreen) 5.dp.toPx() else 4.dp.toPx()
+                            val corner = androidx.compose.ui.geometry.CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.25f),
+                                topLeft = Offset(0f, cy - trackH * 0.5f),
+                                size = androidx.compose.ui.geometry.Size(size.width, trackH),
+                                cornerRadius = corner
+                            )
+                            val fillW = (size.width * fraction).coerceIn(0f, size.width)
+                            if (fillW > 0f) {
+                                drawRoundRect(
+                                    color = settings.theme.accent,
+                                    topLeft = Offset(0f, cy - trackH * 0.5f),
+                                    size = androidx.compose.ui.geometry.Size(fillW, trackH),
+                                    cornerRadius = corner
+                                )
+                            }
+                            val knobR = if (isFullscreen) 6.5.dp.toPx() else 5.5.dp.toPx()
+                            val knobX = fillW.coerceIn(knobR, (size.width - knobR).coerceAtLeast(knobR))
+                            drawCircle(color = settings.theme.accent, radius = knobR, center = Offset(knobX, cy))
+                            drawCircle(color = Color.White, radius = knobR * 0.48f, center = Offset(knobX, cy))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${S40ViewModel.formatDuration(positionMs / 1000)}  /  ${S40ViewModel.formatDuration(durationMs / 1000)}",
+                            fontFamily = S40Mono,
+                            fontSize = if (isFullscreen) 11.sp else 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.92f)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(
+                                onClick = { onToggleMute(); bumpHud() },
+                                modifier = Modifier.testTag("video_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted || settings.isSilent || volumePercent <= 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (isMuted) "Muted" else "Volume $volumePercent percent",
+                                    tint = if (isMuted) Color(0xFFFFAB91) else Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isMuted || settings.isSilent) "OFF" else "$volumePercent%",
+                                fontFamily = S40Mono,
+                                fontSize = if (isFullscreen) 10.sp else 9.sp,
+                                color = if (isMuted) Color(0xFFFFAB91) else Color.White.copy(alpha = 0.85f)
                             )
                         }
-                        Text(
-                            text = if (isMuted || settings.isSilent) "MUTE" else "$volumePercent%",
-                            fontFamily = S40Mono,
-                            fontSize = if (isFullscreen) 10.5.sp else 9.5.sp,
-                            color = if (isMuted) Color(0xFFFFAB91) else Color.White.copy(alpha = 0.9f)
-                        )
                     }
                 }
             }

@@ -13,8 +13,11 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.ui.graphics.Color
@@ -49,6 +52,9 @@ fun buildMainMenuItems(
     add(MainMenuItem("camera", str.camera, Icons.Filled.CameraAlt, Color(0xFF64748B), S40Screen.CameraApp))
     add(MainMenuItem("web", str.web, Icons.Filled.Language, Color(0xFF06B6D4), S40Screen.WebHome))
     add(MainMenuItem("settings", str.settings, Icons.Filled.Settings, Color(0xFF78909C), S40Screen.SettingsHome))
+    add(MainMenuItem("music", "Music", Icons.Filled.MusicNote, Color(0xFF9333EA), S40Screen.MusicPlayer))
+    add(MainMenuItem("radio", "Radio", Icons.Filled.Radio, Color(0xFFF59E0B), S40Screen.FmRadio))
+    add(MainMenuItem("recorder", "Recorder", Icons.Filled.Mic, Color(0xFFE11D48), S40Screen.VoiceRecorder))
     if (showSimServices) {
         add(MainMenuItem("sim_services", "SIM services", Icons.Filled.SimCard, Color(0xFF10B981), S40Screen.SimServices))
     }

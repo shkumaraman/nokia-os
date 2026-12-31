@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.example.model.S40Key
 import com.example.model.S40Screen
 import com.example.nativeos.NokiaNativeBridge
 import com.example.nativeos.NokiaNativeBridge.UiActionType
@@ -148,6 +149,10 @@ class NokiaUiEnginePhase3Test {
 
         vm.navigateTo(S40Screen.Calculator)
         assertEquals("=", NokiaNativeBridge.uiCurrentSoftkeys().center)
+        assertEquals("Back", NokiaNativeBridge.uiCurrentSoftkeys().right)
+        vm.onKeyPress(S40Key.NUM_5)
         assertEquals("Clear", NokiaNativeBridge.uiCurrentSoftkeys().right)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertEquals("Back", NokiaNativeBridge.uiCurrentSoftkeys().right)
     }
 }

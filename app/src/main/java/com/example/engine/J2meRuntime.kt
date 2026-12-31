@@ -90,7 +90,9 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
         displayProfile: NokiaDisplayProfile = NokiaDisplayProfile.AUTO_NATIVE,
         scaleMode: NokiaScaleMode = NokiaScaleMode.ADAPTIVE,
         themeHeaderColor: Int = 0xFF1565C0.toInt(),
-        themeAccentColor: Int = 0xFF1472D4.toInt()
+        themeAccentColor: Int = 0xFF1472D4.toInt(),
+        privateStorageDir: java.io.File? = null,
+        sharedStorageDir: java.io.File? = null
     ) {
         stopActiveVm()
         activeDeclaredPermissions = declaredPermissions
@@ -151,7 +153,9 @@ class J2meRuntime(private val host: J2meHostBridge) : NokiaViewportObserver {
                             }
                         },
                         themeHeaderColor = themeHeaderColor,
-                        themeAccentColor = themeAccentColor
+                        themeAccentColor = themeAccentColor,
+                        privateStorageDir = privateStorageDir,
+                        sharedStorageDir = sharedStorageDir
                     )
                     activeVmEngine = engine
                     engine.start()

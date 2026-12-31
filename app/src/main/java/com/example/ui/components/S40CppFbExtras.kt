@@ -280,16 +280,9 @@ fun buildCppFbExtraPayload(
                 tracks.getOrNull(media.trackIdx.coerceIn(0, (tracks.size - 1).coerceAtLeast(0)))?.name ?: "No track"
             }
             val pct = if (media.musicDurationMs > 0) ((media.musicPositionMs * 100L) / media.musicDurationMs).toInt().coerceIn(0, 100) else 0
-            val rows = listOf(
-                "Volume" to "${media.musicVolumePercent}%",
-                "Equalizer" to media.equalizerPreset,
-                "Repeat" to if (media.repeatOn) "On" else "Off",
-                "Shuffle" to if (media.shuffleOn) "On" else "Off"
-            )
             CppFbPayload(
                 mode = 3,
                 headerTitle = "Music player",
-                headerBadge = "${tracks.size}",
                 softLeft = screen.leftSoftLabel,
                 softCenter = if (media.isPlaying) "Pause" else "Play",
                 softRight = screen.rightSoftLabel,
@@ -297,9 +290,8 @@ fun buildCppFbExtraPayload(
                 heroValue = if (media.musicDurationMs > 0) "${fmtMmSs(media.musicPositionMs)}/${fmtMmSs(media.musicDurationMs)}" else "AUDIO",
                 heroSub = trackName.take(26),
                 heroProgress = pct,
-                heroBars = if (media.isPlaying) 4 else 1,
-                rowLabels = Array(rows.size) { rows[it].first },
-                rowValues = Array(rows.size) { rows[it].second }
+                heroBars = if (media.isPlaying) 5 else 0,
+                bodyText = "SHF=${if (media.shuffleOn) 1 else 0};RPT=${if (media.repeatOn) 1 else 0}"
             )
         }
         is S40Screen.FmRadio -> {
@@ -333,7 +325,7 @@ fun buildCppFbExtraPayload(
                         !media.radioHeadsetPlugged -> "Connect wired headset"
                         media.radioHwPlaying -> "Hardware FM active"
                         media.radioError != null -> media.radioError.take(26)
-                        else -> "Left/Right: tune 0.1 MHz"
+                        else -> "Ready"
                     },
                     heroBars = if (media.radioHwPlaying) media.radioHwSignal.coerceIn(1, 5) else 1,
                     rowLabels = Array(rows.size) { rows[it].first },
@@ -341,16 +333,8 @@ fun buildCppFbExtraPayload(
                 )
             } else {
                 val station = media.radioStations.getOrNull(media.radioStationIndex.coerceIn(0, (media.radioStations.size - 1).coerceAtLeast(0)))
-                val regionLabel = if (media.radioRegion.isBlank()) {
-                    "World"
-                } else {
-                    com.example.engine.RadioDirectoryClient.allCountries()
-                        .find { it.code.equals(media.radioRegion, ignoreCase = true) }
-                        ?.name?.take(14) ?: media.radioRegion
-                }
                 val rows = listOf(
                     "Mode" to "Online",
-                    "Region" to regionLabel,
                     "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
                     "Stations" to if (media.radioLoadingStations) "Loading..." else "${media.radioStations.size} live"
                 )
@@ -376,7 +360,7 @@ fun buildCppFbExtraPayload(
                         media.radioLoadingStations -> "Fetching live stations..."
                         station != null -> station.name.take(26)
                         media.radioError != null -> media.radioError.take(26)
-                        else -> "Press Play to stream"
+                        else -> "Ready"
                     },
                     heroBars = if (media.fmPlaying) 5 else if (media.fmBuffering || media.radioLoadingStations) 3 else 2,
                     rowLabels = Array(rows.size) { rows[it].first },
@@ -404,8 +388,7 @@ fun buildCppFbExtraPayload(
             }
             CppFbPayload(
                 mode = 1,
-                headerTitle = "Select region",
-                headerBadge = "${countries.size}",
+                headerTitle = "Country",
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
                 softRight = screen.rightSoftLabel,
@@ -420,7 +403,6 @@ fun buildCppFbExtraPayload(
             CppFbPayload(
                 mode = 3,
                 headerTitle = "Recorder",
-                headerBadge = "$recs",
                 softLeft = screen.leftSoftLabel,
                 softCenter = if (media.recordingVoice) "Stop" else "Record",
                 softRight = screen.rightSoftLabel,
@@ -494,7 +476,7 @@ fun buildCppFbExtraPayload(
                 headerTitle = "Calculator",
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
+                softRight = if (org.hasCalcContent) "Clear" else "Back",
                 heroValue = org.calcDisplay,
                 heroSub = expr,
                 heroStatus = opToken
@@ -522,7 +504,6 @@ fun buildCppFbExtraPayload(
             CppFbPayload(
                 mode = 5,
                 headerTitle = "$mName ${org.selectedCalYear}",
-                headerBadge = "${calEvents.size}",
                 softLeft = screen.leftSoftLabel,
                 softCenter = if (calEvents.isNotEmpty()) "Open" else "Add",
                 softRight = screen.rightSoftLabel,
@@ -556,6 +537,24 @@ fun buildCppFbExtraPayload(
                 rowIconPaths = Array(mediaItems.size) {
                     val f = mediaItems[it]
                     if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
+                }
+            )
+        }
+        is S40Screen.MediaHome -> {
+            val videoItems = files.filter {
+                FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder)
+            }
+            CppFbPayload(
+                mode = 1,
+                headerTitle = "Media",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (videoItems.isNotEmpty()) screen.centerSoftLabel else "",
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(videoItems.size) { videoItems[it].name },
+                rowValues = Array(videoItems.size) { FileStorageEngine.formatSize(videoItems[it].sizeKb) },
+                rowIcons = IntArray(videoItems.size) {
+                    val f = videoItems[it]
+                    rowIconForFile(f.name, f.mimeType, f.folder)
                 }
             )
         }

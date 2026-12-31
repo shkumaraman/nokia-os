@@ -12,6 +12,15 @@
 namespace nokia::browser {
 
 ChromiumContentEngine::~ChromiumContentEngine() {
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        hostObserver_ = nullptr;
+        hasExplicitCallbacks_ = false;
+        explicitCallbacks_ = NokiaChromiumHostCallbacksV1{};
+        if (api_ != nullptr && apiCtx_ != nullptr && api_->set_callbacks != nullptr) {
+            api_->set_callbacks(apiCtx_, nullptr);
+        }
+    }
     shutdown();
     detachPrebuiltApi();
 }
@@ -32,6 +41,8 @@ bool ChromiumContentEngine::attachPrebuiltApi(const NokiaChromiumApiTable* api) 
         return false;
     }
     if (api_ == api && apiCtx_ != nullptr) {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        applyEffectiveCallbacksLocked();
         return true;
     }
     shutdown();
@@ -42,11 +53,18 @@ bool ChromiumContentEngine::attachPrebuiltApi(const NokiaChromiumApiTable* api) 
     }
     api_ = api;
     apiCtx_ = ctx;
+    {
+        std::lock_guard<std::mutex> lock(callbackMutex_);
+        applyEffectiveCallbacksLocked();
+    }
     return true;
 }
 
 void ChromiumContentEngine::detachPrebuiltApi() noexcept {
     if (api_ != nullptr && apiCtx_ != nullptr) {
+        if (api_->set_callbacks != nullptr) {
+            api_->set_callbacks(apiCtx_, nullptr);
+        }
         if (initialized_ && api_->shutdown != nullptr) {
             api_->shutdown(apiCtx_);
         }
@@ -79,6 +97,7 @@ NokiaChromiumConfigV1 ChromiumContentEngine::buildConfigV1(const std::string& sw
     cfg.zoom_percent = settings_.zoomPercent;
     cfg.text_scale_percent = settings_.textScalePercent;
     cfg.switches_csv = switchesCsv.c_str();
+    cfg.user_agent = settings_.userAgent.empty() ? nullptr : settings_.userAgent.c_str();
     return cfg;
 }
 
@@ -128,6 +147,10 @@ bool ChromiumContentEngine::initialize(
     settings_ = settings;
     activeSwitches_ = ChromiumMemoryPolicy::buildCommandLineSwitches(memoryPolicy_, securityPolicy_);
     if (api_ != nullptr && apiCtx_ != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(callbackMutex_);
+            applyEffectiveCallbacksLocked();
+        }
         const std::string csv = joinSwitchesCsv();
         const NokiaChromiumConfigV1 cfg = buildConfigV1(csv);
         if (!api_->initialize(apiCtx_, &cfg)) {
@@ -328,9 +351,229 @@ void ChromiumContentEngine::setAppProfile(BrowserAppProfile profile) {
     }
 }
 
+void ChromiumContentEngine::applyEffectiveCallbacksLocked() noexcept {
+    if (api_ == nullptr || apiCtx_ == nullptr || api_->set_callbacks == nullptr) return;
+    if (hasExplicitCallbacks_ || hostObserver_ != nullptr) {
+        bridgeCallbacks_.user_data = this;
+        bridgeCallbacks_.on_navigation_state = &ChromiumContentEngine::cbOnNavigationState;
+        bridgeCallbacks_.on_frame_ready = &ChromiumContentEngine::cbOnFrameReady;
+        bridgeCallbacks_.on_focus_nodes_json = &ChromiumContentEngine::cbOnFocusNodesJson;
+        bridgeCallbacks_.on_pointer_hover_json = &ChromiumContentEngine::cbOnPointerHoverJson;
+        bridgeCallbacks_.on_editable_activated = &ChromiumContentEngine::cbOnEditableActivated;
+        bridgeCallbacks_.on_selection_read = &ChromiumContentEngine::cbOnSelectionRead;
+        bridgeCallbacks_.on_download_requested = &ChromiumContentEngine::cbOnDownloadRequested;
+        api_->set_callbacks(apiCtx_, &bridgeCallbacks_);
+    } else {
+        api_->set_callbacks(apiCtx_, nullptr);
+    }
+}
+
 void ChromiumContentEngine::setHostCallbacks(const NokiaChromiumHostCallbacksV1* callbacks) noexcept {
-    if (api_ != nullptr && apiCtx_ != nullptr && api_->set_callbacks != nullptr) {
-        api_->set_callbacks(apiCtx_, callbacks);
+    std::lock_guard<std::mutex> lock(callbackMutex_);
+    hasExplicitCallbacks_ = (callbacks != nullptr);
+    explicitCallbacks_ = callbacks ? *callbacks : NokiaChromiumHostCallbacksV1{};
+    applyEffectiveCallbacksLocked();
+}
+
+void ChromiumContentEngine::setHostObserver(IBrowserHostObserver* observer) {
+    std::lock_guard<std::mutex> lock(callbackMutex_);
+    hostObserver_ = observer;
+    applyEffectiveCallbacksLocked();
+}
+
+void ChromiumContentEngine::cbOnNavigationState(void* userData, const NokiaChromiumNavigationEventV1* event) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self || !event) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_navigation_state != nullptr) {
+        explicitCopy.on_navigation_state(explicitCopy.user_data, event);
+    }
+    if (observer != nullptr) {
+        const std::string err = event->error_text ? event->error_text : "";
+        BrowserLoadState loadState = BrowserLoadState::IDLE;
+        switch (event->load_state) {
+            case NOKIA_CHROMIUM_LOAD_LOADING: loadState = BrowserLoadState::LOADING; break;
+            case NOKIA_CHROMIUM_LOAD_LOADED: loadState = BrowserLoadState::LOADED; break;
+            case NOKIA_CHROMIUM_LOAD_FAILED:
+                loadState = (err.find("TLS") != std::string::npos || err.find("cert") != std::string::npos)
+                    ? BrowserLoadState::ERROR_TLS
+                    : BrowserLoadState::ERROR_NETWORK;
+                break;
+            default: loadState = BrowserLoadState::IDLE; break;
+        }
+        observer->onNavigationState(
+            event->tab_id,
+            event->url ? event->url : "",
+            event->title ? event->title : "",
+            loadState,
+            event->progress,
+            event->tls_verified,
+            event->can_go_back,
+            event->can_go_forward,
+            err
+        );
+    }
+}
+
+void ChromiumContentEngine::cbOnFrameReady(void* userData, int32_t tabId, int32_t widthPx, int32_t heightPx) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_frame_ready != nullptr) {
+        explicitCopy.on_frame_ready(explicitCopy.user_data, tabId, widthPx, heightPx);
+    }
+    if (observer != nullptr) {
+        observer->onFrameReady(tabId, widthPx, heightPx);
+    }
+}
+
+void ChromiumContentEngine::cbOnFocusNodesJson(void* userData, int32_t tabId, const char* nodesJson) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_focus_nodes_json != nullptr) {
+        explicitCopy.on_focus_nodes_json(explicitCopy.user_data, tabId, nodesJson);
+    }
+    if (observer != nullptr) {
+        observer->onFocusNodesJson(tabId, nodesJson ? nodesJson : "");
+    }
+}
+
+void ChromiumContentEngine::cbOnPointerHoverJson(void* userData, int32_t tabId, const char* hoverJson) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_pointer_hover_json != nullptr) {
+        explicitCopy.on_pointer_hover_json(explicitCopy.user_data, tabId, hoverJson);
+    }
+    if (observer != nullptr) {
+        observer->onPointerHoverJson(tabId, hoverJson ? hoverJson : "");
+    }
+}
+
+void ChromiumContentEngine::cbOnEditableActivated(
+    void* userData,
+    int32_t tabId,
+    const char* fieldLabel,
+    const char* initialValue,
+    const char* htmlInputType
+) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_editable_activated != nullptr) {
+        explicitCopy.on_editable_activated(explicitCopy.user_data, tabId, fieldLabel, initialValue, htmlInputType);
+    }
+    if (observer != nullptr) {
+        observer->onEditableActivated(
+            tabId,
+            fieldLabel ? fieldLabel : "",
+            initialValue ? initialValue : "",
+            htmlInputType ? htmlInputType : ""
+        );
+    }
+}
+
+void ChromiumContentEngine::cbOnSelectionRead(void* userData, int32_t tabId, const char* selectedText) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_selection_read != nullptr) {
+        explicitCopy.on_selection_read(explicitCopy.user_data, tabId, selectedText);
+    }
+    if (observer != nullptr) {
+        observer->onSelectionRead(tabId, selectedText ? selectedText : "");
+    }
+}
+
+void ChromiumContentEngine::cbOnDownloadRequested(
+    void* userData,
+    int32_t tabId,
+    const char* fileName,
+    const char* url,
+    const char* mimeType,
+    int64_t totalBytes,
+    const char* referer
+) {
+    auto* self = static_cast<ChromiumContentEngine*>(userData);
+    if (!self) return;
+    NokiaChromiumHostCallbacksV1 explicitCopy{};
+    bool hasExplicit = false;
+    IBrowserHostObserver* observer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(self->callbackMutex_);
+        hasExplicit = self->hasExplicitCallbacks_;
+        explicitCopy = self->explicitCallbacks_;
+        observer = self->hostObserver_;
+    }
+    if (hasExplicit && explicitCopy.on_download_requested != nullptr) {
+        explicitCopy.on_download_requested(
+            explicitCopy.user_data,
+            tabId,
+            fileName,
+            url,
+            mimeType,
+            totalBytes,
+            referer
+        );
+    }
+    if (observer != nullptr) {
+        observer->onDownloadRequested(
+            tabId,
+            fileName ? fileName : "",
+            url ? url : "",
+            mimeType ? mimeType : "",
+            totalBytes,
+            referer ? referer : ""
+        );
     }
 }
 
@@ -379,6 +622,36 @@ void ChromiumContentEngine::sendPointerEvent(int32_t tabId, float normX, float n
 void ChromiumContentEngine::clearBrowsingData() {
     if (api_ != nullptr && apiCtx_ != nullptr && api_->clear_browsing_data != nullptr) {
         api_->clear_browsing_data(apiCtx_);
+    }
+}
+
+void ChromiumContentEngine::scanFocusNodes(int32_t tabId) {
+    if (api_ != nullptr && apiCtx_ != nullptr && api_->scan_focus_nodes != nullptr) {
+        api_->scan_focus_nodes(apiCtx_, tabId);
+    }
+}
+
+void ChromiumContentEngine::inspectAtPointer(int32_t tabId, float normX, float normY) {
+    if (api_ != nullptr && apiCtx_ != nullptr && api_->inspect_at_pointer != nullptr) {
+        api_->inspect_at_pointer(apiCtx_, tabId, normX, normY);
+    }
+}
+
+void ChromiumContentEngine::injectText(int32_t tabId, const std::string& text, bool replaceAll) {
+    if (api_ != nullptr && apiCtx_ != nullptr && api_->inject_text != nullptr) {
+        api_->inject_text(apiCtx_, tabId, text.c_str(), replaceAll);
+    }
+}
+
+void ChromiumContentEngine::readSelection(int32_t tabId) {
+    if (api_ != nullptr && apiCtx_ != nullptr && api_->read_selection != nullptr) {
+        api_->read_selection(apiCtx_, tabId);
+    }
+}
+
+void ChromiumContentEngine::setDownloadDirectory(const std::string& downloadDirPath) {
+    if (api_ != nullptr && apiCtx_ != nullptr && api_->set_download_dir != nullptr) {
+        api_->set_download_dir(apiCtx_, downloadDirPath.c_str());
     }
 }
 

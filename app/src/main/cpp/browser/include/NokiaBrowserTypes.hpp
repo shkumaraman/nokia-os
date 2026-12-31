@@ -99,6 +99,7 @@ struct BrowserSettingsConfig {
     int32_t textScalePercent = 100;
     std::string homeUrl = "https://www.google.com";
     std::string searchEngineTemplate = "https://www.google.com/search?q=";
+    std::string userAgent = "Mozilla/5.0 (Linux; Android 14; Nokia) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 };
 
 struct BrowserPageInfo {
@@ -111,6 +112,8 @@ struct BrowserPageInfo {
     int32_t httpStatus = 200;
     int32_t loadProgress = 0;
     BrowserLoadState loadState = BrowserLoadState::IDLE;
+    bool canGoBack = false;
+    bool canGoForward = false;
     std::string lastError;
 };
 

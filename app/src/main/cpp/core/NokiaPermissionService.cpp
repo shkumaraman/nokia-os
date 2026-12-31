@@ -124,7 +124,11 @@ int32_t NokiaPermissionService::mapMidpPermissionToken(const std::string& rawTok
     if (contains(t, "pushregistry") || contains(t, "notification")) {
         return static_cast<int32_t>(NokiaSandboxPermission::NOTIFICATIONS);
     }
-    if (contains(t, "media") || contains(t, "player")) {
+    if (contains(t, "media") || contains(t, "player") ||
+        contains(t, "image") || contains(t, "photo") ||
+        contains(t, "video") || contains(t, "audio") ||
+        contains(t, "gallery") || contains(t, "music") ||
+        contains(t, "recording")) {
         return static_cast<int32_t>(NokiaSandboxPermission::MEDIA);
     }
     if (contains(t, "rms") || contains(t, "app_storage") || contains(t, "recordstore")) {

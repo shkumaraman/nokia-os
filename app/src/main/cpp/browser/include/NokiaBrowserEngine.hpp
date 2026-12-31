@@ -15,6 +15,46 @@
 namespace nokia::browser {
 
 /**
+ * Host observer receiving asynchronous navigation, frame, DOM focus/hover,
+ * editable field, selection, and download events from Chromium / engine backends.
+ */
+class IBrowserHostObserver {
+public:
+    virtual ~IBrowserHostObserver() = default;
+
+    virtual void onNavigationState(
+        int32_t tabId,
+        const std::string& url,
+        const std::string& title,
+        BrowserLoadState loadState,
+        int32_t progress,
+        bool tlsVerified,
+        bool canGoBack,
+        bool canGoForward,
+        const std::string& errorText
+    ) = 0;
+
+    virtual void onFrameReady(int32_t tabId, int32_t widthPx, int32_t heightPx) = 0;
+    virtual void onFocusNodesJson(int32_t tabId, const std::string& nodesJson) = 0;
+    virtual void onPointerHoverJson(int32_t tabId, const std::string& hoverJson) = 0;
+    virtual void onEditableActivated(
+        int32_t tabId,
+        const std::string& fieldLabel,
+        const std::string& initialValue,
+        const std::string& htmlInputType
+    ) = 0;
+    virtual void onSelectionRead(int32_t tabId, const std::string& selectedText) = 0;
+    virtual void onDownloadRequested(
+        int32_t tabId,
+        const std::string& fileName,
+        const std::string& url,
+        const std::string& mimeType,
+        int64_t totalBytes,
+        const std::string& referer
+    ) = 0;
+};
+
+/**
  * Abstract Browser Engine Interface.
  * Decouples Nokia Browser UI/Controller from Chromium Content API internals
  * and keeps zero Chromium symbols inside NokiaOsCore.
@@ -26,6 +66,8 @@ public:
     [[nodiscard]] virtual EngineBackendKind backendKind() const noexcept = 0;
     [[nodiscard]] virtual std::string engineVersionString() const = 0;
     [[nodiscard]] virtual bool isNativeChromiumReady() const noexcept = 0;
+
+    virtual void setHostObserver(IBrowserHostObserver* /* observer */) {}
 
     virtual bool initialize(
         const BrowserMemoryPolicy& memoryPolicy,
@@ -66,6 +108,11 @@ public:
     virtual void sendKeyEvent(int32_t /* tabId */, int32_t /* halKeyCode */, bool /* pressed */, bool /* isLongPress */) {}
     virtual void sendPointerEvent(int32_t /* tabId */, float /* normX */, float /* normY */, int32_t /* eventKind */) {}
     virtual void clearBrowsingData() {}
+    virtual void scanFocusNodes(int32_t /* tabId */) {}
+    virtual void inspectAtPointer(int32_t /* tabId */, float /* normX */, float /* normY */) {}
+    virtual void injectText(int32_t /* tabId */, const std::string& /* text */, bool /* replaceAll */) {}
+    virtual void readSelection(int32_t /* tabId */) {}
+    virtual void setDownloadDirectory(const std::string& /* downloadDirPath */) {}
 };
 
 /**
@@ -76,6 +123,8 @@ class NokiaBrowserController {
 public:
     explicit NokiaBrowserController(std::unique_ptr<IBrowserEngine> engine);
     ~NokiaBrowserController();
+
+    void setHostObserver(IBrowserHostObserver* observer);
 
     bool initialize(
         const BrowserMemoryPolicy& memoryPolicy,
@@ -145,7 +194,15 @@ public:
     bool copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx);
     void sendKeyEvent(NokiaKeyCode code, bool pressed, bool isLongPress);
     void sendPointerEvent(float normX, float normY, int32_t eventKind);
+    void scrollBy(int32_t dxPx, int32_t dyPx);
+    void scrollToEdge(bool bottom);
+    void activateNode(int32_t nodeId, float normX, float normY);
     void clearBrowsingData();
+    void scanFocusNodes();
+    void inspectAtPointer(float normX, float normY);
+    void injectText(const std::string& text, bool replaceAll);
+    void readSelection();
+    void setDownloadDirectory(const std::string& downloadDirPath);
 
     void onEngineNavigationState(
         int32_t tabId,
@@ -154,17 +211,26 @@ public:
         BrowserLoadState loadState,
         int32_t progress,
         bool tlsVerified,
-        const std::string& errorText
+        const std::string& errorText,
+        bool canGoBack = false,
+        bool canGoForward = false
     );
 
 private:
+    class EngineObserverAdapter;
+    friend class EngineObserverAdapter;
+
     BrowserTabSummary* findTabMutable(int32_t tabId);
     void enforceLowRamTabPolicy(int32_t activeId);
     void resetPointerUnlocked();
     void updatePointerHoveredCandidateUnlocked();
+    [[nodiscard]] IBrowserHostObserver* copyObserver() const noexcept;
 
     mutable std::mutex mutex_;
+    mutable std::mutex observerMutex_;
     std::unique_ptr<IBrowserEngine> engine_;
+    std::unique_ptr<EngineObserverAdapter> engineObserverAdapter_;
+    IBrowserHostObserver* hostObserver_ = nullptr;
     BrowserMemoryPolicy memoryPolicy_{};
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};

@@ -46,8 +46,93 @@ std::string extractOrigin(const std::string& url) {
 }
 } // namespace
 
+class NokiaBrowserController::EngineObserverAdapter final : public IBrowserHostObserver {
+public:
+    explicit EngineObserverAdapter(NokiaBrowserController* owner) : owner_(owner) {}
+
+    void onNavigationState(
+        int32_t tabId,
+        const std::string& url,
+        const std::string& title,
+        BrowserLoadState loadState,
+        int32_t progress,
+        bool tlsVerified,
+        bool canGoBack,
+        bool canGoForward,
+        const std::string& errorText
+    ) override {
+        if (!owner_) return;
+        owner_->onEngineNavigationState(
+            tabId,
+            url,
+            title,
+            loadState,
+            progress,
+            tlsVerified,
+            errorText,
+            canGoBack,
+            canGoForward
+        );
+        if (auto* obs = owner_->copyObserver()) {
+            obs->onNavigationState(tabId, url, title, loadState, progress, tlsVerified, canGoBack, canGoForward, errorText);
+        }
+    }
+
+    void onFrameReady(int32_t tabId, int32_t widthPx, int32_t heightPx) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onFrameReady(tabId, widthPx, heightPx);
+        }
+    }
+
+    void onFocusNodesJson(int32_t tabId, const std::string& nodesJson) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onFocusNodesJson(tabId, nodesJson);
+        }
+    }
+
+    void onPointerHoverJson(int32_t tabId, const std::string& hoverJson) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onPointerHoverJson(tabId, hoverJson);
+        }
+    }
+
+    void onEditableActivated(
+        int32_t tabId,
+        const std::string& fieldLabel,
+        const std::string& initialValue,
+        const std::string& htmlInputType
+    ) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onEditableActivated(tabId, fieldLabel, initialValue, htmlInputType);
+        }
+    }
+
+    void onSelectionRead(int32_t tabId, const std::string& selectedText) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onSelectionRead(tabId, selectedText);
+        }
+    }
+
+    void onDownloadRequested(
+        int32_t tabId,
+        const std::string& fileName,
+        const std::string& url,
+        const std::string& mimeType,
+        int64_t totalBytes,
+        const std::string& referer
+    ) override {
+        if (auto* obs = owner_ ? owner_->copyObserver() : nullptr) {
+            obs->onDownloadRequested(tabId, fileName, url, mimeType, totalBytes, referer);
+        }
+    }
+
+private:
+    NokiaBrowserController* owner_;
+};
+
 NokiaBrowserController::NokiaBrowserController(std::unique_ptr<IBrowserEngine> engine)
-    : engine_(std::move(engine)) {
+    : engine_(std::move(engine)),
+      engineObserverAdapter_(std::make_unique<EngineObserverAdapter>(this)) {
     tabs_.push_back(BrowserTabSummary{
         .tabId = 1,
         .url = "https://www.google.com",
@@ -56,12 +141,27 @@ NokiaBrowserController::NokiaBrowserController(std::unique_ptr<IBrowserEngine> e
         .hasLiveRenderer = false,
         .loadState = BrowserLoadState::IDLE
     });
+    if (engine_) {
+        engine_->setHostObserver(engineObserverAdapter_.get());
+    }
 }
 
 NokiaBrowserController::~NokiaBrowserController() {
+    setHostObserver(nullptr);
     if (engine_) {
+        engine_->setHostObserver(nullptr);
         engine_->shutdown();
     }
+}
+
+void NokiaBrowserController::setHostObserver(IBrowserHostObserver* observer) {
+    std::lock_guard<std::mutex> lock(observerMutex_);
+    hostObserver_ = observer;
+}
+
+IBrowserHostObserver* NokiaBrowserController::copyObserver() const noexcept {
+    std::lock_guard<std::mutex> lock(observerMutex_);
+    return hostObserver_;
 }
 
 bool NokiaBrowserController::initialize(
@@ -404,7 +504,11 @@ BrowserNavigationCommand NokiaBrowserController::handleKey(
         return cmd;
     }
 
-    if (cmd.type == BrowserNavigationCommand::Type::SCROLL_TOP && engine_) {
+    if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BY) {
+        if (engine_ && (cmd.scrollDx != 0 || cmd.scrollDy != 0)) {
+            engine_->scrollBy(activeTabId_, cmd.scrollDx, cmd.scrollDy);
+        }
+    } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_TOP && engine_) {
         engine_->scrollToEdge(activeTabId_, false);
     } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BOTTOM && engine_) {
         engine_->scrollToEdge(activeTabId_, true);
@@ -683,9 +787,62 @@ void NokiaBrowserController::sendPointerEvent(float normX, float normY, int32_t 
     }
 }
 
+void NokiaBrowserController::scrollBy(int32_t dxPx, int32_t dyPx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->scrollBy(activeTabId_, dxPx, dyPx);
+}
+
+void NokiaBrowserController::scrollToEdge(bool bottom) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->scrollToEdge(activeTabId_, bottom);
+}
+
+void NokiaBrowserController::activateNode(int32_t nodeId, float normX, float normY) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) {
+        engine_->activateNode(
+            activeTabId_,
+            nodeId,
+            std::clamp(normX, 0.0f, 1.0f),
+            std::clamp(normY, 0.0f, 1.0f)
+        );
+    }
+}
+
 void NokiaBrowserController::clearBrowsingData() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (engine_) engine_->clearBrowsingData();
+}
+
+void NokiaBrowserController::scanFocusNodes() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->scanFocusNodes(activeTabId_);
+}
+
+void NokiaBrowserController::inspectAtPointer(float normX, float normY) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) {
+        engine_->inspectAtPointer(
+            activeTabId_,
+            std::clamp(normX, 0.0f, 1.0f),
+            std::clamp(normY, 0.0f, 1.0f)
+        );
+    }
+}
+
+void NokiaBrowserController::injectText(const std::string& text, bool replaceAll) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->injectText(activeTabId_, text, replaceAll);
+}
+
+void NokiaBrowserController::readSelection() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->readSelection(activeTabId_);
+}
+
+void NokiaBrowserController::setDownloadDirectory(const std::string& downloadDirPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (engine_) engine_->setDownloadDirectory(downloadDirPath);
 }
 
 void NokiaBrowserController::onEngineNavigationState(
@@ -695,7 +852,9 @@ void NokiaBrowserController::onEngineNavigationState(
     BrowserLoadState loadState,
     int32_t progress,
     bool tlsVerified,
-    const std::string& errorText
+    const std::string& errorText,
+    bool canGoBack,
+    bool canGoForward
 ) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (auto* tab = findTabMutable(tabId)) {
@@ -713,6 +872,8 @@ void NokiaBrowserController::onEngineNavigationState(
         activePageInfo_.loadState = loadState;
         activePageInfo_.loadProgress = std::clamp(progress, 0, 100);
         activePageInfo_.tlsVerified = tlsVerified;
+        activePageInfo_.canGoBack = canGoBack;
+        activePageInfo_.canGoForward = canGoForward;
         activePageInfo_.lastError = errorText;
     }
 }

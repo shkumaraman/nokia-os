@@ -130,11 +130,21 @@ int main() {
             int pressure = -1;
             int zooms = 0;
             int scrolls = 0;
-            int evictedKeep = -1;
+            int edgeScrolls = 0;
+            int activations = 0;
             int keys = 0;
             int pointers = 0;
             int cleared = 0;
-            bool callbacksSet = false;
+            int focusScans = 0;
+            int hovers = 0;
+            int injects = 0;
+            int selReads = 0;
+            int evictedKeep = -1;
+            bool replaceFlag = false;
+            std::string injectedText;
+            std::string downloadDir;
+            std::string userAgent;
+            NokiaChromiumHostCallbacksV1 callbacks{};
             std::string lastUrl;
         };
         NokiaChromiumApiTable validAbi{};
@@ -145,12 +155,14 @@ int main() {
         validAbi.version_string = [](void*) -> const char* { return "Prebuilt CEF Test ABI v1"; };
         validAbi.initialize = [](void* ctx, const NokiaChromiumConfigV1* c) -> bool {
             if (!c || c->max_active_renderers != 1) return false;
-            static_cast<StubApiState*>(ctx)->initialized = true;
+            auto* s = static_cast<StubApiState*>(ctx);
+            s->initialized = true;
+            s->userAgent = c->user_agent ? c->user_agent : "";
             return true;
         };
         validAbi.shutdown = [](void* ctx) { static_cast<StubApiState*>(ctx)->initialized = false; };
         validAbi.set_callbacks = [](void* ctx, const NokiaChromiumHostCallbacksV1* cb) {
-            static_cast<StubApiState*>(ctx)->callbacksSet = (cb != nullptr);
+            static_cast<StubApiState*>(ctx)->callbacks = cb ? *cb : NokiaChromiumHostCallbacksV1{};
         };
         validAbi.attach_surface = [](void* ctx, void*, int32_t w, int32_t h) -> bool {
             static_cast<StubApiState*>(ctx)->surfaceAttached = (w > 0 && h > 0);
@@ -169,44 +181,169 @@ int main() {
         };
         validAbi.apply_memory_pressure = [](void* ctx, int32_t lvl) { static_cast<StubApiState*>(ctx)->pressure = lvl; };
         validAbi.clear_browsing_data = [](void* ctx) { ++static_cast<StubApiState*>(ctx)->cleared; };
-        validAbi.load_url = [](void* ctx, int32_t, const char* u) -> bool {
+        validAbi.load_url = [](void* ctx, int32_t tabId, const char* u) -> bool {
             auto* s = static_cast<StubApiState*>(ctx);
             ++s->loads;
             s->lastUrl = u ? u : "";
+            if (s->callbacks.on_navigation_state) {
+                NokiaChromiumNavigationEventV1 ev{};
+                ev.tab_id = tabId;
+                ev.url = s->lastUrl.c_str();
+                ev.title = "Loaded Page";
+                ev.load_state = NOKIA_CHROMIUM_LOAD_LOADED;
+                ev.progress = 100;
+                ev.tls_verified = true;
+                ev.can_go_back = true;
+                ev.can_go_forward = false;
+                s->callbacks.on_navigation_state(s->callbacks.user_data, &ev);
+            }
+            if (s->callbacks.on_frame_ready) {
+                s->callbacks.on_frame_ready(s->callbacks.user_data, tabId, 480, 600);
+            }
             return true;
         };
         validAbi.evict_background_renderers = [](void* ctx, int32_t keep) { static_cast<StubApiState*>(ctx)->evictedKeep = keep; };
         validAbi.send_key_event = [](void* ctx, int32_t, int32_t, bool, bool) { ++static_cast<StubApiState*>(ctx)->keys; };
         validAbi.send_pointer_event = [](void* ctx, int32_t, float, float, int32_t) { ++static_cast<StubApiState*>(ctx)->pointers; };
         validAbi.scroll_by = [](void* ctx, int32_t, int32_t, int32_t) { ++static_cast<StubApiState*>(ctx)->scrolls; };
+        validAbi.scroll_to_edge = [](void* ctx, int32_t, bool) { ++static_cast<StubApiState*>(ctx)->edgeScrolls; };
+        validAbi.activate_node = [](void* ctx, int32_t tabId, int32_t, float, float) {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->activations;
+            if (s->callbacks.on_editable_activated) {
+                s->callbacks.on_editable_activated(s->callbacks.user_data, tabId, "Search", "nokia", "search");
+            }
+        };
         validAbi.set_zoom_percent = [](void* ctx, int32_t, int32_t, int32_t) { ++static_cast<StubApiState*>(ctx)->zooms; };
+        validAbi.scan_focus_nodes = [](void* ctx, int32_t tabId) {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->focusScans;
+            if (s->callbacks.on_focus_nodes_json) {
+                s->callbacks.on_focus_nodes_json(s->callbacks.user_data, tabId, "[{\"id\":1,\"tag\":\"A\"}]");
+            }
+        };
+        validAbi.inspect_at_pointer = [](void* ctx, int32_t tabId, float, float) {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->hovers;
+            if (s->callbacks.on_pointer_hover_json) {
+                s->callbacks.on_pointer_hover_json(s->callbacks.user_data, tabId, "{\"tag\":\"INPUT\",\"edit\":true}");
+            }
+        };
+        validAbi.inject_text = [](void* ctx, int32_t, const char* t, bool rep) {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->injects;
+            s->injectedText = t ? t : "";
+            s->replaceFlag = rep;
+        };
+        validAbi.read_selection = [](void* ctx, int32_t tabId) {
+            auto* s = static_cast<StubApiState*>(ctx);
+            ++s->selReads;
+            if (s->callbacks.on_selection_read) {
+                s->callbacks.on_selection_read(s->callbacks.user_data, tabId, "selected snippet");
+            }
+            if (s->callbacks.on_download_requested) {
+                s->callbacks.on_download_requested(
+                    s->callbacks.user_data,
+                    tabId,
+                    "game.jar",
+                    "https://example.org/game.jar",
+                    "application/java-archive",
+                    4096,
+                    "https://example.org/"
+                );
+            }
+        };
+        validAbi.set_download_dir = [](void* ctx, const char* dir) {
+            static_cast<StubApiState*>(ctx)->downloadDir = dir ? dir : "";
+        };
 
-        ChromiumContentEngine bound;
-        assert(bound.attachPrebuiltApi(&validAbi));
-        assert(bound.backendKind() == EngineBackendKind::CHROMIUM_CONTENT_API);
-        assert(bound.engineVersionString() == "Prebuilt CEF Test ABI v1");
-        assert(!bound.isNativeChromiumReady());
-        assert(bound.initialize(mem512, sec, cfg));
-        assert(bound.isNativeChromiumReady());
+        auto bound = std::make_unique<ChromiumContentEngine>();
+        assert(bound->attachPrebuiltApi(&validAbi));
+        assert(bound->backendKind() == EngineBackendKind::CHROMIUM_CONTENT_API);
+        assert(bound->engineVersionString() == "Prebuilt CEF Test ABI v1");
+        assert(!bound->isNativeChromiumReady());
 
-        NokiaChromiumHostCallbacksV1 hostCb{};
-        bound.setHostCallbacks(&hostCb);
-        assert(bound.attachSurface(nullptr, 480, 600));
+        struct TestHostObserver final : public IBrowserHostObserver {
+            int navEvents = 0;
+            int frameEvents = 0;
+            std::string focusJson;
+            std::string hoverJson;
+            std::string editableLabel;
+            std::string selectionText;
+            std::string downloadName;
+            bool canGoBack = false;
+
+            void onNavigationState(
+                int32_t,
+                const std::string&,
+                const std::string&,
+                BrowserLoadState,
+                int32_t,
+                bool,
+                bool back,
+                bool,
+                const std::string&
+            ) override {
+                ++navEvents;
+                canGoBack = back;
+            }
+            void onFrameReady(int32_t, int32_t, int32_t) override { ++frameEvents; }
+            void onFocusNodesJson(int32_t, const std::string& json) override { focusJson = json; }
+            void onPointerHoverJson(int32_t, const std::string& json) override { hoverJson = json; }
+            void onEditableActivated(int32_t, const std::string& lbl, const std::string&, const std::string&) override {
+                editableLabel = lbl;
+            }
+            void onSelectionRead(int32_t, const std::string& txt) override { selectionText = txt; }
+            void onDownloadRequested(
+                int32_t,
+                const std::string& name,
+                const std::string&,
+                const std::string&,
+                int64_t,
+                const std::string&
+            ) override {
+                downloadName = name;
+            }
+        } observer;
+
+        NokiaBrowserController crCtrl(std::move(bound));
+        crCtrl.setHostObserver(&observer);
+        BrowserSettingsConfig crCfg;
+        crCfg.userAgent = "Mozilla/5.0 (Linux; Android 14; Nokia112FE) Chrome/131.0.0.0 Mobile Safari/537.36";
+        assert(crCtrl.initialize(mem512, sec, crCfg));
+        assert(crCtrl.isNativeChromiumLoaded());
+
+        assert(crCtrl.attachSurface(nullptr, 480, 600));
         uint8_t px[16]{};
-        assert(bound.copyFrameRgba(px, 8, 2, 2));
+        assert(crCtrl.copyFrameRgba(px, 8, 2, 2));
         assert(px[0] == 0x11 && px[1] == 0x22 && px[2] == 0x33 && px[3] == 0xFF);
-        bound.detachSurface();
-        bound.sendKeyEvent(1, NOKIA_KEY_DOWN, true, false);
-        bound.sendPointerEvent(1, 0.5f, 0.5f, NOKIA_CHROMIUM_POINTER_DOWN);
-        bound.clearBrowsingData();
+        crCtrl.detachSurface();
 
-        assert(bound.loadUrl(1, "https://example.org"));
-        bound.applyMemoryPressure(MemoryPressureLevel::CRITICAL);
-        bound.evictBackgroundRenderers(1);
-        bound.scrollBy(1, 0, 120);
-        bound.setZoomPercent(1, 130, 100);
-        bound.shutdown();
-        assert(!bound.isNativeChromiumReady());
+        assert(crCtrl.navigate("https://example.org"));
+        assert(observer.navEvents >= 1 && observer.canGoBack);
+        assert(observer.frameEvents >= 1);
+        assert(crCtrl.activePageInfo().title == "Loaded Page");
+        assert(crCtrl.activePageInfo().canGoBack);
+
+        crCtrl.scrollBy(0, 120);
+        crCtrl.scrollToEdge(true);
+        crCtrl.activateNode(1, 0.4f, 0.5f);
+        assert(observer.editableLabel == "Search");
+
+        crCtrl.scanFocusNodes();
+        assert(observer.focusJson == "[{\"id\":1,\"tag\":\"A\"}]");
+
+        crCtrl.inspectAtPointer(0.25f, 0.75f);
+        assert(observer.hoverJson == "{\"tag\":\"INPUT\",\"edit\":true}");
+
+        crCtrl.injectText("hello", false);
+        crCtrl.readSelection();
+        assert(observer.selectionText == "selected snippet");
+        assert(observer.downloadName == "game.jar");
+
+        crCtrl.setDownloadDirectory("/tmp/nokia_downloads");
+        crCtrl.clearBrowsingData();
+        crCtrl.notifyMemoryPressure(MemoryPressureLevel::CRITICAL);
     }
 
     std::cout << "NokiaBrowser C++20 native tests PASSED\n";

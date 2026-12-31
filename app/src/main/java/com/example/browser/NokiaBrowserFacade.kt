@@ -3,12 +3,15 @@ package com.example.browser
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.view.Surface
 import com.example.engine.BrowserEnvironment
 import com.example.engine.S40Settings
 import com.example.model.S40Key
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 data class BrowserFocusHighlight(
@@ -146,7 +149,8 @@ data class BrowserCommandResult(
 /**
  * Kotlin <-> C++20 NokiaBrowserController JNI Facade.
  * Keeps browser abstractions & 512 MB low-memory policy isolated from NokiaOsCore.
- * Talks exclusively to the OS Chromium C ABI (`libnokia_chromium_content.so`) — zero Android WebView.
+ * Talks exclusively to the C++20 OS Chromium C ABI (`libnokia_chromium_content.so`) — zero Android WebView inside the OS core or facade.
+ * Any Android WebView fallback is strictly isolated in the Android host UI layer (`NokiaAndroidWebViewFallback.kt`).
  */
 object NokiaBrowserFacade {
 
@@ -169,7 +173,8 @@ object NokiaBrowserFacade {
         lowRamMode: Boolean,
         zoomPercent: Int,
         textScalePercent: Int,
-        tlsRequired: Boolean
+        tlsRequired: Boolean,
+        userAgent: String
     ): Boolean
 
     private external fun nativeIsChromiumContentReady(): Boolean
@@ -185,7 +190,8 @@ object NokiaBrowserFacade {
         zoomPercent: Int,
         textScalePercent: Int,
         homeUrl: String,
-        searchTemplate: String
+        searchTemplate: String,
+        userAgent: String
     )
     private external fun nativeNotifyMemoryPressure(level: Int)
     private external fun nativeHandlePageKey(halKeyCode: Int, isLongPress: Boolean, repeatTicks: Int): IntArray
@@ -230,6 +236,58 @@ object NokiaBrowserFacade {
     private external fun nativeSendKeyEvent(halKeyCode: Int, pressed: Boolean, isLongPress: Boolean)
     private external fun nativeSendPointerEvent(normX: Float, normY: Float, eventKind: Int)
     private external fun nativeClearBrowserData()
+    private external fun nativeScanFocusNodes()
+    private external fun nativeInspectAtPointer(normX: Float, normY: Float)
+    private external fun nativeInjectText(text: String, replaceAll: Boolean)
+    private external fun nativeReadSelection()
+    private external fun nativeSetDownloadDir(downloadDirPath: String)
+    private external fun nativeScrollBy(dxPx: Int, dyPx: Int)
+    private external fun nativeScrollToEdge(bottom: Boolean)
+    private external fun nativeActivateNode(nodeId: Int, normX: Float, normY: Float)
+    private external fun nativeOpenNewTab(urlOrEmpty: String): Int
+    private external fun nativeSwitchToTab(tabId: Int): Boolean
+    private external fun nativeCloseTab(tabId: Int): Boolean
+    private external fun nativeAttachSurface(surface: Surface?, widthPx: Int, heightPx: Int): Boolean
+    private external fun nativeDetachSurface()
+
+    fun scanFocusNodesNative() {
+        if (nativeLibLoaded) nativeScanFocusNodes()
+    }
+
+    fun inspectAtPointerNative(normX: Float, normY: Float) {
+        if (nativeLibLoaded) nativeInspectAtPointer(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
+    }
+
+    fun injectTextNative(text: String, replaceAll: Boolean = false) {
+        if (nativeLibLoaded) nativeInjectText(text, replaceAll)
+    }
+
+    fun readSelectionNative() {
+        if (nativeLibLoaded) nativeReadSelection()
+    }
+
+    fun setDownloadDirNative(downloadDirPath: String) {
+        if (nativeLibLoaded) nativeSetDownloadDir(downloadDirPath)
+    }
+
+    fun scrollByNative(dxPx: Int, dyPx: Int) {
+        if (nativeLibLoaded) nativeScrollBy(dxPx, dyPx)
+    }
+
+    fun scrollToEdgeNative(bottom: Boolean) {
+        if (nativeLibLoaded) nativeScrollToEdge(bottom)
+    }
+
+    fun activateNodeNative(nodeId: Int, normX: Float, normY: Float) {
+        if (nativeLibLoaded) nativeActivateNode(nodeId, normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
+    }
+
+    fun attachSurfaceNative(surface: Surface?, widthPx: Int, heightPx: Int): Boolean =
+        if (nativeLibLoaded) nativeAttachSurface(surface, widthPx, heightPx) else false
+
+    fun detachSurfaceNative() {
+        if (nativeLibLoaded) nativeDetachSurface()
+    }
 
     private val _tabs = MutableStateFlow(
         listOf(
@@ -262,13 +320,58 @@ object NokiaBrowserFacade {
     private val _urlBarFocused = MutableStateFlow(false)
     val urlBarFocused: StateFlow<Boolean> = _urlBarFocused.asStateFlow()
 
+    data class NativeEditableEvent(
+        val seq: Int = 0,
+        val tabId: Int = 1,
+        val fieldLabel: String = "",
+        val initialValue: String = "",
+        val htmlInputType: String = "text"
+    )
+
+    data class NativeSelectionEvent(
+        val seq: Int = 0,
+        val tabId: Int = 1,
+        val selectedText: String = ""
+    )
+
+    data class NativeDownloadEvent(
+        val seq: Int = 0,
+        val tabId: Int = 1,
+        val fileName: String = "",
+        val url: String = "",
+        val mimeType: String = "",
+        val sizeBytes: Long = 0L,
+        val referer: String = "",
+        val userAgent: String = ""
+    )
+
+    private val _frameReadySeq = MutableStateFlow(0)
+    val frameReadySeq: StateFlow<Int> = _frameReadySeq.asStateFlow()
+
+    private val _nativeEditableEvent = MutableStateFlow(NativeEditableEvent())
+    val nativeEditableEvent: StateFlow<NativeEditableEvent> = _nativeEditableEvent.asStateFlow()
+
+    private val _nativeSelectionEvent = MutableStateFlow(NativeSelectionEvent())
+    val nativeSelectionEvent: StateFlow<NativeSelectionEvent> = _nativeSelectionEvent.asStateFlow()
+
+    private val _nativeDownloadEvent = MutableStateFlow(NativeDownloadEvent())
+    val nativeDownloadEvent: StateFlow<NativeDownloadEvent> = _nativeDownloadEvent.asStateFlow()
+
     private var focusCandidates: List<BrowserFocusCandidate> = emptyList()
     private var nextTabId: Int = 2
     private var detectedRamMb: Int = 512
+    private var activeUserAgent: String = BrowserEnvironment.DEFAULT_MOBILE_USER_AGENT
 
     val isNativeControllerActive: Boolean get() = nativeLibLoaded
     val isChromiumContentApiActive: Boolean
         get() = nativeLibLoaded && runCatching { nativeIsChromiumContentReady() }.getOrDefault(false)
+
+    fun currentUserAgent(context: Context? = null): String {
+        if (context != null) {
+            activeUserAgent = BrowserEnvironment.realDeviceUserAgent(context)
+        }
+        return activeUserAgent
+    }
 
     fun chromiumLoadStatus(): String = if (nativeLibLoaded) {
         runCatching { nativeGetChromiumLoadStatus() }.getOrDefault("Prebuilt wrapper status unavailable")
@@ -278,6 +381,11 @@ object NokiaBrowserFacade {
 
     fun initialize(context: Context?, settings: S40Settings) {
         detectedRamMb = detectDeviceRamMb(context, settings.browserLowRamMode)
+        activeUserAgent = if (context != null) {
+            BrowserEnvironment.realDeviceUserAgent(context)
+        } else {
+            BrowserEnvironment.DEFAULT_MOBILE_USER_AGENT
+        }
         if (nativeLibLoaded) {
             nativeInitBrowser(
                 systemRamMb = detectedRamMb,
@@ -287,7 +395,8 @@ object NokiaBrowserFacade {
                 lowRamMode = settings.browserLowRamMode,
                 zoomPercent = settings.browserZoomPercent,
                 textScalePercent = settings.browserTextScalePercent,
-                tlsRequired = settings.configTlsRequired
+                tlsRequired = settings.configTlsRequired,
+                userAgent = activeUserAgent
             )
         }
     }
@@ -302,8 +411,174 @@ object NokiaBrowserFacade {
                 zoomPercent = settings.browserZoomPercent,
                 textScalePercent = settings.browserTextScalePercent,
                 homeUrl = settings.browserHome,
-                searchTemplate = searchTemplateFor(settings.browserSearchEngine)
+                searchTemplate = searchTemplateFor(settings.browserSearchEngine),
+                userAgent = activeUserAgent
             )
+        }
+    }
+
+    @Suppress("unused")
+    fun onNativeNavigationState(
+        @Suppress("UNUSED_PARAMETER") tabId: Int,
+        url: String,
+        title: String,
+        loadState: Int,
+        progress: Int,
+        tlsVerified: Boolean,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+        errorText: String
+    ) {
+        val isLoading = loadState == 1
+        val err = errorText.takeIf { it.isNotBlank() }
+        val sslWarn = if (loadState == 3 && (err?.contains("TLS", ignoreCase = true) == true || err?.contains("cert", ignoreCase = true) == true)) err else null
+        onNavigationUpdate(
+            url = url,
+            title = title.takeIf { it.isNotBlank() },
+            progress = progress.coerceIn(0, 100),
+            isLoading = isLoading,
+            sslWarning = sslWarn,
+            errorText = err,
+            canGoBack = canGoBack,
+            canGoForward = canGoForward
+        )
+        if (!tlsVerified && sslWarn == null && url.startsWith("https://", ignoreCase = true) && !isLoading && loadState == 2) {
+            // Keep tlsVerified aligned with native check without fabricating errors
+        }
+    }
+
+    @Suppress("unused")
+    fun onNativeFrameReady(
+        @Suppress("UNUSED_PARAMETER") tabId: Int,
+        @Suppress("UNUSED_PARAMETER") widthPx: Int,
+        @Suppress("UNUSED_PARAMETER") heightPx: Int
+    ) {
+        _frameReadySeq.value += 1
+    }
+
+    @Suppress("unused")
+    fun onNativeFocusNodesJson(
+        @Suppress("UNUSED_PARAMETER") tabId: Int,
+        nodesJson: String
+    ) {
+        val parsed = parseFocusJsonArray(nodesJson)
+        updateDomFocusCandidates(parsed)
+    }
+
+    @Suppress("unused")
+    fun onNativePointerHoverJson(
+        @Suppress("UNUSED_PARAMETER") tabId: Int,
+        hoverJson: String
+    ) {
+        val clean = decodeJsonString(hoverJson) ?: return
+        runCatching {
+            val o = JSONObject(clean)
+            updatePointerHoverFromDom(
+                tag = o.optString("tag"),
+                label = o.optString("label"),
+                href = o.optString("href"),
+                isEditable = o.optBoolean("edit", false),
+                rectX = o.optDouble("x", 0.0).toFloat(),
+                rectY = o.optDouble("y", 0.0).toFloat(),
+                rectW = o.optDouble("w", 0.0).toFloat(),
+                rectH = o.optDouble("h", 0.0).toFloat(),
+                isInteractive = o.optBoolean("inter", false)
+            )
+        }
+    }
+
+    @Suppress("unused")
+    fun onNativeEditableActivated(
+        tabId: Int,
+        fieldLabel: String,
+        initialValue: String,
+        htmlInputType: String
+    ) {
+        val nextSeq = _nativeEditableEvent.value.seq + 1
+        _nativeEditableEvent.value = NativeEditableEvent(
+            seq = nextSeq,
+            tabId = tabId,
+            fieldLabel = fieldLabel.ifBlank { "Text" },
+            initialValue = initialValue,
+            htmlInputType = htmlInputType.ifBlank { "text" }
+        )
+    }
+
+    @Suppress("unused")
+    fun onNativeSelectionRead(
+        tabId: Int,
+        selectedText: String
+    ) {
+        val ptr = _pointerState.value
+        updateSelectionAndCaretState(
+            hasSelection = selectedText.isNotEmpty(),
+            selectedText = selectedText,
+            isEditableFocused = ptr.hoveredIsEditable,
+            focusedLinkHref = ptr.hoveredHref
+        )
+        val nextSeq = _nativeSelectionEvent.value.seq + 1
+        _nativeSelectionEvent.value = NativeSelectionEvent(
+            seq = nextSeq,
+            tabId = tabId,
+            selectedText = selectedText
+        )
+    }
+
+    @Suppress("unused")
+    fun onNativeDownloadRequested(
+        tabId: Int,
+        fileName: String,
+        url: String,
+        mimeType: String,
+        totalBytes: Long,
+        referer: String
+    ) {
+        val nextSeq = _nativeDownloadEvent.value.seq + 1
+        _nativeDownloadEvent.value = NativeDownloadEvent(
+            seq = nextSeq,
+            tabId = tabId,
+            fileName = fileName,
+            url = url,
+            mimeType = mimeType,
+            sizeBytes = totalBytes.coerceAtLeast(0L),
+            referer = referer,
+            userAgent = activeUserAgent
+        )
+    }
+
+    internal fun parseFocusJsonArray(rawJson: String?): List<BrowserFocusCandidate> {
+        val clean = decodeJsonString(rawJson) ?: return emptyList()
+        return try {
+            val arr = JSONArray(clean)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        BrowserFocusCandidate(
+                            nodeId = obj.optInt("id", i + 1),
+                            tagName = obj.optString("tag", "A"),
+                            label = obj.optString("label", ""),
+                            href = obj.optString("href", ""),
+                            normX = obj.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f),
+                            normY = obj.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f),
+                            normW = obj.optDouble("w", 0.0).toFloat().coerceIn(0f, 1f),
+                            normH = obj.optDouble("h", 0.0).toFloat().coerceIn(0f, 1f),
+                            isEditable = obj.optBoolean("edit", false)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    internal fun decodeJsonString(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            runCatching { JSONArray("[$raw]").getString(0) }.getOrNull()
+        } else {
+            raw
         }
     }
 
@@ -843,14 +1118,17 @@ object NokiaBrowserFacade {
     }
 
     fun openNewTab(url: String, lowRamMode: Boolean): BrowserTabState {
+        val nativeTabId = if (nativeLibLoaded) runCatching { nativeOpenNewTab(url) }.getOrDefault(-1) else -1
         val current = _tabs.value.toMutableList()
         val maxTabs = if (lowRamMode) 2 else 3
         if (current.size >= maxTabs) {
             val dropIdx = current.indexOfFirst { !it.isActive }
             if (dropIdx >= 0) current.removeAt(dropIdx)
         }
+        val assignedId = if (nativeTabId > 0) nativeTabId else nextTabId++
+        if (nativeTabId >= nextTabId) nextTabId = nativeTabId + 1
         val newTab = BrowserTabState(
-            tabId = nextTabId++,
+            tabId = assignedId,
             url = url,
             title = "New tab",
             isActive = true,
@@ -869,6 +1147,9 @@ object NokiaBrowserFacade {
 
     fun switchTab(tabId: Int, lowRamMode: Boolean): BrowserTabState? {
         val target = _tabs.value.firstOrNull { it.tabId == tabId } ?: return null
+        if (nativeLibLoaded) {
+            runCatching { nativeSwitchToTab(tabId) }
+        }
         _tabs.value = _tabs.value.map { t ->
             t.copy(
                 isActive = (t.tabId == tabId),
@@ -882,6 +1163,9 @@ object NokiaBrowserFacade {
     fun closeTab(tabId: Int): BrowserTabState? {
         val cur = _tabs.value
         if (cur.size <= 1) return cur.firstOrNull()
+        if (nativeLibLoaded) {
+            runCatching { nativeCloseTab(tabId) }
+        }
         val remaining = cur.filterNot { it.tabId == tabId }
         val active = remaining.firstOrNull { it.isActive } ?: remaining.last()
         _tabs.value = remaining.map { it.copy(isActive = it.tabId == active.tabId, hasLiveRenderer = it.tabId == active.tabId) }
@@ -972,7 +1256,7 @@ object NokiaBrowserFacade {
         return if (nativeLibLoaded) {
             nativeGetMemoryPolicySummary()
         } else {
-            "RAM Target: 512 MB | Max Renderers: 1 | V8 Heap Cap: 96 MB | BFCache: 0"
+            "Standard browser memory mode"
         }
     }
 

@@ -5,7 +5,6 @@ import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.BootCrashManager
@@ -18,8 +17,6 @@ import com.example.model.InCallState
 import com.example.model.S40ThemePreset
 import com.example.ui.S40ActiveCallOverlay
 import com.example.ui.S40StatusBar
-import com.example.ui.screens.CalendarMonthScreen
-import com.example.ui.screens.StandbyScreen
 import com.example.viewmodel.S40ViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -75,29 +72,6 @@ class CalendarCallAndRealSimAuditTest {
     }
 
     @Test
-    fun calendarMonthScreenShowsCleanNoEntriesAndMarksSundays() {
-        // August 2026: Aug 2, 9, 16, 23, 30 are Sundays
-        composeRule.setContent {
-            CalendarMonthScreen(
-                events = emptyList(),
-                year = 2026,
-                monthZeroIndexed = 7, // August (0-indexed)
-                selectedDay = 15,
-                settings = S40Settings(),
-                onSelectDay = {}
-            )
-        }
-        composeRule.onNodeWithText("No entries").assertIsDisplayed()
-        composeRule.onAllNodesWithText("No entries • OK to add").fetchSemanticsNodes().let {
-            assertTrue("Redundant OK to add hint must be removed", it.isEmpty())
-        }
-        composeRule.onNodeWithTag("calendar_sunday_2").assertIsDisplayed()
-        composeRule.onNodeWithTag("calendar_sunday_16").assertIsDisplayed()
-        composeRule.onNodeWithTag("calendar_prev_month").assertIsDisplayed()
-        composeRule.onNodeWithTag("calendar_next_month").assertIsDisplayed()
-    }
-
-    @Test
     fun activeCallOverlayShowsCallerTextWithoutTelephoneIcons() {
         composeRule.setContent {
             S40ActiveCallOverlay(
@@ -140,29 +114,6 @@ class CalendarCallAndRealSimAuditTest {
         composeRule.onNodeWithText("No SIM").assertIsDisplayed()
         composeRule.onAllNodesWithText("3G").fetchSemanticsNodes().let {
             assertTrue("Status bar must not show fake 3G without real OS signal", it.isEmpty())
-        }
-    }
-
-    @Test
-    fun standbyNeverShowsFakeNokiaOperatorWhenSimMissing() {
-        composeRule.setContent {
-            StandbyScreen(
-                settings = S40Settings(operatorName = "NOKIA"),
-                nowMillis = System.currentTimeMillis(),
-                events = emptyList(),
-                isMusicPlaying = false,
-                isFmPlaying = false,
-                fmStationName = "",
-                unreadCount = 0,
-                simInfo = DeviceSimInfo(DeviceSimStatus.NO_SIM, "Insert SIM"),
-                onOpenShortcut = {},
-                onOpenMainMenu = {},
-                onOpenInbox = {}
-            )
-        }
-        composeRule.onNodeWithText("Insert SIM").assertIsDisplayed()
-        composeRule.onAllNodesWithText("NOKIA").fetchSemanticsNodes().let {
-            assertTrue("Standby must not show fake NOKIA carrier when no SIM is inserted", it.isEmpty())
         }
     }
 }

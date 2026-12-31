@@ -802,17 +802,6 @@ fun buildCppFbPayload(
             title = "Positioning",
             body = "Location service: ${if (settings.locationEnabled) "On" else "Off"}\nMode: ${settings.locationMode}\nSUPL: ${settings.locationServer}"
         )
-        is S40Screen.MediaHome -> list(
-            title = "Media",
-            rows = listOf(
-                "Camera" to "",
-                "Video recorder" to "",
-                "Music player" to "",
-                "Equalizer" to eqPreset,
-                "FM Radio" to "",
-                "Voice recorder" to ""
-            )
-        )
         is S40Screen.EqualizerSettings -> {
             val presets = listOf("Normal", "Pop", "Rock", "Jazz", "Classical", "Bass Boost")
             list(
@@ -921,10 +910,14 @@ fun buildCppFbPayload(
                 "Clear data" to ""
             )
         )
-        is S40Screen.BookmarksList -> list(
-            title = screen.folder,
-            rows = bookmarks.filter { it.folder == screen.folder }.map { it.title to it.url.take(16) }
-        )
+        is S40Screen.BookmarksList -> {
+            val folderItems = bookmarks.filter { it.folder == screen.folder }
+            list(
+                title = screen.folder,
+                rows = folderItems.map { it.title to it.url.take(16) },
+                center = if (folderItems.isEmpty() && screen.folder == "Bookmarks") "Add" else screen.centerSoftLabel
+            )
+        }
         is S40Screen.BrowserDownloads -> {
             val curDl = downloads.getOrNull(selectedIndex.coerceIn(0, (downloads.size - 1).coerceAtLeast(0)))
             val isPkg = curDl != null && curDl.status == "Completed" &&
@@ -940,12 +933,11 @@ fun buildCppFbPayload(
             rows = tabs.map { it.title.ifBlank { it.url }.take(20) to (if (it.isActive) "Active" else "") }
         )
         is S40Screen.BrowserSettings -> list(
-            title = "Browser sett.",
+            title = "Settings",
             rows = listOf(
                 "JavaScript" to (if (settings.browserJs) "Enabled" else "Off"),
                 "Load images" to (if (settings.browserImages) "Yes" else "No"),
                 "Cookies" to (if (settings.browserCookiesEnabled) "Allowed" else "Blocked"),
-                "512MB Low-RAM" to onOff(settings.browserLowRamMode),
                 "Page zoom" to "${settings.browserZoomPercent}%",
                 "Text scale" to "${settings.browserTextScalePercent}%",
                 "Search engine" to settings.browserSearchEngine,

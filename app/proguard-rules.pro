@@ -12,10 +12,18 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve native JNI entrypoints and classes invoked by libnokia_os.so
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+-keep class com.example.nativeos.NokiaNativeBridge { *; }
+-keep class com.example.browser.NokiaBrowserFacade { *; }
+-keep class com.example.j2me.NativeJvmHostCallback {
+    public *;
+}
+
+# Preserve line numbers for release crash stack traces
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+

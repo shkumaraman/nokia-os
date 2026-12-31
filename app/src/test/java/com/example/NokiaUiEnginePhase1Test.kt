@@ -109,7 +109,10 @@ class NokiaUiEnginePhase1Test {
         assertEquals("mail_home", NokiaNativeBridge.uiMainMenuRouteForIndex(1))
         assertEquals("call_register_home", NokiaNativeBridge.uiMainMenuRouteForIndex(3))
         assertEquals("settings_home", NokiaNativeBridge.uiMainMenuRouteForIndex(14))
-        assertEquals("sim_services", NokiaNativeBridge.uiMainMenuRouteForIndex(15))
+        assertEquals("music_player", NokiaNativeBridge.uiMainMenuRouteForIndex(15))
+        assertEquals("fm_radio", NokiaNativeBridge.uiMainMenuRouteForIndex(16))
+        assertEquals("voice_recorder", NokiaNativeBridge.uiMainMenuRouteForIndex(17))
+        assertEquals("sim_services", NokiaNativeBridge.uiMainMenuRouteForIndex(18))
         assertEquals("sim_services", NokiaNativeBridge.uiMainMenuRouteForIndex(99))
         assertEquals("messaging_home", NokiaNativeBridge.uiMainMenuRouteForIndex(-5))
 

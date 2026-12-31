@@ -11,9 +11,9 @@ constexpr const char* kStandbyRoute = "standby";
 constexpr const char* kMainMenuRoute = "main_menu";
 constexpr const char* kSettingsHomeRoute = "settings_home";
 
-// Matches StandbyAndMenuScreens.kt buildMainMenuItems() order (15 base + optional SIM services)
-constexpr int32_t kDefaultMainMenuVisibleCount = 15;
-constexpr const char* kMainMenuRoutes[16] = {
+// Matches StandbyAndMenuScreens.kt buildMainMenuItems() order (18 base + optional SIM services)
+constexpr int32_t kDefaultMainMenuVisibleCount = 18;
+constexpr const char* kMainMenuRoutes[19] = {
     "messaging_home",
     "mail_home",
     "contacts_list",
@@ -29,6 +29,9 @@ constexpr const char* kMainMenuRoutes[16] = {
     "camera_app",
     "web_home",
     "settings_home",
+    "music_player",
+    "fm_radio",
+    "voice_recorder",
     "sim_services"
 };
 
@@ -1047,7 +1050,7 @@ NokiaUiSoftkeys NokiaUiEngine::defaultSoftkeysFor(NokiaUiScreenId screenId) {
         case NokiaUiScreenId::NOTE_EDIT:
             return {"Options", "Save", "Back"};
         case NokiaUiScreenId::CALCULATOR:
-            return {"Options", "=", "Clear"};
+            return {"Options", "=", "Back"};
         case NokiaUiScreenId::COUNTDOWN_TIMER:
         case NokiaUiScreenId::STOPWATCH:
             return {"Options", "Start", "Back"};

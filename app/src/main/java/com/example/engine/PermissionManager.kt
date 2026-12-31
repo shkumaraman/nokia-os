@@ -7,7 +7,7 @@ import com.example.nativeos.NokiaNativeBridge
 
 enum class SandboxPermission(val id: String, val label: String, val description: String) {
     INTERNET("internet", "Network", "Connect to the internet"),
-    FILE_ACCESS("file_access", "Files & media", "Read or write files on storage"),
+    FILE_ACCESS("file_access", "Files", "Read or write general files and folders"),
     CAMERA("camera", "Camera", "Take photos or video"),
     MICROPHONE("microphone", "Microphone", "Record audio"),
     LOCATION("location", "Location", "Access device location"),
@@ -20,7 +20,7 @@ enum class SandboxPermission(val id: String, val label: String, val description:
     SENSORS("sensors", "Sensors", "Access motion & device sensors"),
     VIBRATION("vibration", "Vibration", "Trigger handset vibration"),
     NOTIFICATIONS("notifications", "Notifications", "Show alerts and notifications"),
-    MEDIA("media", "Media playback", "Play audio and media"),
+    MEDIA("media", "Media", "Access images, videos and audio"),
     APP_STORAGE("app_storage", "App storage", "Save app data locally");
 
     companion object {

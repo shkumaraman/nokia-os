@@ -35,8 +35,24 @@ class MidpRuntimeBridge(
     private val onLog: (String) -> Unit,
     private val onCheckPermission: (String) -> Int = { 0 },
     private val onRequestPermission: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
-    private val onCooperativeProgress: () -> Unit = {}
+    private val onCooperativeProgress: () -> Unit = {},
+    private val virtualFs: MidpVirtualFileSystem? = null,
+    private val isStillRunning: () -> Boolean = { true }
 ) : HostMethodHandler {
+
+    private val connectionRegistry = MidpConnectionRegistry()
+
+    fun closeAllConnections() {
+        connectionRegistry.closeAll()
+    }
+
+    private fun ensurePerm(token: String): Boolean =
+        MidpPermissionWaiter.ensurePermission(
+            token = token,
+            onCheckPermission = onCheckPermission,
+            onRequestPermission = onRequestPermission,
+            isStillRunning = isStillRunning
+        )
 
     private val cldc = CldcLibraryHandler(
         loader = loader,
@@ -305,13 +321,18 @@ class MidpRuntimeBridge(
             "javax/microedition/rms/RecordStore" -> handleRecordStore(name, descriptor, receiver, args, isStatic)
             "javax/microedition/rms/RecordEnumeration" -> handleRecordEnumeration(name, receiver, args)
             "javax/microedition/io/Connector" -> handleConnector(name, args)
-            "javax/microedition/io/file/FileConnection",
-            "javax/microedition/io/file/FileSystemRegistry" -> handleFileConnection(name, args)
+            "javax/microedition/io/file/FileSystemRegistry" -> handleFileSystemRegistry(name)
+            "javax/microedition/io/file/FileConnection" -> handleFileConnection(name, receiver, args)
+            "javax/microedition/io/SocketConnection",
+            "javax/microedition/io/SecureConnection" -> handleSocketConnection(name, receiver, args)
+            "javax/microedition/io/DatagramConnection" -> handleDatagramConnection(name, receiver, args)
+            "javax/microedition/io/Datagram" -> handleDatagram(name, receiver, args)
             "javax/microedition/io/HttpConnection",
             "javax/microedition/io/ContentConnection",
             "javax/microedition/io/StreamConnection",
+            "javax/microedition/io/OutputConnection",
             "javax/microedition/io/InputConnection",
-            "javax/microedition/io/Connection" -> handleHttpConnection(name, receiver, args)
+            "javax/microedition/io/Connection" -> handleConnection(name, receiver, args)
             "javax/microedition/media/Manager" -> handleMediaManager(name, args)
             "javax/microedition/media/Player" -> handlePlayer(name, receiver, args)
             "javax/microedition/media/control/VolumeControl" -> handleVolumeControl(name, receiver, args)
@@ -1059,25 +1080,32 @@ class MidpRuntimeBridge(
             HostCallResult.Handled(null)
         }
         "createPlayer" -> {
-            val locator = JvmConvert.asString(args.getOrNull(0)).lowercase(Locale.ROOT)
+            val rawLocator = JvmConvert.asString(args.getOrNull(0)).trim()
+            val locator = rawLocator.lowercase(Locale.ROOT)
             val reqToken = when {
                 locator.startsWith("capture://video") || locator.startsWith("capture://image") -> "camera"
                 locator.startsWith("capture://audio") -> "microphone"
                 locator.startsWith("http://") || locator.startsWith("https://") -> "internet"
-                locator.startsWith("file://") -> "file_access"
+                locator.startsWith("file://") -> {
+                    val fs = virtualFs
+                    if (fs != null) {
+                        runCatching { fs.resolve(rawLocator).requiredPermissionToken }
+                            .getOrDefault("file_access")
+                    } else if (MidpVirtualFileSystem.isMediaRelativePath(rawLocator.removePrefix("file://").trimStart('/'))) {
+                        "media"
+                    } else {
+                        "file_access"
+                    }
+                }
                 else -> "media"
             }
-            val status = onCheckPermission(reqToken)
-            if (status == 1) {
+            if (ensurePerm(reqToken)) {
                 HostCallResult.Handled(JvmObject("javax/microedition/media/Player").also {
                     it.fields["__state__"] = 100 // UNREALIZED
                     it.fields["__volume__"] = 100
                     it.fields["__muted__"] = 0
                 })
             } else {
-                if (status == -1) {
-                    onRequestPermission(reqToken) { /* user decides for next call */ }
-                }
                 throw securityException("Media permission denied: $reqToken")
             }
         }
@@ -1221,34 +1249,84 @@ class MidpRuntimeBridge(
         val rawUrl = JvmConvert.asString(args.getOrNull(0)).trim()
         val lower = rawUrl.lowercase(Locale.ROOT)
         val isHttp = lower.startsWith("https://") || lower.startsWith("http://")
-        val isSocket = lower.startsWith("socket://") || lower.startsWith("ssl://") || lower.startsWith("datagram://")
+        val isTcp = lower.startsWith("socket://") || lower.startsWith("ssl://")
+        val isUdp = lower.startsWith("datagram://")
         val isFile = lower.startsWith("file://")
         if (isFile) {
-            val status = onCheckPermission("file_access")
-            if (status != 1) {
-                if (status == -1) onRequestPermission("file_access") { /* prompt only when declared */ }
-                throw securityException("File access permission denied")
+            val fs = virtualFs ?: run {
+                if (!ensurePerm("file_access")) {
+                    throw securityException("Files permission denied")
+                }
+                throw JvmThrowable(
+                    JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Sandboxed virtual storage not mounted" }
+                )
             }
-            val normPath = lower.removePrefix("file://")
-            if (
-                normPath.contains("..") ||
-                normPath.startsWith("/etc/") ||
-                normPath.startsWith("/data/") ||
-                normPath.startsWith("/proc/") ||
-                normPath.startsWith("/sys/")
-            ) {
-                throw securityException("Sandboxed file access denied")
+            val resolved = try {
+                fs.resolve(rawUrl)
+            } catch (se: SecurityException) {
+                throw securityException(se.message ?: "Sandboxed file access denied")
+            } catch (io: java.io.IOException) {
+                throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "File I/O error" })
             }
-            throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Sandboxed file read/write not mounted" })
+            val reqPerm = resolved.requiredPermissionToken
+            if (!ensurePerm(reqPerm)) {
+                val label = if (reqPerm == "media") "Media" else "Files"
+                throw securityException("$label permission denied")
+            }
+            val session = try {
+                MidpFileConnectionSession(fs, rawUrl, connectionRegistry)
+            } catch (se: SecurityException) {
+                throw securityException(se.message ?: "Sandboxed file access denied")
+            } catch (io: java.io.IOException) {
+                throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "File I/O error" })
+            }
+            return when (name) {
+                "open" -> HostCallResult.Handled(JvmObject("javax/microedition/io/file/FileConnection", nativeData = session))
+                "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/InputStream", nativeData = session.openInputStream()))
+                "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = java.io.DataInputStream(session.openInputStream())))
+                "openOutputStream" -> HostCallResult.Handled(JvmObject("java/io/OutputStream", nativeData = session.openOutputStream()))
+                "openDataOutputStream" -> HostCallResult.Handled(JvmObject("java/io/DataOutputStream", nativeData = java.io.DataOutputStream(session.openOutputStream())))
+                else -> HostCallResult.NotHandled
+            }
         }
-        if (isHttp || isSocket) {
-            val status = onCheckPermission("internet")
-            if (status != 1) {
-                if (status == -1) onRequestPermission("internet") { /* prompt only when declared */ }
+        if (isHttp || isTcp || isUdp) {
+            if (!ensurePerm("internet")) {
                 throw securityException("Network permission denied")
             }
-            if (!isHttp) {
-                throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Unsupported socket transport: $rawUrl" })
+            if (isTcp) {
+                val session = try {
+                    MidpSocketSession(rawUrl, connectionRegistry)
+                } catch (se: SecurityException) {
+                    throw securityException(se.message ?: "Blocked network address")
+                } catch (io: java.io.IOException) {
+                    throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "Socket connection failed" })
+                }
+                val cls = if (lower.startsWith("ssl://")) {
+                    "javax/microedition/io/SecureConnection"
+                } else {
+                    "javax/microedition/io/SocketConnection"
+                }
+                return when (name) {
+                    "open" -> HostCallResult.Handled(JvmObject(cls, nativeData = session))
+                    "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/InputStream", nativeData = session.openInputStream()))
+                    "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = session.openDataInputStream()))
+                    "openOutputStream" -> HostCallResult.Handled(JvmObject("java/io/OutputStream", nativeData = session.openOutputStream()))
+                    "openDataOutputStream" -> HostCallResult.Handled(JvmObject("java/io/DataOutputStream", nativeData = session.openDataOutputStream()))
+                    else -> HostCallResult.NotHandled
+                }
+            }
+            if (isUdp) {
+                val session = try {
+                    MidpDatagramSession(rawUrl, connectionRegistry)
+                } catch (se: SecurityException) {
+                    throw securityException(se.message ?: "Blocked network address")
+                } catch (io: java.io.IOException) {
+                    throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "Datagram open failed" })
+                }
+                return when (name) {
+                    "open" -> HostCallResult.Handled(JvmObject("javax/microedition/io/DatagramConnection", nativeData = session))
+                    else -> HostCallResult.NotHandled
+                }
             }
             val session = MidpHttpSession(rawUrl)
             return when (name) {
@@ -1261,17 +1339,199 @@ class MidpRuntimeBridge(
         throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Unsupported protocol: $rawUrl" })
     }
 
-    private fun handleFileConnection(name: String, args: Array<Any?>): HostCallResult {
-        val status = onCheckPermission("file_access")
-        if (status != 1) {
-            if (status == -1) onRequestPermission("file_access") { /* prompt only when declared */ }
-            throw securityException("FileConnection permission denied")
+    private fun handleFileSystemRegistry(name: String): HostCallResult {
+        if (!ensurePerm("file_access")) {
+            throw securityException("FileSystemRegistry permission denied")
         }
         return when (name) {
-            "exists", "isDirectory", "canRead", "canWrite" -> HostCallResult.Handled(0)
-            "fileSize" -> HostCallResult.Handled(-1L)
-            "close" -> HostCallResult.Handled(null)
-            else -> throw securityException("Sandboxed FileConnection access denied")
+            "listRoots" -> {
+                val roots = virtualFs?.listRoots().orEmpty()
+                HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = roots.iterator()))
+            }
+            "addFileSystemListener", "removeFileSystemListener" -> HostCallResult.Handled(1)
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleFileConnection(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val session = (receiver as? JvmObject)?.nativeData as? MidpFileConnectionSession
+            ?: run {
+                if (!ensurePerm("file_access")) {
+                    throw securityException("Files permission denied")
+                }
+                return when (name) {
+                    "exists", "isDirectory", "canRead", "canWrite", "isHidden" -> HostCallResult.Handled(0)
+                    "fileSize", "directorySize", "totalSize", "availableSize", "usedSize" -> HostCallResult.Handled(-1L)
+                    "close" -> HostCallResult.Handled(null)
+                    else -> throw securityException("Sandboxed FileConnection access denied")
+                }
+            }
+        val reqPerm = session.path.requiredPermissionToken
+        if (!ensurePerm(reqPerm)) {
+            val label = if (reqPerm == "media") "Media" else "Files"
+            throw securityException("$label permission denied")
+        }
+        return try {
+            when (name) {
+                "exists" -> HostCallResult.Handled(if (session.exists()) 1 else 0)
+                "isDirectory" -> HostCallResult.Handled(if (session.isDirectory()) 1 else 0)
+                "isHidden" -> HostCallResult.Handled(if (session.isHidden()) 1 else 0)
+                "canRead" -> HostCallResult.Handled(if (session.canRead()) 1 else 0)
+                "canWrite" -> HostCallResult.Handled(if (session.canWrite()) 1 else 0)
+                "fileSize" -> HostCallResult.Handled(session.fileSize())
+                "directorySize" -> HostCallResult.Handled(session.directorySize(JvmConvert.toInt(args.getOrNull(0)) != 0))
+                "totalSize" -> HostCallResult.Handled(session.totalSize())
+                "availableSize" -> HostCallResult.Handled(session.availableSize())
+                "usedSize" -> HostCallResult.Handled(session.usedSize())
+                "lastModified" -> HostCallResult.Handled(session.lastModified())
+                "getURL" -> HostCallResult.Handled(session.path.virtualUrl)
+                "getPath" -> HostCallResult.Handled(session.path.virtualPath)
+                "getName" -> HostCallResult.Handled(session.path.virtualName)
+                "list" -> {
+                    val filter = args.getOrNull(0)?.let { JvmConvert.asString(it) }
+                    val includeHidden = args.size >= 2 && JvmConvert.toInt(args[1]) != 0
+                    HostCallResult.Handled(JvmObject("java/util/Enumeration", nativeData = session.list(filter, includeHidden).iterator()))
+                }
+                "create" -> { session.create(); HostCallResult.Handled(null) }
+                "mkdir" -> { session.mkdir(); HostCallResult.Handled(null) }
+                "delete" -> { session.delete(); HostCallResult.Handled(null) }
+                "rename" -> {
+                    val newName = JvmConvert.asString(args.getOrNull(0))
+                    val targetRel = if (session.path.relPath.contains('/')) {
+                        session.path.relPath.substringBeforeLast('/') + "/" + newName.trim().trimEnd('/')
+                    } else {
+                        newName.trim().trimEnd('/')
+                    }
+                    val targetPerm = if (session.path.drive == "E" && MidpVirtualFileSystem.isMediaRelativePath(targetRel)) {
+                        "media"
+                    } else {
+                        "file_access"
+                    }
+                    if (targetPerm != reqPerm && !ensurePerm(targetPerm)) {
+                        val label = if (targetPerm == "media") "Media" else "Files"
+                        throw securityException("$label permission denied")
+                    }
+                    session.rename(newName)
+                    HostCallResult.Handled(null)
+                }
+                "truncate" -> { session.truncate(JvmConvert.toLong(args.getOrNull(0))); HostCallResult.Handled(null) }
+                "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/InputStream", nativeData = session.openInputStream()))
+                "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = java.io.DataInputStream(session.openInputStream())))
+                "openOutputStream" -> {
+                    val offset = args.getOrNull(0)?.let { JvmConvert.toLong(it) }
+                    HostCallResult.Handled(JvmObject("java/io/OutputStream", nativeData = session.openOutputStream(offset)))
+                }
+                "openDataOutputStream" -> HostCallResult.Handled(JvmObject("java/io/DataOutputStream", nativeData = java.io.DataOutputStream(session.openOutputStream())))
+                "close" -> { session.close(); HostCallResult.Handled(null) }
+                "isOpen" -> HostCallResult.Handled(if (session.isOpen()) 1 else 0)
+                else -> HostCallResult.NotHandled
+            }
+        } catch (se: SecurityException) {
+            throw securityException(se.message ?: "Sandboxed FileConnection access denied")
+        } catch (io: java.io.IOException) {
+            throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "File I/O error" })
+        }
+    }
+
+    private fun handleSocketConnection(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val session = (receiver as? JvmObject)?.nativeData as? MidpSocketSession
+            ?: return HostCallResult.Handled(null)
+        return try {
+            when (name) {
+                "openInputStream" -> HostCallResult.Handled(JvmObject("java/io/InputStream", nativeData = session.openInputStream()))
+                "openDataInputStream" -> HostCallResult.Handled(JvmObject("java/io/DataInputStream", nativeData = session.openDataInputStream()))
+                "openOutputStream" -> HostCallResult.Handled(JvmObject("java/io/OutputStream", nativeData = session.openOutputStream()))
+                "openDataOutputStream" -> HostCallResult.Handled(JvmObject("java/io/DataOutputStream", nativeData = session.openDataOutputStream()))
+                "getAddress" -> HostCallResult.Handled(session.getAddress())
+                "getPort" -> HostCallResult.Handled(session.getPort())
+                "getLocalAddress" -> HostCallResult.Handled(session.getLocalAddress())
+                "getLocalPort" -> HostCallResult.Handled(session.getLocalPort())
+                "setSocketOption" -> {
+                    session.setSocketOption(JvmConvert.toInt(args.getOrNull(0)), JvmConvert.toInt(args.getOrNull(1)))
+                    HostCallResult.Handled(null)
+                }
+                "getSocketOption" -> HostCallResult.Handled(session.getSocketOption(JvmConvert.toInt(args.getOrNull(0))))
+                "close" -> { session.close(); HostCallResult.Handled(null) }
+                else -> HostCallResult.NotHandled
+            }
+        } catch (io: java.io.IOException) {
+            throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "Socket I/O error" })
+        }
+    }
+
+    private fun handleDatagramConnection(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val session = (receiver as? JvmObject)?.nativeData as? MidpDatagramSession
+            ?: return HostCallResult.Handled(null)
+        return try {
+            when (name) {
+                "getMaximumLength" -> HostCallResult.Handled(session.getMaximumLength())
+                "getNominalLength" -> HostCallResult.Handled(session.getNominalLength())
+                "newDatagram" -> {
+                    val state = when {
+                        args.size >= 3 && args[0] is ByteArray ->
+                            session.newDatagram(args[0] as ByteArray, JvmConvert.toInt(args[1]), JvmConvert.asString(args[2]))
+                        args.size >= 2 && args[0] is ByteArray ->
+                            session.newDatagram(args[0] as ByteArray, JvmConvert.toInt(args[1]))
+                        args.size >= 2 ->
+                            session.newDatagram(JvmConvert.toInt(args[0])).apply { address = JvmConvert.asString(args[1]) }
+                        else -> session.newDatagram(JvmConvert.toInt(args.getOrNull(0)))
+                    }
+                    HostCallResult.Handled(JvmObject("javax/microedition/io/Datagram", nativeData = state))
+                }
+                "send" -> {
+                    val dgram = (args.getOrNull(0) as? JvmObject)?.nativeData as? MidpDatagramState
+                        ?: throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Invalid datagram" })
+                    session.send(dgram)
+                    HostCallResult.Handled(null)
+                }
+                "receive" -> {
+                    val dgram = (args.getOrNull(0) as? JvmObject)?.nativeData as? MidpDatagramState
+                        ?: throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = "Invalid datagram" })
+                    session.receive(dgram)
+                    HostCallResult.Handled(null)
+                }
+                "close" -> { session.close(); HostCallResult.Handled(null) }
+                else -> HostCallResult.NotHandled
+            }
+        } catch (se: SecurityException) {
+            throw securityException(se.message ?: "Blocked datagram target")
+        } catch (io: java.io.IOException) {
+            throw JvmThrowable(JvmObject("java/io/IOException").also { it.fields["detailMessage"] = io.message ?: "Datagram I/O error" })
+        }
+    }
+
+    private fun handleDatagram(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val state = (receiver as? JvmObject)?.nativeData as? MidpDatagramState
+            ?: return HostCallResult.Handled(null)
+        return when (name) {
+            "getAddress" -> HostCallResult.Handled(state.address)
+            "setAddress" -> { state.address = JvmConvert.asString(args.getOrNull(0)); HostCallResult.Handled(null) }
+            "getData" -> HostCallResult.Handled(state.buffer)
+            "getOffset" -> HostCallResult.Handled(state.offset)
+            "getLength" -> HostCallResult.Handled(state.length)
+            "setLength" -> { state.length = JvmConvert.toInt(args.getOrNull(0)).coerceIn(0, state.buffer.size - state.offset); HostCallResult.Handled(null) }
+            "setData" -> {
+                val buf = args.getOrNull(0) as? ByteArray ?: ByteArray(0)
+                val off = JvmConvert.toInt(args.getOrNull(1)).coerceIn(0, buf.size)
+                val len = JvmConvert.toInt(args.getOrNull(2)).coerceIn(0, buf.size - off)
+                state.buffer = buf
+                state.offset = off
+                state.length = len
+                HostCallResult.Handled(null)
+            }
+            "reset" -> { state.offset = 0; state.length = state.buffer.size; HostCallResult.Handled(null) }
+            else -> HostCallResult.NotHandled
+        }
+    }
+
+    private fun handleConnection(name: String, receiver: Any?, args: Array<Any?>): HostCallResult {
+        val native = (receiver as? JvmObject)?.nativeData
+        return when (native) {
+            is MidpFileConnectionSession -> handleFileConnection(name, receiver, args)
+            is MidpSocketSession -> handleSocketConnection(name, receiver, args)
+            is MidpDatagramSession -> handleDatagramConnection(name, receiver, args)
+            is MidpHttpSession -> handleHttpConnection(name, receiver, args)
+            else -> HostCallResult.Handled(null)
         }
     }
 

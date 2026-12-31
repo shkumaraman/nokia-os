@@ -1,7 +1,9 @@
 #include <jni.h>
 #include <android/log.h>
+#include <android/native_window_jni.h>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,277 @@
 #define BLOGI(...) __android_log_print(ANDROID_LOG_INFO, BLOG_TAG, __VA_ARGS__)
 
 namespace {
+std::mutex g_jniMutex;
+JavaVM* g_jvm = nullptr;
+jobject g_facadeObj = nullptr;
+jmethodID g_midNavState = nullptr;
+jmethodID g_midFrameReady = nullptr;
+jmethodID g_midFocusNodes = nullptr;
+jmethodID g_midPointerHover = nullptr;
+jmethodID g_midEditable = nullptr;
+jmethodID g_midSelection = nullptr;
+jmethodID g_midDownload = nullptr;
+
+std::mutex g_surfaceMutex;
+ANativeWindow* g_attachedWindow = nullptr;
+
+class ScopedJniEnv {
+public:
+    ScopedJniEnv() = default;
+    ~ScopedJniEnv() {
+        if (attached_ && vm_ != nullptr) {
+            vm_->DetachCurrentThread();
+        }
+    }
+
+    JNIEnv* acquire(JavaVM* vm) noexcept {
+        if (vm == nullptr) return nullptr;
+        vm_ = vm;
+        JNIEnv* env = nullptr;
+        const jint status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        if (status == JNI_OK) {
+            return env;
+        }
+        if (status == JNI_EDETACHED) {
+            if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+                attached_ = true;
+                return env;
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    JavaVM* vm_ = nullptr;
+    bool attached_ = false;
+};
+
+void cacheJavaCallbacks(JNIEnv* env, jobject facadeInstance) {
+    if (!env || !facadeInstance) return;
+    std::lock_guard<std::mutex> lock(g_jniMutex);
+    if (g_jvm == nullptr) {
+        env->GetJavaVM(&g_jvm);
+    }
+    if (g_facadeObj == nullptr) {
+        g_facadeObj = env->NewGlobalRef(facadeInstance);
+    }
+    if (g_midNavState != nullptr) {
+        return;
+    }
+    jclass cls = env->GetObjectClass(facadeInstance);
+    if (!cls) return;
+
+    auto resolve = [&](const char* name, const char* sig) -> jmethodID {
+        jmethodID mid = env->GetMethodID(cls, name, sig);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return nullptr;
+        }
+        return mid;
+    };
+
+    g_midNavState = resolve(
+        "onNativeNavigationState",
+        "(ILjava/lang/String;Ljava/lang/String;IIZZZLjava/lang/String;)V"
+    );
+    g_midFrameReady = resolve("onNativeFrameReady", "(III)V");
+    g_midFocusNodes = resolve("onNativeFocusNodesJson", "(ILjava/lang/String;)V");
+    g_midPointerHover = resolve("onNativePointerHoverJson", "(ILjava/lang/String;)V");
+    g_midEditable = resolve(
+        "onNativeEditableActivated",
+        "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+    );
+    g_midSelection = resolve("onNativeSelectionRead", "(ILjava/lang/String;)V");
+    g_midDownload = resolve(
+        "onNativeDownloadRequested",
+        "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V"
+    );
+    env->DeleteLocalRef(cls);
+}
+
+class AndroidBrowserHostObserver final : public nokia::browser::IBrowserHostObserver {
+public:
+    void onNavigationState(
+        int32_t tabId,
+        const std::string& url,
+        const std::string& title,
+        nokia::browser::BrowserLoadState loadState,
+        int32_t progress,
+        bool tlsVerified,
+        bool canGoBack,
+        bool canGoForward,
+        const std::string& errorText
+    ) override {
+        JavaVM* vm = nullptr;
+        jobject obj = nullptr;
+        jmethodID mid = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_jniMutex);
+            vm = g_jvm;
+            obj = g_facadeObj;
+            mid = g_midNavState;
+        }
+        if (!vm || !obj || !mid) return;
+        ScopedJniEnv scoped;
+        JNIEnv* env = scoped.acquire(vm);
+        if (!env) return;
+
+        jstring jUrl = nokia::jni::toJString(env, url);
+        jstring jTitle = nokia::jni::toJString(env, title);
+        jstring jErr = nokia::jni::toJString(env, errorText);
+        env->CallVoidMethod(
+            obj,
+            mid,
+            static_cast<jint>(tabId),
+            jUrl,
+            jTitle,
+            static_cast<jint>(loadState),
+            static_cast<jint>(progress),
+            tlsVerified ? JNI_TRUE : JNI_FALSE,
+            canGoBack ? JNI_TRUE : JNI_FALSE,
+            canGoForward ? JNI_TRUE : JNI_FALSE,
+            jErr
+        );
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(jUrl);
+        env->DeleteLocalRef(jTitle);
+        env->DeleteLocalRef(jErr);
+    }
+
+    void onFrameReady(int32_t tabId, int32_t widthPx, int32_t heightPx) override {
+        JavaVM* vm = nullptr;
+        jobject obj = nullptr;
+        jmethodID mid = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_jniMutex);
+            vm = g_jvm;
+            obj = g_facadeObj;
+            mid = g_midFrameReady;
+        }
+        if (!vm || !obj || !mid) return;
+        ScopedJniEnv scoped;
+        JNIEnv* env = scoped.acquire(vm);
+        if (!env) return;
+        env->CallVoidMethod(
+            obj,
+            mid,
+            static_cast<jint>(tabId),
+            static_cast<jint>(widthPx),
+            static_cast<jint>(heightPx)
+        );
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    void onFocusNodesJson(int32_t tabId, const std::string& nodesJson) override {
+        dispatchSingleString(g_midFocusNodes, tabId, nodesJson);
+    }
+
+    void onPointerHoverJson(int32_t tabId, const std::string& hoverJson) override {
+        dispatchSingleString(g_midPointerHover, tabId, hoverJson);
+    }
+
+    void onEditableActivated(
+        int32_t tabId,
+        const std::string& fieldLabel,
+        const std::string& initialValue,
+        const std::string& htmlInputType
+    ) override {
+        JavaVM* vm = nullptr;
+        jobject obj = nullptr;
+        jmethodID mid = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_jniMutex);
+            vm = g_jvm;
+            obj = g_facadeObj;
+            mid = g_midEditable;
+        }
+        if (!vm || !obj || !mid) return;
+        ScopedJniEnv scoped;
+        JNIEnv* env = scoped.acquire(vm);
+        if (!env) return;
+
+        jstring jLbl = nokia::jni::toJString(env, fieldLabel);
+        jstring jVal = nokia::jni::toJString(env, initialValue);
+        jstring jType = nokia::jni::toJString(env, htmlInputType);
+        env->CallVoidMethod(obj, mid, static_cast<jint>(tabId), jLbl, jVal, jType);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(jLbl);
+        env->DeleteLocalRef(jVal);
+        env->DeleteLocalRef(jType);
+    }
+
+    void onSelectionRead(int32_t tabId, const std::string& selectedText) override {
+        dispatchSingleString(g_midSelection, tabId, selectedText);
+    }
+
+    void onDownloadRequested(
+        int32_t tabId,
+        const std::string& fileName,
+        const std::string& url,
+        const std::string& mimeType,
+        int64_t totalBytes,
+        const std::string& referer
+    ) override {
+        JavaVM* vm = nullptr;
+        jobject obj = nullptr;
+        jmethodID mid = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_jniMutex);
+            vm = g_jvm;
+            obj = g_facadeObj;
+            mid = g_midDownload;
+        }
+        if (!vm || !obj || !mid) return;
+        ScopedJniEnv scoped;
+        JNIEnv* env = scoped.acquire(vm);
+        if (!env) return;
+
+        jstring jName = nokia::jni::toJString(env, fileName);
+        jstring jUrl = nokia::jni::toJString(env, url);
+        jstring jMime = nokia::jni::toJString(env, mimeType);
+        jstring jRef = nokia::jni::toJString(env, referer);
+        env->CallVoidMethod(
+            obj,
+            mid,
+            static_cast<jint>(tabId),
+            jName,
+            jUrl,
+            jMime,
+            static_cast<jlong>(totalBytes),
+            jRef
+        );
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(jName);
+        env->DeleteLocalRef(jUrl);
+        env->DeleteLocalRef(jMime);
+        env->DeleteLocalRef(jRef);
+    }
+
+private:
+    static void dispatchSingleString(jmethodID targetMid, int32_t tabId, const std::string& payload) {
+        JavaVM* vm = nullptr;
+        jobject obj = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_jniMutex);
+            vm = g_jvm;
+            obj = g_facadeObj;
+        }
+        if (!vm || !obj || !targetMid) return;
+        ScopedJniEnv scoped;
+        JNIEnv* env = scoped.acquire(vm);
+        if (!env) return;
+        jstring jPayload = nokia::jni::toJString(env, payload);
+        env->CallVoidMethod(obj, targetMid, static_cast<jint>(tabId), jPayload);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(jPayload);
+    }
+};
+
+AndroidBrowserHostObserver& androidHostObserver() {
+    static AndroidBrowserHostObserver instance;
+    return instance;
+}
+
 nokia::platform::ChromiumDynamicLoader& chromiumLoader() {
     static nokia::platform::ChromiumDynamicLoader loader;
     return loader;
@@ -44,8 +317,8 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_example_browser_NokiaBrowserFacade_nativeInitBrowser(
-    JNIEnv* /* env */,
-    jobject /* thiz */,
+    JNIEnv* env,
+    jobject thiz,
     jint systemRamMb,
     jboolean jsEnabled,
     jboolean imagesEnabled,
@@ -53,8 +326,12 @@ Java_com_example_browser_NokiaBrowserFacade_nativeInitBrowser(
     jboolean lowRamMode,
     jint zoomPercent,
     jint textScalePercent,
-    jboolean tlsRequired
+    jboolean tlsRequired,
+    jstring userAgent
 ) {
+    cacheJavaCallbacks(env, thiz);
+    browserController().setHostObserver(&androidHostObserver());
+
     auto mem = nokia::browser::ChromiumMemoryPolicy::defaultForRamMb(systemRamMb);
     nokia::browser::BrowserSecurityPolicy sec;
     sec.requireHttpsUpgrade = (tlsRequired == JNI_TRUE);
@@ -71,6 +348,10 @@ Java_com_example_browser_NokiaBrowserFacade_nativeInitBrowser(
     cfg.lowRam512MbMode = (lowRamMode == JNI_TRUE);
     cfg.zoomPercent = zoomPercent;
     cfg.textScalePercent = textScalePercent;
+    if (userAgent) {
+        const std::string ua = nokia::jni::fromJString(env, userAgent);
+        if (!ua.empty()) cfg.userAgent = ua;
+    }
 
     const bool ok = browserController().initialize(mem, sec, cfg);
     BLOGI("Initialized NokiaBrowserController (RAM=%dMB, nativeChromium=%d)",
@@ -136,7 +417,8 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateSettings(
     jint zoomPercent,
     jint textScalePercent,
     jstring homeUrl,
-    jstring searchTemplate
+    jstring searchTemplate,
+    jstring userAgent
 ) {
     auto cfg = browserController().currentSettings();
     cfg.javascriptEnabled = (jsEnabled == JNI_TRUE);
@@ -150,6 +432,10 @@ Java_com_example_browser_NokiaBrowserFacade_nativeUpdateSettings(
     }
     if (searchTemplate) {
         cfg.searchEngineTemplate = nokia::jni::fromJString(env, searchTemplate);
+    }
+    if (userAgent) {
+        const std::string ua = nokia::jni::fromJString(env, userAgent);
+        if (!ua.empty()) cfg.userAgent = ua;
     }
     browserController().updateSettings(cfg);
 }
@@ -537,6 +823,149 @@ Java_com_example_browser_NokiaBrowserFacade_nativeClearBrowserData(
     jobject /* thiz */
 ) {
     browserController().clearBrowsingData();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeScanFocusNodes(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    browserController().scanFocusNodes();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeInspectAtPointer(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jfloat normX,
+    jfloat normY
+) {
+    browserController().inspectAtPointer(normX, normY);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeInjectText(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring text,
+    jboolean replaceAll
+) {
+    if (!text) return;
+    browserController().injectText(nokia::jni::fromJString(env, text), replaceAll == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeReadSelection(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    browserController().readSelection();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSetDownloadDir(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring downloadDirPath
+) {
+    if (!downloadDirPath) return;
+    browserController().setDownloadDirectory(nokia::jni::fromJString(env, downloadDirPath));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeScrollBy(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint dxPx,
+    jint dyPx
+) {
+    browserController().scrollBy(dxPx, dyPx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeScrollToEdge(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean bottom
+) {
+    browserController().scrollToEdge(bottom == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeActivateNode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint nodeId,
+    jfloat normX,
+    jfloat normY
+) {
+    browserController().activateNode(nodeId, normX, normY);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeOpenNewTab(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring urlOrEmpty
+) {
+    const std::string target = urlOrEmpty ? nokia::jni::fromJString(env, urlOrEmpty) : "";
+    return static_cast<jint>(browserController().openNewTab(target));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeSwitchToTab(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint tabId
+) {
+    return browserController().switchToTab(tabId) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeCloseTab(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint tabId
+) {
+    return browserController().closeTab(tabId) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeAttachSurface(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject surface,
+    jint widthPx,
+    jint heightPx
+) {
+    std::lock_guard<std::mutex> lock(g_surfaceMutex);
+    if (g_attachedWindow != nullptr) {
+        browserController().detachSurface();
+        ANativeWindow_release(g_attachedWindow);
+        g_attachedWindow = nullptr;
+    }
+    if (!surface) return JNI_FALSE;
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    if (!win) return JNI_FALSE;
+    if (!browserController().attachSurface(win, widthPx, heightPx)) {
+        ANativeWindow_release(win);
+        return JNI_FALSE;
+    }
+    g_attachedWindow = win;
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_browser_NokiaBrowserFacade_nativeDetachSurface(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    std::lock_guard<std::mutex> lock(g_surfaceMutex);
+    browserController().detachSurface();
+    if (g_attachedWindow != nullptr) {
+        ANativeWindow_release(g_attachedWindow);
+        g_attachedWindow = nullptr;
+    }
 }
 
 } // extern "C"

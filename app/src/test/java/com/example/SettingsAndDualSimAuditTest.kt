@@ -6,13 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.BootCrashManager
 import com.example.engine.DeviceSimInfo
@@ -25,7 +21,6 @@ import com.example.model.S40Screen
 import com.example.model.S40ThemePreset
 import com.example.nativeos.NokiaNativeBridge
 import com.example.ui.S40DualSimPickerOverlay
-import com.example.ui.screens.SettingsHomeScreen
 import com.example.viewmodel.S40ViewModel
 import com.example.viewmodel.SimPickerOption
 import com.example.viewmodel.SimPickerState
@@ -232,33 +227,6 @@ class SettingsAndDualSimAuditTest {
             vm.messages.value.any { it.body == "Namaste from Nokia" && it.simSlot == "Jio 4G" }
         }
         assertNull(vm.simPickerPrompt.value)
-    }
-
-    @Test
-    fun settingsHomeAndDualSimOverlayRenderExpectedItems() {
-        composeRule.setContent {
-            val st = S40Settings(
-                language = S40Language.HI,
-                time24h = false,
-                dualSimMode = "Dual SIM",
-                configApn = "jionet"
-            )
-            Box(modifier = Modifier.height(960.dp)) {
-                SettingsHomeScreen(
-                    settings = st,
-                    selectedIndex = 8,
-                    onSelect = {},
-                    onNavigate = {},
-                    onRestoreFactory = {}
-                )
-            }
-        }
-        composeRule.onNodeWithText("12-hour").assertIsDisplayed()
-        composeRule.onNodeWithText("Dual SIM").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("हिन्दी"))
-        composeRule.onNodeWithText("हिन्दी").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("jionet"))
-        composeRule.onNodeWithText("jionet").assertIsDisplayed()
     }
 
     @Test

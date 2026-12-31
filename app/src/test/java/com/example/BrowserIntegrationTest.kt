@@ -4,7 +4,9 @@ import com.example.browser.BrowserAddressEditorState
 import com.example.browser.BrowserCommandType
 import com.example.browser.BrowserFocusCandidate
 import com.example.browser.BrowserInputAdapter
+import com.example.browser.BrowserInteractionMode
 import com.example.browser.NokiaBrowserFacade
+import com.example.engine.BrowserEnvironment
 import com.example.engine.S40Settings
 import com.example.engine.TextInputMode
 import com.example.model.S40Key
@@ -16,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -125,5 +128,104 @@ class BrowserIntegrationTest {
         val prevMode = state.inputMode
         state = adapter.handleAddressKey(state, S40Key.HASH, S40Language.EN, nowMs = 2000L)
         assertFalse(state.inputMode == prevMode)
+    }
+
+    @Test
+    fun unifiedMobileChromeUserAgentIsConsistentAcrossEnvironmentAndFacade() {
+        val defaultUa = BrowserEnvironment.DEFAULT_MOBILE_USER_AGENT
+        assertTrue(defaultUa.contains("Mobile Safari/537.36"))
+        assertTrue(defaultUa.contains("Chrome/"))
+        assertFalse(defaultUa.contains("Series40"))
+        assertFalse(defaultUa.contains("; wv"))
+
+        val context = RuntimeEnvironment.getApplication()
+        NokiaBrowserFacade.initialize(context, S40Settings())
+        val resolvedUa = NokiaBrowserFacade.currentUserAgent(context)
+        assertTrue(resolvedUa.contains("Mobile Safari/537.36"))
+        assertTrue(resolvedUa.contains("Chrome/"))
+        assertFalse(resolvedUa.contains("; wv"))
+    }
+
+    @Test
+    fun nativeHostCallbacksPropagateNavigationFrameDomHoverEditableSelectionAndDownloads() {
+        val context = RuntimeEnvironment.getApplication()
+        NokiaBrowserFacade.initialize(context, S40Settings())
+        NokiaBrowserFacade.setPointerMode(false)
+
+        NokiaBrowserFacade.onNativeNavigationState(
+            tabId = 1,
+            url = "https://example.org/app",
+            title = "Example App",
+            loadState = 2,
+            progress = 100,
+            tlsVerified = true,
+            canGoBack = true,
+            canGoForward = false,
+            errorText = ""
+        )
+        val info = NokiaBrowserFacade.pageInfo.value
+        assertEquals("https://example.org/app", info.url)
+        assertEquals("Example App", info.title)
+        assertEquals(100, info.progress)
+        assertFalse(info.isLoading)
+        assertTrue(info.tlsVerified)
+        assertTrue(info.canGoBack)
+        assertFalse(info.canGoForward)
+
+        val beforeSeq = NokiaBrowserFacade.frameReadySeq.value
+        NokiaBrowserFacade.onNativeFrameReady(tabId = 1, widthPx = 480, heightPx = 600)
+        assertEquals(beforeSeq + 1, NokiaBrowserFacade.frameReadySeq.value)
+
+        NokiaBrowserFacade.onNativeFocusNodesJson(
+            tabId = 1,
+            nodesJson = """[{"id":42,"tag":"INPUT","label":"Search","href":"","x":0.1,"y":0.2,"w":0.6,"h":0.08,"edit":true}]"""
+        )
+        assertEquals(42, NokiaBrowserFacade.focusHighlight.value.nodeId)
+        assertEquals("Search", NokiaBrowserFacade.focusHighlight.value.label)
+        assertTrue(NokiaBrowserFacade.focusHighlight.value.isEditable)
+
+        NokiaBrowserFacade.onNativePointerHoverJson(
+            tabId = 1,
+            hoverJson = """{"tag":"A","label":"Download","href":"https://example.org/game.jar","edit":false,"inter":true,"x":0.15,"y":0.4,"w":0.5,"h":0.07}"""
+        )
+        val ptr = NokiaBrowserFacade.pointerState.value
+        assertEquals("A", ptr.hoveredTag)
+        assertEquals("Download", ptr.hoveredLabel)
+        assertEquals("https://example.org/game.jar", ptr.hoveredHref)
+        assertTrue(ptr.hoveredIsInteractive)
+
+        val prevEditSeq = NokiaBrowserFacade.nativeEditableEvent.value.seq
+        NokiaBrowserFacade.onNativeEditableActivated(
+            tabId = 1,
+            fieldLabel = "Email",
+            initialValue = "user@nokia.test",
+            htmlInputType = "email"
+        )
+        val editEvent = NokiaBrowserFacade.nativeEditableEvent.value
+        assertEquals(prevEditSeq + 1, editEvent.seq)
+        assertEquals("Email", editEvent.fieldLabel)
+        assertEquals("user@nokia.test", editEvent.initialValue)
+        assertEquals("email", editEvent.htmlInputType)
+
+        NokiaBrowserFacade.onNativeSelectionRead(tabId = 1, selectedText = "Nokia Series 40")
+        assertTrue(NokiaBrowserFacade.selectionState.value.hasSelection)
+        assertEquals("Nokia Series 40", NokiaBrowserFacade.selectionState.value.selectedText)
+        assertEquals(BrowserInteractionMode.TEXT_SELECTION, NokiaBrowserFacade.interactionMode.value)
+        assertEquals("Nokia Series 40", NokiaBrowserFacade.nativeSelectionEvent.value.selectedText)
+
+        val prevDlSeq = NokiaBrowserFacade.nativeDownloadEvent.value.seq
+        NokiaBrowserFacade.onNativeDownloadRequested(
+            tabId = 1,
+            fileName = "puzzle.jar",
+            url = "https://example.org/puzzle.jar",
+            mimeType = "application/java-archive",
+            totalBytes = 24576L,
+            referer = "https://example.org/app"
+        )
+        val dl = NokiaBrowserFacade.nativeDownloadEvent.value
+        assertEquals(prevDlSeq + 1, dl.seq)
+        assertEquals("puzzle.jar", dl.fileName)
+        assertEquals(24576L, dl.sizeBytes)
+        assertTrue(dl.userAgent.contains("Mobile Safari/537.36"))
     }
 }

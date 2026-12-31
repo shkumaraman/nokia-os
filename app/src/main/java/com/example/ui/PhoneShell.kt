@@ -126,20 +126,32 @@ fun NokiaPhoneShell(
                         Spacer(Modifier.width(12.dp))
                         Box(
                             modifier = Modifier
-                                .width(56.dp)
-                                .height(7.dp)
+                                .width(58.dp)
+                                .height(7.5.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF050608))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp)),
+                                .background(Color(0xFF040507))
+                                .border(
+                                    width = 0.9.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(Color(0xFF8C96A5).copy(alpha = 0.55f), Color.White.copy(alpha = 0.14f))
+                                    ),
+                                    shape = RoundedCornerShape(4.dp)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(42.dp)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(Color(0xFF28303B))
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(7) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(2.2.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF39424E))
+                                    )
+                                }
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -193,12 +205,18 @@ fun NokiaPhoneShell(
                         Modifier
                             .width(lcdWidth)
                             .height(lcdHeight)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(Color.Black)
                             .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(4.dp)
+                                width = 1.2.dp,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xFFB8C2D1).copy(alpha = 0.42f),
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color(0xFF6B7787).copy(alpha = 0.34f)
+                                    )
+                                ),
+                                shape = RoundedCornerShape(6.dp)
                             )
                     }
                     Box(modifier = screenFrameModifier) {
@@ -230,12 +248,22 @@ fun NokiaPhoneShell(
             }
 
             if (!isFullscreen) {
-                // Subtle flush hardware seam line above keypad deck (no extra branding text)
+                // Brushed-silver metallic chamfer seam dividing glossy bezel and keypad deck
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(1.dp)
-                        .background(Color.White.copy(alpha = 0.10f))
+                        .height(2.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF3E4652),
+                                    Color(0xFFB4BECB),
+                                    Color(0xFFE3E9F2),
+                                    Color(0xFFB4BECB),
+                                    Color(0xFF3E4652)
+                                )
+                            )
+                        )
                 )
 
                 // Full edge-to-edge Hardware Keypad Deck
@@ -359,7 +387,7 @@ private fun NavigationCluster(
             ) {
                 NokiaHandsetGlyph(
                     isEndPower = false,
-                    tint = Color(0xFFF3F6FA),
+                    tint = Color(0xFF5CE686),
                     modifier = Modifier.size(width = 32.dp, height = 18.dp)
                 )
             }
@@ -431,7 +459,7 @@ private fun NavigationCluster(
             ) {
                 NokiaHandsetGlyph(
                     isEndPower = true,
-                    tint = Color(0xFFF3F6FA),
+                    tint = Color(0xFFFF6B6B),
                     modifier = Modifier.size(width = 32.dp, height = 20.dp)
                 )
             }
@@ -751,9 +779,29 @@ private fun NumericKeypad(
     }
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
-        rows.forEach { rowKeys ->
+        rows.forEachIndexed { rowIndex, rowKeys ->
+            if (rowIndex > 0) {
+                // Subtle authentic Nokia C2 horizontal brushed-silver keypad divider
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .height(0.8.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0xFF9EA9B8).copy(alpha = 0.42f),
+                                    Color(0xFFD5DEE8).copy(alpha = 0.55f),
+                                    Color(0xFF9EA9B8).copy(alpha = 0.42f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

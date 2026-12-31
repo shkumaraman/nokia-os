@@ -20,11 +20,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -48,6 +54,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import com.example.data.FileItemEntity
+import com.example.ui.theme.S40Mono
 import com.example.engine.EditorTool
 import com.example.platform.S40FilePicker
 import com.example.platform.S40PickKind
@@ -279,6 +286,30 @@ fun S40DisplayHost(vm: S40ViewModel) {
         }
     }
 
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            vm.startRealVoiceRecord()
+        } else {
+            vm.showToast("Microphone permission denied")
+        }
+    }
+
+    fun requestMicAndToggleVoiceRecord() {
+        if (media.recordingVoice) {
+            vm.stopRealVoiceRecord()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            vm.startRealVoiceRecord()
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     androidx.compose.runtime.LaunchedEffect(screen) {
         if (screen is S40Screen.CameraApp || screen is S40Screen.VideoRecorder) {
             vm.openCameraSession(isVideo = screen is S40Screen.VideoRecorder)
@@ -411,9 +442,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     includeDirectories = true
                 ).size
             }
-            is S40Screen.MediaHome -> 6
+            is S40Screen.MediaHome -> files.count {
+                FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder)
+            }
             is S40Screen.EqualizerSettings -> 7
-            is S40Screen.FmRadio -> 4
+            is S40Screen.FmRadio -> if (media.radioOfflineMode) 4 else 3
             is S40Screen.RadioCountryPicker -> 1 + com.example.engine.RadioDirectoryClient.filterCountries(radioCountrySearch).size
             is S40Screen.OrganiserHome -> 5
             is S40Screen.DeviceInfo -> 12
@@ -446,7 +479,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.BookmarksList -> bookmarks.count { it.folder == s.folder }
             is S40Screen.BrowserDownloads -> browserDownloads.size
             is S40Screen.BrowserTabs -> browserTabs.size
-            is S40Screen.BrowserSettings -> 9
+            is S40Screen.BrowserSettings -> 8
             else -> 0
         }
     }
@@ -1273,6 +1306,9 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             add(ContextOption("prev", "Previous track") { vm.nextMusicTrack(-1) })
                             add(ContextOption("rpt", "Repeat: ${if (media.repeatOn) "ON" else "OFF"}") { vm.toggleRepeat() })
                             add(ContextOption("shf", "Shuffle: ${if (media.shuffleOn) "ON" else "OFF"}") { vm.toggleShuffle() })
+                            add(ContextOption("vol_up", "Volume + (${media.musicVolumePercent}%)") { vm.adjustMusicVolume(+10) })
+                            add(ContextOption("vol_dn", "Volume -") { vm.adjustMusicVolume(-10) })
+                            add(ContextOption("eq", "Equalizer: ${media.equalizerPreset}") { vm.navigateTo(S40Screen.EqualizerSettings) })
                             add(ContextOption("files", "Music folder") { vm.navigateTo(S40Screen.FileManagerFolder("Music")) })
                             if (activeAudio != null) {
                                 add(ContextOption("share", "Share") { vm.shareFile(activeAudio) })
@@ -1336,24 +1372,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         )
                     }
                 }
-                val openRadioSearchDialog: () -> Unit = {
-                    vm.showDialog(
-                        S40Dialog(
-                            title = "Search stations",
-                            message = "Station or genre name:",
-                            isInput = true,
-                            inputType = com.example.engine.NokiaInputType.TEXT,
-                            inputLabel = "Query",
-                            inputInitial = "",
-                            onConfirmText = { q ->
-                                val trimmed = q.trim()
-                                if (trimmed.isNotEmpty()) {
-                                    vm.loadLiveRadioStations("", trimmed)
-                                }
-                            }
-                        )
-                    )
-                }
                 if (isLeftSoft) {
                     if (media.radioOfflineMode) {
                         vm.setContextMenu(
@@ -1374,20 +1392,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     } else {
                         val curStation = vm.currentRadioStation()
                         val isPreset = curStation != null && media.radioPresets.any { it.streamUrl.equals(curStation.streamUrl, ignoreCase = true) }
-                        val regionName = if (media.radioRegion.isBlank()) {
-                            "World"
-                        } else {
-                            com.example.engine.RadioDirectoryClient.allCountries()
-                                .find { it.code.equals(media.radioRegion, ignoreCase = true) }
-                                ?.name?.take(14) ?: media.radioRegion
-                        }
+                        val countryCode = media.radioRegion.trim().uppercase(Locale.US).ifBlank { "ALL" }
                         vm.setContextMenu(
                             buildList {
                                 add(ContextOption("play", if (media.fmPlaying || media.fmBuffering) "Stop" else "Play") { vm.toggleFmRadio() })
                                 add(ContextOption("mode", "Switch to Offline FM (HW)") { vm.setRadioMode(true) })
-                                add(ContextOption("region", "Region: $regionName") { vm.navigateTo(S40Screen.RadioCountryPicker) })
+                                add(ContextOption("country", "Country - $countryCode") { vm.navigateTo(S40Screen.RadioCountryPicker) })
                                 add(ContextOption("stations", "Stations (${media.radioStations.size})") { openRadioStationsMenu() })
-                                add(ContextOption("search", "Search stations...") { openRadioSearchDialog() })
                                 add(ContextOption("presets", "Presets (${media.radioPresets.size})") { openRadioPresetsMenu() })
                                 if (curStation != null) {
                                     add(ContextOption("save", if (isPreset) "Remove preset" else "Save preset") { vm.toggleRadioPreset() })
@@ -1410,7 +1421,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 } else if (selectedIndex == 0) {
                     vm.showDialog(
                         S40Dialog(
-                            title = "Search region",
+                            title = "Search country",
                             message = "Enter country name or code:",
                             isInput = true,
                             inputType = com.example.engine.NokiaInputType.TEXT,
@@ -1431,12 +1442,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         listOf(
-                            ContextOption("rec", if (media.recordingVoice) "Stop & save" else "Record clip") { vm.toggleVoiceRecord() },
+                            ContextOption("rec", if (media.recordingVoice) "Stop & save" else "Record clip") { requestMicAndToggleVoiceRecord() },
                             ContextOption("recs", "Recordings folder") { vm.navigateTo(S40Screen.FileManagerFolder("Recordings")) }
                         )
                     )
                 } else {
-                    vm.toggleVoiceRecord()
+                    requestMicAndToggleVoiceRecord()
                 }
             }
             is S40Screen.Stopwatch -> {
@@ -2338,16 +2349,34 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.MediaHome -> {
-                val target = when (NokiaNativeBridge.uiMediaHomeRouteForIndex(selectedIndex)) {
-                    "camera_app" -> S40Screen.CameraApp
-                    "video_recorder" -> S40Screen.VideoRecorder
-                    "music_player" -> S40Screen.MusicPlayer
-                    "equalizer_settings" -> S40Screen.EqualizerSettings
-                    "fm_radio" -> S40Screen.FmRadio
-                    "voice_recorder" -> S40Screen.VoiceRecorder
-                    else -> null
+                val videoItems = files.filter {
+                    FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder)
                 }
-                target?.let { vm.navigateTo(it) }
+                val f = videoItems.getOrNull(selectedIndex.coerceIn(0, (videoItems.size - 1).coerceAtLeast(0)))
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (f != null) {
+                                add(ContextOption("open", "Play video") { vm.openMediaFile(f) })
+                            }
+                            add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
+                            add(ContextOption("files", "Open Files") { vm.navigateTo(S40Screen.FileManagerHome) })
+                            if (f != null) {
+                                add(ContextOption("det", "Details") {
+                                    vm.showDialog(
+                                        S40Dialog(
+                                            f.name,
+                                            "Folder: ${f.folder}\nSize: ${FileStorageEngine.formatSize(f.sizeKb)}\n${f.contentText}"
+                                        )
+                                    )
+                                })
+                                add(ContextOption("del", "Delete") { vm.deleteFile(f) })
+                            }
+                        }
+                    )
+                } else {
+                    f?.let { vm.openMediaFile(it) }
+                }
             }
             is S40Screen.OrganiserHome -> {
                 when (NokiaNativeBridge.uiOrganiserHomeRouteForIndex(selectedIndex)) {
@@ -2512,14 +2541,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 add(ContextOption("newtab", "New tab") { vm.openNewBrowserTab(settings.browserHome) })
                                 add(ContextOption("tabs", "Tabs (${browserTabs.size})") { vm.navigateTo(S40Screen.BrowserTabs) })
                                 add(ContextOption("bm", "Add bookmark") { vm.addBookmark(browserPageInfo.title.ifBlank { "Saved page" }, browserUrl) })
-                                add(ContextOption("bms", "Bookmarks (3)") { vm.navigateTo(S40Screen.BookmarksList("Bookmarks")) })
+                                add(ContextOption("bms", "Bookmarks") { vm.navigateTo(S40Screen.BookmarksList("Bookmarks")) })
                                 add(ContextOption("hist", "History") { vm.navigateTo(S40Screen.BookmarksList("History")) })
                                 add(ContextOption("dl", "Downloads (${browserDownloads.size})") { vm.navigateTo(S40Screen.BrowserDownloads) })
                                 add(ContextOption("info", "Page info & TLS") { vm.navigateTo(S40Screen.BrowserPageInfo) })
                                 add(ContextOption("zin", "Zoom + (#)") { vm.adjustBrowserZoom(+15) })
                                 add(ContextOption("zout", "Zoom - (*)") { vm.adjustBrowserZoom(-15) })
                                 add(ContextOption("clr", "Clear history & cookies") { vm.clearBrowsingData() })
-                                add(ContextOption("sett", "Browser settings") { vm.navigateTo(S40Screen.BrowserSettings) })
+                                add(ContextOption("sett", "Settings") { vm.navigateTo(S40Screen.BrowserSettings) })
                             }
                         )
                     }
@@ -2528,15 +2557,45 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.BookmarksList -> {
                 val list = bookmarks.filter { it.folder == s.folder }
                 val b = list.getOrNull(selectedIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0)))
-                if (isLeftSoft && b != null) {
-                    vm.setContextMenu(
-                        listOf(
-                            ContextOption("open", "Open page") { vm.navigateTo(S40Screen.WebBrowserView(b.url)) },
-                            ContextOption("del", "Delete") { vm.deleteBookmark(b) }
+                val openAddBookmarkDialog = {
+                    vm.showDialog(
+                        S40Dialog(
+                            title = "Add bookmark",
+                            message = "Enter website URL:",
+                            isInput = true,
+                            inputType = com.example.engine.NokiaInputType.URL,
+                            inputLabel = "URL",
+                            inputInitial = "https://",
+                            onConfirmText = { raw ->
+                                val clean = raw.trim()
+                                if (clean.isNotEmpty() && clean != "https://") {
+                                    val normalized = com.example.engine.BrowserEnvironment.normalizeHttpsUrl(clean, settings.configTlsRequired)
+                                    val label = normalized.removePrefix("https://").removePrefix("http://").substringBefore('/').ifBlank { normalized }
+                                    vm.addBookmark(label, normalized)
+                                    vm.showToast("Bookmark saved")
+                                }
+                            }
                         )
                     )
-                } else {
-                    b?.let { vm.navigateTo(S40Screen.WebBrowserView(it.url)) }
+                }
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (b != null) {
+                                add(ContextOption("open", "Open page") { vm.navigateTo(S40Screen.WebBrowserView(b.url)) })
+                            }
+                            if (s.folder == "Bookmarks") {
+                                add(ContextOption("add", "Add bookmark") { openAddBookmarkDialog() })
+                            }
+                            if (b != null) {
+                                add(ContextOption("del", "Delete") { vm.deleteBookmark(b) })
+                            }
+                        }
+                    )
+                } else if (b != null) {
+                    vm.navigateTo(S40Screen.WebBrowserView(b.url))
+                } else if (s.folder == "Bookmarks") {
+                    openAddBookmarkDialog()
                 }
             }
             is S40Screen.BrowserDownloads -> {
@@ -2604,7 +2663,6 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             if (tab != null && browserTabs.size > 1) {
                                 add(ContextOption("close", "Close tab") { vm.closeBrowserTab(tab.tabId) })
                             }
-                            add(ContextOption("info", "Memory policy") { vm.showToast(NokiaBrowserFacade.memoryPolicySummary()) })
                         }
                     )
                 } else {
@@ -2700,30 +2758,29 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.BrowserSettings -> {
-                when (selectedIndex.coerceIn(0, 8)) {
+                when (selectedIndex.coerceIn(0, 7)) {
                     0 -> vm.setSetting("browser_js", (!settings.browserJs).toString())
                     1 -> vm.setSetting("browser_images", (!settings.browserImages).toString())
                     2 -> vm.setSetting("browser_cookies", (!settings.browserCookiesEnabled).toString())
-                    3 -> vm.setSetting("browser_low_ram", (!settings.browserLowRamMode).toString())
-                    4 -> {
+                    3 -> {
                         val steps = listOf(85, 100, 115, 130, 150)
                         val next = steps[(steps.indexOf(settings.browserZoomPercent) + 1) % steps.size]
                         vm.setSetting("browser_zoom", next.toString())
                     }
-                    5 -> {
+                    4 -> {
                         val steps = listOf(85, 100, 115, 130)
                         val next = steps[(steps.indexOf(settings.browserTextScalePercent) + 1) % steps.size]
                         vm.setSetting("browser_text_scale", next.toString())
                     }
-                    6 -> {
+                    5 -> {
                         val engines = listOf("Google", "DuckDuckGo", "Wikipedia")
                         val next = engines[(engines.indexOf(settings.browserSearchEngine) + 1) % engines.size]
                         vm.setSetting("browser_search_engine", next)
                     }
-                    7 -> vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputType = com.example.engine.NokiaInputType.URL, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
+                    6 -> vm.showDialog(S40Dialog("Home page", "Default HTTPS URL:", isInput = true, inputType = com.example.engine.NokiaInputType.URL, inputLabel = "URL", inputInitial = settings.browserHome, onConfirmText = {
                         vm.setSetting("browser_home", com.example.engine.BrowserEnvironment.normalizeHttpsUrl(it, settings.configTlsRequired))
                     }))
-                    8 -> vm.showToast(NokiaBrowserFacade.engineDiagnosticSummary(context))
+                    7 -> vm.showToast(NokiaBrowserFacade.engineDiagnosticSummary(context))
                 }
             }
             is S40Screen.J2meInstaller -> {
@@ -3964,6 +4021,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 pageInfoText = buildString {
                     append("Title: ${browserPageInfo.title}\n")
                     append("URL: ${browserPageInfo.url}\n")
+                    append("Engine: ${com.example.engine.BrowserEnvironment.engineSummary(context)}\n")
+                    append("User-Agent: ${com.example.engine.BrowserEnvironment.realDeviceUserAgent(context)}\n")
                     append("HTTPS: ${if (browserPageInfo.isHttps) "Yes" else "No"}\n")
                     append("TLS verified: ${if (browserPageInfo.tlsVerified) "Yes" else "No"}")
                 },
@@ -4207,9 +4266,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         } else {
                             when (rowIdx) {
                                 0 -> vm.toggleRadioMode()
-                                1 -> vm.navigateTo(S40Screen.RadioCountryPicker)
-                                2 -> vm.toggleFmLoudspeaker()
-                                3 -> {
+                                1 -> vm.toggleFmLoudspeaker()
+                                2 -> {
                                     val list = media.radioStations
                                     if (list.isEmpty()) {
                                         vm.ensureRadioStationsLoaded()
@@ -4231,11 +4289,92 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         }
                     }
                 } else null,
+                onMusicAction = if (screen is S40Screen.MusicPlayer && !isOffRtcAlarmActive) {
+                    { action ->
+                        when (action) {
+                            "shuffle" -> vm.toggleShuffle()
+                            "prev" -> vm.nextMusicTrack(-1)
+                            "play_pause" -> vm.toggleMusicPlay()
+                            "next" -> vm.nextMusicTrack(+1)
+                            "repeat" -> vm.toggleRepeat()
+                        }
+                    }
+                } else null,
+                onMusicSeekFraction = if (screen is S40Screen.MusicPlayer && !isOffRtcAlarmActive) {
+                    { frac ->
+                        if (media.musicDurationMs > 0) {
+                            val targetMs = (frac.coerceIn(0f, 1f) * media.musicDurationMs).toInt()
+                            vm.seekMusicBy(targetMs - media.musicPositionMs)
+                        }
+                    }
+                } else null,
                 onTapScreen = if (isScreenSaverActive && cppOverlayPayload != null && !isOffRtcAlarmActive) {
                     { vm.wakeScreen() }
                 } else null,
                 onUserActivity = { vm.wakeScreen() }
             )
+            if (screen is S40Screen.MusicPlayer && !isOffRtcAlarmActive) {
+                var lastSeenVol by remember { mutableIntStateOf(media.musicVolumePercent) }
+                var showVolPill by remember { mutableStateOf(false) }
+                LaunchedEffect(media.musicVolumePercent) {
+                    if (media.musicVolumePercent != lastSeenVol) {
+                        lastSeenVol = media.musicVolumePercent
+                        showVolPill = true
+                        kotlinx.coroutines.delay(1300L)
+                        showVolPill = false
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showVolPill,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 58.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xD80F172A))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = if (media.musicVolumePercent <= 0 || settings.isSilent) {
+                                Icons.AutoMirrored.Filled.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            contentDescription = "Volume ${media.musicVolumePercent} percent",
+                            tint = settings.theme.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(media.musicVolumePercent.coerceIn(0, 100) / 100f)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(settings.theme.accent)
+                            )
+                        }
+                        Text(
+                            text = "${media.musicVolumePercent}%",
+                            fontSize = 11.sp,
+                            fontFamily = S40Mono,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -4845,6 +4984,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         com.example.viewmodel.InstallStage.DONE -> "Close"
                         com.example.viewmodel.InstallStage.ERROR -> "Close"
                     }
+                    screen is S40Screen.Calculator && org.hasCalcContent -> "Clear"
                     else -> screen.rightSoftLabel
                 }
                 S40SoftkeyBar(

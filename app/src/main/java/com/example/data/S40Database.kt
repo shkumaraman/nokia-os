@@ -85,17 +85,12 @@ abstract class S40Database : RoomDatabase() {
         }
 
         /**
-         * Clean factory state — NO dummy contacts, messages, call logs, files, notes, alarms, or default games.
-         * Only installed Java apps/games added by the user appear in Apps.
+         * Clean factory state — NO dummy contacts, messages, call logs, files, notes, alarms, bookmarks, or default games.
+         * Only items added/saved by the user appear.
          */
+        @Suppress("UNUSED_PARAMETER")
         suspend fun seedDatabase(dao: S40Dao) {
-            dao.insertBookmark(
-                BookmarkEntity(
-                    title = "Google",
-                    url = "https://www.google.com",
-                    folder = "Bookmarks"
-                )
-            )
+            // Intentionally empty: user saves their own bookmarks.
         }
     }
 }

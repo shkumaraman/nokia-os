@@ -8,12 +8,17 @@
 #include "include/cef_client.h"
 #include "include/cef_cookie.h"
 #include "include/cef_display_handler.h"
+#include "include/cef_download_handler.h"
+#include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
+#include "include/cef_request_handler.h"
 #include "include/cef_ssl_status.h"
+#include "include/cef_version.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -53,10 +58,89 @@ struct NokiaCefWrapperState {
     int32_t appProfile = 0;
     std::string lastUrl;
     std::string lastTitle;
+    std::string downloadDir;
+    std::string userAgent;
     std::map<int32_t, std::pair<std::string, std::string>> tabMeta;
     std::map<int32_t, CefRefPtr<CefBrowser>> tabs;
     CefRefPtr<CefBrowser> browser;
 };
+
+std::string sanitizeFileName(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char c : raw) {
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|' || static_cast<unsigned char>(c) < 0x20) {
+            out.push_back('_');
+        } else {
+            out.push_back(c);
+        }
+    }
+    while (!out.empty() && (out.front() == '.' || out.front() == ' ')) out.erase(out.begin());
+    return out.empty() ? "download.bin" : out;
+}
+
+std::string jsonQuoteString(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : input) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4) & 0x0F]);
+                    out.push_back(kHex[c & 0x0F]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+bool pathEndsWithIgnoreCase(const std::string& urlOrName, const char* ext) {
+    size_t end = urlOrName.find_first_of("?#");
+    std::string clean = (end == std::string::npos) ? urlOrName : urlOrName.substr(0, end);
+    const size_t extLen = std::strlen(ext);
+    if (clean.size() < extLen) return false;
+    for (size_t i = 0; i < extLen; ++i) {
+        if (std::tolower(static_cast<unsigned char>(clean[clean.size() - extLen + i])) !=
+            std::tolower(static_cast<unsigned char>(ext[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isJ2mePackagePath(const std::string& urlOrName) {
+    return pathEndsWithIgnoreCase(urlOrName, ".jar") || pathEndsWithIgnoreCase(urlOrName, ".jad");
+}
+
+std::string guessNameFromUrl(const std::string& url, const std::string& mime) {
+    size_t end = url.find_first_of("?#");
+    std::string clean = (end == std::string::npos) ? url : url.substr(0, end);
+    size_t slash = clean.rfind('/');
+    if (slash != std::string::npos && slash + 1 < clean.size()) {
+        std::string tail = sanitizeFileName(clean.substr(slash + 1));
+        if (tail.find('.') != std::string::npos) return tail;
+    }
+    if (mime == "application/java-archive") return "download.jar";
+    if (mime == "text/vnd.sun.j2me.app-descriptor") return "download.jad";
+    return "download.bin";
+}
+
+constexpr const char* kBridgePrefix = "__NOKIA_OS__:";
 
 CefRefPtr<CefBrowser> resolveBrowserLocked(NokiaCefWrapperState& s, int32_t tabId) {
     if (auto it = s.tabs.find(tabId); it != s.tabs.end() && it->second) {
@@ -97,7 +181,11 @@ void emitNavigationEvent(
     std::string url;
     std::string title;
     bool tlsVerified = false;
+    bool canGoBack = false;
+    bool canGoForward = false;
     if (browser) {
+        canGoBack = browser->CanGoBack();
+        canGoForward = browser->CanGoForward();
         if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
             url = frame->GetURL().ToString();
         }
@@ -131,6 +219,8 @@ void emitNavigationEvent(
         ev.progress = progress;
         ev.tls_verified = tlsVerified;
         ev.error_text = errorText.empty() ? nullptr : errorText.c_str();
+        ev.can_go_back = canGoBack;
+        ev.can_go_forward = canGoForward;
         cbCopy.on_navigation_state(cbCopy.user_data, &ev);
     }
 }
@@ -299,9 +389,212 @@ public:
         emitNavigationEvent(state_, browser, NOKIA_CHROMIUM_LOAD_LOADED, 100, "");
     }
 
+    bool OnConsoleMessage(
+        CefRefPtr<CefBrowser> browser,
+        cef_log_severity_t,
+        const CefString& message,
+        const CefString&,
+        int
+    ) override {
+        if (!state_) return false;
+        const std::string msg = message.ToString();
+        if (msg.rfind(kBridgePrefix, 0) != 0) return false;
+        const std::string body = msg.substr(std::strlen(kBridgePrefix));
+        const size_t sep = body.find(':');
+        if (sep == std::string::npos) return true;
+        const std::string kind = body.substr(0, sep);
+        const std::string payload = body.substr(sep + 1);
+
+        NokiaChromiumHostCallbacksV1 cbCopy{};
+        int32_t tabId = 1;
+        {
+            std::lock_guard<std::mutex> lock(state_->mu);
+            tabId = resolveTabIdLocked(*state_, browser);
+            cbCopy = state_->callbacks;
+        }
+        if (kind == "FOCUS" && cbCopy.on_focus_nodes_json) {
+            cbCopy.on_focus_nodes_json(cbCopy.user_data, tabId, payload.c_str());
+        } else if (kind == "HOVER" && cbCopy.on_pointer_hover_json) {
+            cbCopy.on_pointer_hover_json(cbCopy.user_data, tabId, payload.c_str());
+        } else if (kind == "SEL" && cbCopy.on_selection_read) {
+            cbCopy.on_selection_read(cbCopy.user_data, tabId, payload.c_str());
+        } else if (kind == "EDIT" && cbCopy.on_editable_activated) {
+            // Format: <type>\t<label>\t<value>
+            const size_t t1 = payload.find('\t');
+            const size_t t2 = (t1 == std::string::npos) ? std::string::npos : payload.find('\t', t1 + 1);
+            const std::string htmlType = (t1 == std::string::npos) ? "text" : payload.substr(0, t1);
+            const std::string label = (t1 == std::string::npos) ? "Text"
+                : (t2 == std::string::npos ? payload.substr(t1 + 1) : payload.substr(t1 + 1, t2 - t1 - 1));
+            const std::string value = (t2 == std::string::npos) ? "" : payload.substr(t2 + 1);
+            cbCopy.on_editable_activated(cbCopy.user_data, tabId, label.c_str(), value.c_str(), htmlType.c_str());
+        }
+        return true;
+    }
+
 private:
     NokiaCefWrapperState* state_;
     IMPLEMENT_REFCOUNTING(NokiaCefDisplayHandler);
+};
+
+class NokiaCefDownloadHandler final : public CefDownloadHandler {
+public:
+    explicit NokiaCefDownloadHandler(NokiaCefWrapperState* state) : state_(state) {}
+
+    bool OnBeforeDownload(
+        CefRefPtr<CefBrowser> browser,
+        CefRefPtr<CefDownloadItem> downloadItem,
+        const CefString& suggestedName,
+        CefRefPtr<CefBeforeDownloadCallback> callback
+    ) override {
+        if (!state_ || !downloadItem || !callback) return false;
+        const std::string url = downloadItem->GetURL().ToString();
+        const std::string mime = downloadItem->GetMimeType().ToString();
+        const std::string rawName = suggestedName.ToString();
+        const std::string fileName = rawName.empty() ? guessNameFromUrl(url, mime) : sanitizeFileName(rawName);
+        const int64_t totalBytes = downloadItem->GetTotalBytes();
+
+        NokiaChromiumHostCallbacksV1 cbCopy{};
+        int32_t tabId = 1;
+        std::string referer;
+        std::string destPath;
+        {
+            std::lock_guard<std::mutex> lock(state_->mu);
+            tabId = resolveTabIdLocked(*state_, browser);
+            referer = state_->tabMeta[tabId].first;
+            cbCopy = state_->callbacks;
+            if (!state_->downloadDir.empty()) {
+                destPath = state_->downloadDir;
+                if (destPath.back() != '/' && destPath.back() != '\\') destPath.push_back('/');
+                destPath += fileName;
+            }
+        }
+        // Always treat .jar/.jad and normal files as download-only; manual install from Downloads / File Manager.
+        if (cbCopy.on_download_requested) {
+            cbCopy.on_download_requested(
+                cbCopy.user_data,
+                tabId,
+                fileName.c_str(),
+                url.c_str(),
+                mime.c_str(),
+                totalBytes,
+                referer.c_str()
+            );
+        }
+        if (!destPath.empty()) {
+            callback->Continue(destPath, false);
+        }
+        return true;
+    }
+
+    void OnDownloadUpdated(
+        CefRefPtr<CefBrowser>,
+        CefRefPtr<CefDownloadItem>,
+        CefRefPtr<CefDownloadItemCallback>
+    ) override {
+        // Strictly download-only: never auto-install .jar/.jad packages upon completion.
+    }
+
+private:
+    NokiaCefWrapperState* state_;
+    IMPLEMENT_REFCOUNTING(NokiaCefDownloadHandler);
+};
+
+class NokiaCefRequestHandler final : public CefRequestHandler {
+public:
+    explicit NokiaCefRequestHandler(NokiaCefWrapperState* state) : state_(state) {}
+
+    bool OnBeforeBrowse(
+        CefRefPtr<CefBrowser> browser,
+        CefRefPtr<CefFrame> frame,
+        CefRefPtr<CefRequest> request,
+        bool,
+        bool
+    ) override {
+        if (!state_ || !frame || !frame->IsMain() || !request) return false;
+        const std::string url = request->GetURL().ToString();
+        if (!isJ2mePackagePath(url)) return false;
+        const std::string mime = pathEndsWithIgnoreCase(url, ".jad")
+            ? "text/vnd.sun.j2me.app-descriptor"
+            : "application/java-archive";
+        const std::string fileName = guessNameFromUrl(url, mime);
+        NokiaChromiumHostCallbacksV1 cbCopy{};
+        int32_t tabId = 1;
+        std::string referer;
+        {
+            std::lock_guard<std::mutex> lock(state_->mu);
+            tabId = resolveTabIdLocked(*state_, browser);
+            referer = state_->tabMeta[tabId].first;
+            cbCopy = state_->callbacks;
+        }
+        if (cbCopy.on_download_requested) {
+            cbCopy.on_download_requested(
+                cbCopy.user_data,
+                tabId,
+                fileName.c_str(),
+                url.c_str(),
+                mime.c_str(),
+                0,
+                referer.c_str()
+            );
+            return true;
+        }
+        return false;
+    }
+
+    bool OnCertificateError(
+        CefRefPtr<CefBrowser> browser,
+        cef_errorcode_t certError,
+        const CefString&,
+        CefRefPtr<CefSSLInfo>,
+        CefRefPtr<CefCallback> callback
+    ) override {
+        if (callback) callback->Cancel();
+        emitNavigationEvent(
+            state_,
+            browser,
+            NOKIA_CHROMIUM_LOAD_FAILED,
+            0,
+            "TLS certificate error (" + std::to_string(static_cast<int>(certError)) + ")"
+        );
+        return false;
+    }
+
+private:
+    NokiaCefWrapperState* state_;
+    IMPLEMENT_REFCOUNTING(NokiaCefRequestHandler);
+};
+
+class NokiaCefLifeSpanHandler final : public CefLifeSpanHandler {
+public:
+    explicit NokiaCefLifeSpanHandler(NokiaCefWrapperState*) {}
+
+    bool OnBeforePopup(
+        CefRefPtr<CefBrowser> browser,
+        CefRefPtr<CefFrame>,
+#if defined(CEF_VERSION_MAJOR) && CEF_VERSION_MAJOR >= 131
+        int,
+#endif
+        const CefString& targetUrl,
+        const CefString&,
+        WindowOpenDisposition,
+        bool,
+        const CefPopupFeatures&,
+        CefWindowInfo&,
+        CefRefPtr<CefClient>&,
+        CefBrowserSettings&,
+        CefRefPtr<CefDictionaryValue>&,
+        bool*
+    ) override {
+        if (browser && !targetUrl.empty()) {
+            if (CefRefPtr<CefFrame> mainFrame = browser->GetMainFrame()) {
+                mainFrame->LoadURL(targetUrl);
+            }
+        }
+        return true;
+    }
+
+private:
+    IMPLEMENT_REFCOUNTING(NokiaCefLifeSpanHandler);
 };
 
 class NokiaCefClient final : public CefClient {
@@ -309,24 +602,25 @@ public:
     explicit NokiaCefClient(NokiaCefWrapperState* state)
         : renderHandler_(new NokiaCefRenderHandler(state)),
           loadHandler_(new NokiaCefLoadHandler(state)),
-          displayHandler_(new NokiaCefDisplayHandler(state)) {}
+          displayHandler_(new NokiaCefDisplayHandler(state)),
+          downloadHandler_(new NokiaCefDownloadHandler(state)),
+          requestHandler_(new NokiaCefRequestHandler(state)),
+          lifeSpanHandler_(new NokiaCefLifeSpanHandler(state)) {}
 
-    CefRefPtr<CefRenderHandler> GetRenderHandler() override {
-        return renderHandler_;
-    }
-
-    CefRefPtr<CefLoadHandler> GetLoadHandler() override {
-        return loadHandler_;
-    }
-
-    CefRefPtr<CefDisplayHandler> GetDisplayHandler() override {
-        return displayHandler_;
-    }
+    CefRefPtr<CefRenderHandler> GetRenderHandler() override { return renderHandler_; }
+    CefRefPtr<CefLoadHandler> GetLoadHandler() override { return loadHandler_; }
+    CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return displayHandler_; }
+    CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloadHandler_; }
+    CefRefPtr<CefRequestHandler> GetRequestHandler() override { return requestHandler_; }
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return lifeSpanHandler_; }
 
 private:
     CefRefPtr<NokiaCefRenderHandler> renderHandler_;
     CefRefPtr<NokiaCefLoadHandler> loadHandler_;
     CefRefPtr<NokiaCefDisplayHandler> displayHandler_;
+    CefRefPtr<NokiaCefDownloadHandler> downloadHandler_;
+    CefRefPtr<NokiaCefRequestHandler> requestHandler_;
+    CefRefPtr<NokiaCefLifeSpanHandler> lifeSpanHandler_;
     IMPLEMENT_REFCOUNTING(NokiaCefClient);
 };
 
@@ -378,6 +672,9 @@ bool api_initialize(void* ctx, const NokiaChromiumConfigV1* cfg) {
         CefSettings settings;
         settings.windowless_rendering_enabled = true;
         settings.no_sandbox = false;
+        if (cfg->user_agent != nullptr && cfg->user_agent[0] != '\0') {
+            CefString(&settings.user_agent).FromString(cfg->user_agent);
+        }
         CefRefPtr<NokiaCefApp> app(new NokiaCefApp());
         if (!CefInitialize(mainArgs, settings, app, nullptr)) {
             g_cefInitCount.fetch_sub(1, std::memory_order_acq_rel);
@@ -420,6 +717,7 @@ bool api_initialize(void* ctx, const NokiaChromiumConfigV1* cfg) {
     s->jsEnabled = cfg->js_enabled;
     s->imagesEnabled = cfg->images_enabled;
     s->zoomPercent = cfg->zoom_percent;
+    s->userAgent = (cfg->user_agent != nullptr) ? cfg->user_agent : "";
     s->ownsCefInit = didCefInit || s->ownsCefInit;
     s->initialized = true;
     return true;
@@ -561,6 +859,9 @@ void api_apply_settings(void* ctx, const NokiaChromiumConfigV1* cfg) {
         s->jsEnabled = cfg->js_enabled;
         s->imagesEnabled = cfg->images_enabled;
         s->zoomPercent = cfg->zoom_percent;
+        if (cfg->user_agent != nullptr && cfg->user_agent[0] != '\0') {
+            s->userAgent = cfg->user_agent;
+        }
         browser = resolveBrowserLocked(*s, s->activeTabId);
     }
     if (browser) {
@@ -825,9 +1126,148 @@ void api_scroll_to_edge(void* ctx, int32_t tabId, bool bottom) {
     }
 }
 
+void api_scan_focus_nodes(void* ctx, int32_t tabId) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s) return;
+    CefRefPtr<CefBrowser> browser;
+    bool jsEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        browser = resolveBrowserLocked(*s, tabId);
+    }
+    if (!browser || !jsEnabled) return;
+    if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
+        static constexpr const char* kJsScan =
+            "(function(){var vw=Math.max(window.innerWidth||1,1),vh=Math.max(window.innerHeight||1,1);"
+            "var els=document.querySelectorAll('a[href],button,input,textarea,select,[role=button],[role=link]');"
+            "var out=[],id=1;for(var i=0;i<els.length&&out.length<48;i++){var el=els[i],r=el.getBoundingClientRect();"
+            "if(r.width<4||r.height<4||r.bottom<0||r.top>vh)continue;"
+            "var tag=(el.tagName||'').toUpperCase(),type=(el.getAttribute('type')||'').toLowerCase();"
+            "var edit=(tag==='TEXTAREA'||el.isContentEditable||(tag==='INPUT'&&type!=='submit'&&type!=='button'&&type!=='checkbox'&&type!=='radio'&&type!=='hidden'));"
+            "var label=(el.innerText||el.value||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.getAttribute('title')||'').trim().slice(0,48);"
+            "var href=(el.href||el.getAttribute('href')||'').slice(0,240);"
+            "out.push({id:id++,tag:tag,label:label,href:href,x:Math.max(0,Math.min(1,r.left/vw)),y:Math.max(0,Math.min(1,r.top/vh)),w:Math.max(0,Math.min(1,r.width/vw)),h:Math.max(0,Math.min(1,r.height/vh)),edit:edit});}"
+            "console.log('__NOKIA_OS__:FOCUS:'+JSON.stringify(out));})();";
+        frame->ExecuteJavaScript(kJsScan, frame->GetURL(), 0);
+    }
+}
+
+void api_inspect_at_pointer(void* ctx, int32_t tabId, float normX, float normY) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s) return;
+    CefRefPtr<CefBrowser> browser;
+    bool jsEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        browser = resolveBrowserLocked(*s, tabId);
+    }
+    if (!browser || !jsEnabled) return;
+    if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
+        const float cx = std::clamp(normX, 0.0f, 1.0f);
+        const float cy = std::clamp(normY, 0.0f, 1.0f);
+        const std::string js =
+            "(function(){var x=Math.round((window.innerWidth||1)*" + std::to_string(cx) +
+            "),y=Math.round((window.innerHeight||1)*" + std::to_string(cy) +
+            ");var el=document.elementFromPoint(x,y);if(!el){console.log('__NOKIA_OS__:HOVER:{}');return;}"
+            "var node=el.closest('a,button,input,textarea,select,[role=button],[role=link]')||el;"
+            "var r=node.getBoundingClientRect(),vw=Math.max(window.innerWidth||1,1),vh=Math.max(window.innerHeight||1,1);"
+            "var tag=(node.tagName||'').toUpperCase(),type=(node.getAttribute('type')||'').toLowerCase();"
+            "var edit=(tag==='TEXTAREA'||node.isContentEditable||(tag==='INPUT'&&type!=='submit'&&type!=='button'&&type!=='checkbox'&&type!=='radio'&&type!=='hidden'));"
+            "var inter=(edit||tag==='A'||tag==='BUTTON'||tag==='SELECT'||node.getAttribute('role')==='button'||node.getAttribute('role')==='link'||typeof node.onclick==='function');"
+            "console.log('__NOKIA_OS__:HOVER:'+JSON.stringify({tag:tag,label:(node.innerText||node.value||node.getAttribute('placeholder')||node.getAttribute('aria-label')||'').trim().slice(0,48),href:(node.href||node.getAttribute('href')||'').slice(0,240),edit:edit,inter:inter,x:Math.max(0,Math.min(1,r.left/vw)),y:Math.max(0,Math.min(1,r.top/vh)),w:Math.max(0,Math.min(1,r.width/vw)),h:Math.max(0,Math.min(1,r.height/vh))}));})();";
+        frame->ExecuteJavaScript(js, frame->GetURL(), 0);
+    }
+}
+
 void api_activate_node(void* ctx, int32_t tabId, int32_t, float normX, float normY) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s) return;
+    CefRefPtr<CefBrowser> browser;
+    bool jsEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        browser = resolveBrowserLocked(*s, tabId);
+    }
+    if (!browser) return;
+    if (jsEnabled) {
+        if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
+            const float cx = std::clamp(normX, 0.0f, 1.0f);
+            const float cy = std::clamp(normY, 0.0f, 1.0f);
+            const std::string js =
+                "(function(){var x=Math.round((window.innerWidth||1)*" + std::to_string(cx) +
+                "),y=Math.round((window.innerHeight||1)*" + std::to_string(cy) +
+                ");var el=document.elementFromPoint(x,y);if(!el)return;"
+                "var node=el.closest('a,button,input,textarea,select,[role=button],[role=link]')||el;"
+                "var tag=(node.tagName||'').toUpperCase(),type=(node.getAttribute('type')||'text').toLowerCase();"
+                "var edit=(tag==='TEXTAREA'||node.isContentEditable||(tag==='INPUT'&&type!=='submit'&&type!=='button'&&type!=='checkbox'&&type!=='radio'&&type!=='hidden'));"
+                "if(edit){node.focus();var lbl=(node.getAttribute('aria-label')||node.getAttribute('placeholder')||node.getAttribute('name')||'Text').replace(/[\\t\\r\\n]/g,' ').slice(0,40);"
+                "var val=(node.value!=null?String(node.value):(node.innerText||'')).replace(/[\\t\\r\\n]/g,' ').slice(0,500);"
+                "console.log('__NOKIA_OS__:EDIT:'+type+'\\t'+lbl+'\\t'+val);}else{node.click();}})();";
+            frame->ExecuteJavaScript(js, frame->GetURL(), 0);
+            return;
+        }
+    }
     api_send_pointer_event(ctx, tabId, normX, normY, NOKIA_CHROMIUM_POINTER_DOWN);
     api_send_pointer_event(ctx, tabId, normX, normY, NOKIA_CHROMIUM_POINTER_UP);
+}
+
+void api_inject_text(void* ctx, int32_t tabId, const char* text, bool replaceAll) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s || !text) return;
+    CefRefPtr<CefBrowser> browser;
+    bool jsEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        browser = resolveBrowserLocked(*s, tabId);
+    }
+    if (!browser || !jsEnabled) return;
+    if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
+        const std::string quoted = jsonQuoteString(text);
+        const std::string rep = replaceAll ? "true" : "false";
+        const std::string js =
+            "(function(){var el=document.activeElement;if(!el)return;var tag=(el.tagName||'').toUpperCase();var txt=" +
+            quoted +
+            ";if(tag==='INPUT'||tag==='TEXTAREA'){if(" + rep +
+            "||typeof el.selectionStart!=='number'||typeof el.selectionEnd!=='number'){el.value=txt;}"
+            "else{var s=el.selectionStart,e=el.selectionEnd,v=el.value||'';el.value=v.slice(0,s)+txt+v.slice(e);"
+            "var c=s+txt.length;try{el.setSelectionRange(c,c);}catch(_){}}"
+            "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}"
+            "else if(el.isContentEditable){if(" + rep + "){el.innerText=txt;}else if(document.execCommand){document.execCommand('insertText',false,txt);}"
+            "else{el.innerText=(el.innerText||'')+txt;}el.dispatchEvent(new Event('input',{bubbles:true}));}})();";
+        frame->ExecuteJavaScript(js, frame->GetURL(), 0);
+    }
+}
+
+void api_read_selection(void* ctx, int32_t tabId) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s) return;
+    CefRefPtr<CefBrowser> browser;
+    bool jsEnabled = true;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        browser = resolveBrowserLocked(*s, tabId);
+    }
+    if (!browser || !jsEnabled) return;
+    if (CefRefPtr<CefFrame> frame = browser->GetMainFrame()) {
+        static constexpr const char* kJsSel =
+            "(function(){var el=document.activeElement;var sel='';"
+            "if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')&&typeof el.selectionStart==='number'&&typeof el.selectionEnd==='number'&&el.selectionEnd>el.selectionStart){"
+            "sel=(el.value||'').slice(el.selectionStart,el.selectionEnd);}else if(window.getSelection){sel=window.getSelection().toString();}"
+            "console.log('__NOKIA_OS__:SEL:'+sel);})();";
+        frame->ExecuteJavaScript(kJsSel, frame->GetURL(), 0);
+    }
+}
+
+void api_set_download_dir(void* ctx, const char* downloadDirPath) {
+    auto* s = static_cast<NokiaCefWrapperState*>(ctx);
+    if (!s) return;
+    std::lock_guard<std::mutex> lock(s->mu);
+    s->downloadDir = downloadDirPath ? downloadDirPath : "";
 }
 
 void api_set_zoom_percent(void* ctx, int32_t tabId, int32_t zoomPercent, int32_t) {
@@ -882,7 +1322,12 @@ const NokiaChromiumApiTable kCefApiTable = {
     api_scroll_to_edge,
     api_activate_node,
     api_set_zoom_percent,
-    api_set_app_profile
+    api_set_app_profile,
+    api_scan_focus_nodes,
+    api_inspect_at_pointer,
+    api_inject_text,
+    api_read_selection,
+    api_set_download_dir
 };
 
 }

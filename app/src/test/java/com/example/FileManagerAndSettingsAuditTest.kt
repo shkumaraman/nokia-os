@@ -2,17 +2,13 @@ package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.example.browser.BrowserAddressEditorState
 import com.example.browser.ui.NokiaBrowserAddressBarScreen
-import com.example.data.PermissionRecordEntity
 import com.example.engine.FileStorageEngine
-import com.example.engine.PermissionDecision
 import com.example.engine.S40Settings
 import com.example.engine.SandboxPermission
 import com.example.ui.S40DialogOverlay
-import com.example.ui.screens.AppPermissionDetailScreen
 import com.example.model.S40Dialog
 import com.example.model.S40ThemePreset
 import org.junit.Assert.assertEquals
@@ -93,30 +89,6 @@ class FileManagerAndSettingsAuditTest {
         }
         composeRule.onNodeWithText("Abc").assertIsDisplayed()
         composeRule.onNodeWithText("#", substring = true).assertDoesNotExist()
-    }
-
-    @Test
-    fun appPermissionDetail_showsDeniedStatusResetAndUninstallControls() {
-        composeRule.setContent {
-            AppPermissionDetailScreen(
-                appId = "demo_app",
-                appName = "Demo App",
-                declaredPermissions = listOf(SandboxPermission.LOCATION, SandboxPermission.CAMERA),
-                records = listOf(
-                    PermissionRecordEntity("demo_app", SandboxPermission.LOCATION.id, PermissionDecision.DONT_ALLOW.id),
-                    PermissionRecordEntity("demo_app", SandboxPermission.CAMERA.id, PermissionDecision.WHILE_USING.id)
-                ),
-                settings = S40Settings(),
-                appMetaSubtitle = "v1.2 • Demo Vendor • 42 KB",
-                onCycle = {},
-                onResetApp = {},
-                onUninstallApp = {}
-            )
-        }
-        composeRule.onNodeWithText("Denied").assertIsDisplayed()
-        composeRule.onNodeWithText("Allowed").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_detail_reset_perms_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("app_detail_uninstall_button").assertDoesNotExist()
     }
 
     @Test

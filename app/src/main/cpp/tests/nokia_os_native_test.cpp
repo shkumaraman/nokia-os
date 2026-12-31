@@ -16,6 +16,7 @@
 #include "../core/NokiaGpuEngine.hpp"
 #include "../core/NokiaJvmGlesBinding.hpp"
 #include "../core/NokiaFontEngine.hpp"
+#include "../core/NokiaGpos.hpp"
 #include "../hal/nokia_platform_services.h"
 
 #include <cassert>
@@ -262,7 +263,23 @@ int main() {
     assert(!nokia::NokiaMailService::isValidEmailAddress("not-an-email"));
     assert(nokia::NokiaMailService::isValidSmtpHost("smtp.example.com"));
     assert(!nokia::NokiaMailService::isValidSmtpHost("https://smtp.example.com"));
+    assert(nokia::NokiaMailService::isValidSmtpHost("192.168.1.10"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("999999999999999.1.1.1"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("256.1.1.1"));
+    assert(nokia::NokiaMailService::isValidSmtpHost("[::1]"));
+    assert(nokia::NokiaMailService::isValidSmtpHost("[2001:db8::1]"));
+    assert(nokia::NokiaMailService::isValidSmtpHost("[::ffff:192.0.2.1]"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("[:.]"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("[:::::]"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("[1::2::3]"));
+    assert(!nokia::NokiaMailService::isValidSmtpHost("[12345::1]"));
     assert(nokia::NokiaMailService::sanitizeHeaderValue("Hi\r\nBcc: evil@x.com") == "Hi  Bcc: evil@x.com");
+    assert(nokia::NokiaMailService::sanitizeHeaderValue("A\tB\x07" "C\x7F" "D") == "A B C D");
+    const std::string utf8Mail = nokia::NokiaMailService::buildRfc5322Message(
+        "a@example.com", "अमन", "b@example.com", "नमस्ते", "Body", ""
+    );
+    assert(utf8Mail.find("From: =?UTF-8?B?") != std::string::npos);
+    assert(utf8Mail.find("Subject: =?UTF-8?B?") != std::string::npos);
     assert(nokia::NokiaMailService::dotStuffBody(".dotline\nplain\r\n..double") == "..dotline\r\nplain\r\n...double");
     assert(nokia::NokiaMailService::parseSmtpReplyCode("250-PIPELINING") == 250);
     assert(nokia::NokiaMailService::isSmtpMultiLineContinuation("250-PIPELINING"));
@@ -768,13 +785,21 @@ int main() {
     assert(nokia::NokiaOsCore::mediaClassifyKind("movie.mkv", "", "Others") == NOKIA_MEDIA_VIDEO);
     assert(nokia::NokiaOsCore::mediaClassifyKind("memo.amr", "", "Recordings") == NOKIA_MEDIA_AUDIO);
 
-    // Keypad bindings: tap Left/Right skips in Music & seeks in Video; HOLD Left/Right seeks in BOTH!
+    // Keypad bindings: tap Left/Right skips in Music & seeks in Video; HOLD Left/Right seeks & UP/DOWN adjust volume in BOTH!
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::PREV_ITEM);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_RIGHT, false, false) == nokia::MediaKeyAction::NEXT_ITEM);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, true, false) == nokia::MediaKeyAction::SEEK_BACK);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_RIGHT, true, true) == nokia::MediaKeyAction::SEEK_FORWARD);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_UP, false, false) == nokia::MediaKeyAction::VOLUME_UP);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_DOWN, false, false) == nokia::MediaKeyAction::VOLUME_DOWN);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_UP, true, true) == nokia::MediaKeyAction::VOLUME_UP);
+    assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_DOWN, true, true) == nokia::MediaKeyAction::VOLUME_DOWN);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::SEEK_BACK);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_RIGHT, true, true) == nokia::MediaKeyAction::SEEK_FORWARD);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_UP, false, false) == nokia::MediaKeyAction::VOLUME_UP);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_DOWN, false, false) == nokia::MediaKeyAction::VOLUME_DOWN);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_UP, true, true) == nokia::MediaKeyAction::VOLUME_UP);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_DOWN, true, true) == nokia::MediaKeyAction::VOLUME_DOWN);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_STAR, false, false) == nokia::MediaKeyAction::TOGGLE_MUTE);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_HASH, false, false) == nokia::MediaKeyAction::RESTART);
     assert(nokia::NokiaOsCore::mediaSeekDeltaForKey(true, false) == 5000ULL);
@@ -1151,6 +1176,155 @@ int main() {
 
         // OpenGL ES version probe returns non-empty live string or explicit "Unavailable"
         assert(!core.gpuOpenGlVersion().empty());
+
+        // BiDi: LTR paragraph with embedded RTL keeps LTR base direction and reverses only RTL word
+        auto& fontEng = NokiaFontEngine::instance();
+        const auto mixedShaped = fontEng.shapeText("Name: \xD8\xA7\xD8\xB1\xD8\xAF\xD9\x88", 16, false);
+        assert(mixedShaped.size() == 10u);
+        assert(mixedShaped[0].codepoint == 'N' && mixedShaped[4].codepoint == ':');
+        assert(mixedShaped[6].codepoint != 0x0627u); // reversed Arabic word
+
+        // BiDi: bracket mirroring covers (), {}, <>, «» in RTL paragraphs
+        const auto mirrored = fontEng.shapeText("(\xD8\xA7) {\xD8\xA7} <\xD8\xA7> \xC2\xAB\xD8\xA7\xC2\xBB", 16, true);
+        assert(!mirrored.empty());
+        assert(mirrored[0].codepoint == 0x00ABu); // mirrored from »
+
+        // OpenType GPOS: SinglePos (1), PairPos kern (2), MarkToBase (4), MarkToMark (6), plus truncated safety
+        auto pushU16 = [](std::vector<uint8_t>& b, uint16_t v) {
+            b.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+            b.push_back(static_cast<uint8_t>(v & 0xFFu));
+        };
+        auto pushS16 = [&](std::vector<uint8_t>& b, int16_t v) { pushU16(b, static_cast<uint16_t>(v)); };
+        auto pushU32 = [](std::vector<uint8_t>& b, uint32_t v) {
+            b.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+            b.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+            b.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+            b.push_back(static_cast<uint8_t>(v & 0xFFu));
+        };
+        auto patchU16 = [](std::vector<uint8_t>& b, size_t off, uint16_t v) {
+            b[off] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
+            b[off + 1u] = static_cast<uint8_t>(v & 0xFFu);
+        };
+        auto makeCov1 = [&](std::vector<uint8_t>& b, std::initializer_list<uint16_t> gs) {
+            const size_t start = b.size();
+            pushU16(b, 1u);
+            pushU16(b, static_cast<uint16_t>(gs.size()));
+            for (uint16_t g : gs) pushU16(b, g);
+            return start;
+        };
+        auto makeAnchor = [&](std::vector<uint8_t>& b, int16_t x, int16_t y) {
+            const size_t start = b.size();
+            pushU16(b, 1u);
+            pushS16(b, x);
+            pushS16(b, y);
+            return start;
+        };
+
+        std::vector<uint8_t> gpos;
+        pushU16(gpos, 1u); pushU16(gpos, 0u); // major, minor
+        pushU16(gpos, 0u); // scriptListOff
+        const size_t flPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t llPtr = gpos.size(); pushU16(gpos, 0u);
+
+        // FeatureList: kern->lookup 0, mark->lookup 1, mkmk->lookup 2
+        const size_t flOff = gpos.size(); patchU16(gpos, flPtr, static_cast<uint16_t>(flOff));
+        pushU16(gpos, 3u);
+        auto pushTag = [&](const char* t) { for (int k = 0; k < 4; ++k) gpos.push_back(static_cast<uint8_t>(t[k])); };
+        pushTag("kern"); const size_t f0Ptr = gpos.size(); pushU16(gpos, 0u);
+        pushTag("mark"); const size_t f1Ptr = gpos.size(); pushU16(gpos, 0u);
+        pushTag("mkmk"); const size_t f2Ptr = gpos.size(); pushU16(gpos, 0u);
+        auto writeFeat = [&](size_t ptr, uint16_t lookupIdx) {
+            const size_t fo = gpos.size(); patchU16(gpos, ptr, static_cast<uint16_t>(fo - flOff));
+            pushU16(gpos, 0u); pushU16(gpos, 1u); pushU16(gpos, lookupIdx);
+        };
+        writeFeat(f0Ptr, 0u); writeFeat(f1Ptr, 1u); writeFeat(f2Ptr, 2u);
+
+        // LookupList
+        const size_t llOff = gpos.size(); patchU16(gpos, llPtr, static_cast<uint16_t>(llOff));
+        pushU16(gpos, 3u);
+        const size_t l0Ptr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l1Ptr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l2Ptr = gpos.size(); pushU16(gpos, 0u);
+
+        // Lookup 0: PairPos fmt1 (glyph 10 + glyph 11 -> xAdv1 = -40)
+        const size_t l0Off = gpos.size(); patchU16(gpos, l0Ptr, static_cast<uint16_t>(l0Off - llOff));
+        pushU16(gpos, 2u); pushU16(gpos, 0x0008u); pushU16(gpos, 1u); // IGNORE_MARKS
+        const size_t l0sPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l0sOff = gpos.size(); patchU16(gpos, l0sPtr, static_cast<uint16_t>(l0sOff - l0Off));
+        pushU16(gpos, 1u);
+        const size_t l0cPtr = gpos.size(); pushU16(gpos, 0u);
+        pushU16(gpos, 0x0004u); pushU16(gpos, 0u); pushU16(gpos, 1u);
+        const size_t psPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l0cOff = makeCov1(gpos, {10u}); patchU16(gpos, l0cPtr, static_cast<uint16_t>(l0cOff - l0sOff));
+        const size_t psOff = gpos.size(); patchU16(gpos, psPtr, static_cast<uint16_t>(psOff - l0sOff));
+        pushU16(gpos, 1u); pushU16(gpos, 11u); pushS16(gpos, -40);
+
+        // Lookup 1: MarkToBase (mark 20 attaches to base 10: baseAnchor(250, 500), markAnchor(50, 400))
+        const size_t l1Off = gpos.size(); patchU16(gpos, l1Ptr, static_cast<uint16_t>(l1Off - llOff));
+        pushU16(gpos, 4u); pushU16(gpos, 0u); pushU16(gpos, 1u);
+        const size_t l1sPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l1sOff = gpos.size(); patchU16(gpos, l1sPtr, static_cast<uint16_t>(l1sOff - l1Off));
+        pushU16(gpos, 1u);
+        const size_t mcPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t bcPtr = gpos.size(); pushU16(gpos, 0u);
+        pushU16(gpos, 1u);
+        const size_t maPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t baPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, mcPtr, static_cast<uint16_t>(makeCov1(gpos, {20u}) - l1sOff));
+        patchU16(gpos, bcPtr, static_cast<uint16_t>(makeCov1(gpos, {10u}) - l1sOff));
+        const size_t maOff = gpos.size(); patchU16(gpos, maPtr, static_cast<uint16_t>(maOff - l1sOff));
+        pushU16(gpos, 1u); pushU16(gpos, 0u); const size_t mAncPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, mAncPtr, static_cast<uint16_t>(makeAnchor(gpos, 50, 400) - maOff));
+        const size_t baOff = gpos.size(); patchU16(gpos, baPtr, static_cast<uint16_t>(baOff - l1sOff));
+        pushU16(gpos, 1u); const size_t bAncPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, bAncPtr, static_cast<uint16_t>(makeAnchor(gpos, 250, 500) - baOff));
+
+        // Lookup 2: MarkToMark (mark 21 stacks above mark 20: m2Anchor(50, 520), m1Anchor(50, 420))
+        const size_t l2Off = gpos.size(); patchU16(gpos, l2Ptr, static_cast<uint16_t>(l2Off - llOff));
+        pushU16(gpos, 6u); pushU16(gpos, 0u); pushU16(gpos, 1u);
+        const size_t l2sPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t l2sOff = gpos.size(); patchU16(gpos, l2sPtr, static_cast<uint16_t>(l2sOff - l2Off));
+        pushU16(gpos, 1u);
+        const size_t m1cPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t m2cPtr = gpos.size(); pushU16(gpos, 0u);
+        pushU16(gpos, 1u);
+        const size_t m1aPtr = gpos.size(); pushU16(gpos, 0u);
+        const size_t m2aPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, m1cPtr, static_cast<uint16_t>(makeCov1(gpos, {21u}) - l2sOff));
+        patchU16(gpos, m2cPtr, static_cast<uint16_t>(makeCov1(gpos, {20u}) - l2sOff));
+        const size_t m1aOff = gpos.size(); patchU16(gpos, m1aPtr, static_cast<uint16_t>(m1aOff - l2sOff));
+        pushU16(gpos, 1u); pushU16(gpos, 0u); const size_t m1AncPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, m1AncPtr, static_cast<uint16_t>(makeAnchor(gpos, 50, 420) - m1aOff));
+        const size_t m2aOff = gpos.size(); patchU16(gpos, m2aPtr, static_cast<uint16_t>(m2aOff - l2sOff));
+        pushU16(gpos, 1u); const size_t m2AncPtr = gpos.size(); pushU16(gpos, 0u);
+        patchU16(gpos, m2AncPtr, static_cast<uint16_t>(makeAnchor(gpos, 50, 520) - m2aOff));
+
+        // Wrap in minimal SFNT container
+        std::vector<uint8_t> sfnt;
+        pushU32(sfnt, 0x00010000u);
+        pushU16(sfnt, 1u); pushU16(sfnt, 16u); pushU16(sfnt, 0u); pushU16(sfnt, 0u);
+        pushTag("GPOS"); pushU32(sfnt, 0u); pushU32(sfnt, 28u); pushU32(sfnt, static_cast<uint32_t>(gpos.size()));
+        sfnt.insert(sfnt.end(), gpos.begin(), gpos.end());
+
+        nokia::NokiaGposTable gposTbl;
+        assert(gposTbl.parseFromFont(sfnt.data(), sfnt.size()));
+        assert(gposTbl.lookupCount() == 3u);
+        std::vector<nokia::GposOffset> offs;
+        gposTbl.apply({10u, 20u, 21u, 11u}, {500.0f, 0.0f, 0.0f, 400.0f}, {0u, 1u, 1u, 0u}, false, offs);
+        assert(offs.size() == 4u);
+        assert(std::fabs(offs[0].xAdvance - (-40.0f)) < 0.01f); // PairPos kern ignores marks between 10 and 11
+        assert(std::fabs(offs[1].yPlacement - 100.0f) < 0.01f);  // MarkToBase: 500 - 400 = +100
+        assert(std::fabs(offs[1].xPlacement - (-260.0f)) < 0.01f); // (0+250-50) - (500-40) = -260
+        assert(std::fabs(offs[2].yPlacement - 200.0f) < 0.01f);  // MarkToMark chained: 100 + (520 - 420) = +200
+
+        // RTL visual order: reversed {11, 10} matches logical PairPos (10, 11) -> xAdvance applied to glyph 10 at index 1
+        std::vector<nokia::GposOffset> rtlOffs;
+        gposTbl.apply({11u, 10u}, {400.0f, 500.0f}, {0u, 0u}, true, rtlOffs);
+        assert(std::fabs(rtlOffs[1].xAdvance - (-40.0f)) < 0.01f);
+
+        // Truncated GPOS table must fail safely without crashing
+        nokia::NokiaGposTable badGpos;
+        assert(!badGpos.parseFromFont(sfnt.data(), 40u));
     }
 
     // 9. Pure C++20 26-language UI string table & 26-language multi-tap keypad layouts

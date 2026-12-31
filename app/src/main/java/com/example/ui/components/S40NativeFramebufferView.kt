@@ -134,6 +134,8 @@ fun S40NativeFramebufferView(
     onCalcEquals: () -> Unit = {},
     onSelectCalDay: (Int) -> Unit = {},
     onActivateMode3Row: ((Int) -> Unit)? = null,
+    onMusicAction: ((String) -> Unit)? = null,
+    onMusicSeekFraction: ((Float) -> Unit)? = null,
     onTapScreen: (() -> Unit)? = null,
     onUserActivity: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -257,6 +259,8 @@ fun S40NativeFramebufferView(
     val latestOnCalcEquals by rememberUpdatedState(onCalcEquals)
     val latestOnSelectCalDay by rememberUpdatedState(onSelectCalDay)
     val latestOnActivateMode3Row by rememberUpdatedState(onActivateMode3Row)
+    val latestOnMusicAction by rememberUpdatedState(onMusicAction)
+    val latestOnMusicSeekFraction by rememberUpdatedState(onMusicSeekFraction)
     val latestOnTapScreen by rememberUpdatedState(onTapScreen)
     val latestOnUserActivity by rememberUpdatedState(onUserActivity)
 
@@ -284,13 +288,13 @@ fun S40NativeFramebufferView(
                             val sel = latestContextSelected.coerceIn(0, count - 1)
                             val maxVis = kotlin.math.min(5, count)
                             val rowH = 64f
-                            val hdrH = 56f
-                            val cardH = hdrH + maxVis * rowH + 14f
+                            val padY = 10f
+                            val cardH = maxVis * rowH + padY * 2f
                             val cardW = 370f
                             val cardX = 14f
                             val cardY = kotlin.math.max(54f, botY - cardH - 10f)
                             if (fx in cardX..(cardX + cardW) && fy in cardY..(cardY + cardH)) {
-                                val listStartY = cardY + hdrH + 6f
+                                val listStartY = cardY + padY
                                 if (fy >= listStartY) {
                                     var first = 0
                                     if (sel >= maxVis) first = sel - maxVis + 1
@@ -371,6 +375,36 @@ fun S40NativeFramebufferView(
                                     if (slot in 0 until maxVis && idx in 0 until count) {
                                         if (idx == sel) latestOnKey(S40Key.SELECT) else latestOnSelect(idx)
                                     }
+                                }
+                            }
+                            return@detectTapGestures
+                        }
+
+                        // Modern Music Player direct touch controls (seekbar + 5 transport icons)
+                        if (p.mode == 3 && p.headerTitle == "Music player") {
+                            val sidePad = 20f
+                            val pbW = fbWidth - sidePad * 2f
+                            if (fy in (topY + 260f)..(topY + 308f) && fx in (sidePad - 8f)..(fbWidth - sidePad + 8f)) {
+                                val frac = ((fx - sidePad) / pbW).coerceIn(0f, 1f)
+                                latestOnMusicSeekFraction?.invoke(frac)
+                                return@detectTapGestures
+                            }
+                            val ctrlCy = botY - 52f
+                            if (fy in (ctrlCy - 40f)..(ctrlCy + 40f)) {
+                                val cx = fbWidth * 0.5f
+                                val outerStep = 158f
+                                val innerStep = 86f
+                                val action = when {
+                                    kotlin.math.abs(fx - (cx - outerStep)) <= 36f -> "shuffle"
+                                    kotlin.math.abs(fx - (cx - innerStep)) <= 34f -> "prev"
+                                    kotlin.math.abs(fx - cx) <= 42f -> "play_pause"
+                                    kotlin.math.abs(fx - (cx + innerStep)) <= 34f -> "next"
+                                    kotlin.math.abs(fx - (cx + outerStep)) <= 36f -> "repeat"
+                                    else -> null
+                                }
+                                if (action != null) {
+                                    latestOnMusicAction?.invoke(action)
+                                    return@detectTapGestures
                                 }
                             }
                             return@detectTapGestures

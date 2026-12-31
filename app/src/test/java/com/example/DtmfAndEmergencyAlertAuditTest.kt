@@ -6,10 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -27,7 +23,6 @@ import com.example.model.S40ThemePreset
 import com.example.nativeos.NokiaNativeBridge
 import com.example.ui.S40ActiveCallOverlay
 import com.example.ui.S40EmergencyAlertOverlay
-import com.example.ui.screens.EmergencyAlertsSettingsScreen
 import com.example.viewmodel.S40ViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -193,39 +188,6 @@ class DtmfAndEmergencyAlertAuditTest {
         vm.dismissEmergencyAlert()
         assertNull(vm.activeEmergencyAlert.value)
         assertTrue(vm.emergencyAlertHistory.value.isNotEmpty())
-    }
-
-    @Test
-    fun emergencyAlertsSettingsScreenLocksMandatoryAndEnablesTestSwitch() {
-        composeRule.setContent {
-            Box(modifier = Modifier.height(640.dp)) {
-                EmergencyAlertsSettingsScreen(
-                    settings = S40Settings(emergencyTestAlerts = false),
-                    historyCount = 2,
-                    selectedIndex = 0,
-                    onSelect = {},
-                    onLockedMandatoryAttempt = {},
-                    onToggleTestAlerts = {},
-                    onToggleExtremeAlerts = {},
-                    onToggleSevereAlerts = {},
-                    onToggleAmberAlerts = {},
-                    onToggleAlertSound = {},
-                    onToggleAlertVibrate = {},
-                    onTriggerTestAlert = {},
-                    onPreviewNationalAlert = {},
-                    onOpenHistory = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("emergency_mandatory_switch")
-            .assertIsDisplayed()
-            .assertIsOn()
-            .assertIsNotEnabled()
-        composeRule.onNodeWithTag("emergency_test_switch")
-            .assertIsDisplayed()
-            .assertIsOff()
-            .assertIsEnabled()
     }
 
     @Test

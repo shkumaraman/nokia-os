@@ -51,6 +51,7 @@ add_library(nokia_os_core STATIC
     core/NokiaUiEngine.cpp
     core/NokiaFramebufferRenderer.cpp
     core/NokiaFontEngine.cpp
+    core/NokiaGpos.cpp
     core/NokiaFbIcons.cpp
     core/NokiaJvmCore.cpp
     core/NokiaJvmInterpreter.cpp
@@ -207,7 +208,12 @@ if(NOT ANDROID)
             ${NOKIA_CEF_ROOT}
         )
         find_library(cef-lib cef PATHS "${NOKIA_CEF_ROOT}/Release" "${NOKIA_CEF_ROOT}/Debug" "${NOKIA_CEF_ROOT}/lib")
-        find_library(cef-wrapper-lib cef_dll_wrapper PATHS "${NOKIA_CEF_ROOT}/build/libcef_dll_wrapper" "${NOKIA_CEF_ROOT}/Release" "${NOKIA_CEF_ROOT}/lib")
+        find_library(cef-wrapper-lib cef_dll_wrapper PATHS
+            "${NOKIA_CEF_ROOT}/build/libcef_dll"
+            "${NOKIA_CEF_ROOT}/build/libcef_dll_wrapper"
+            "${NOKIA_CEF_ROOT}/Release"
+            "${NOKIA_CEF_ROOT}/lib"
+        )
         target_link_libraries(nokia_chromium_content PRIVATE nokia_hal nokia_compiler_warnings)
         if(cef-wrapper-lib)
             target_link_libraries(nokia_chromium_content PRIVATE ${cef-wrapper-lib})
@@ -215,6 +221,10 @@ if(NOT ANDROID)
         if(cef-lib)
             target_link_libraries(nokia_chromium_content PRIVATE ${cef-lib})
         endif()
+        set_target_properties(nokia_chromium_content PROPERTIES
+            BUILD_RPATH "$ORIGIN"
+            INSTALL_RPATH "$ORIGIN"
+        )
     endif()
 
     include(CTest)

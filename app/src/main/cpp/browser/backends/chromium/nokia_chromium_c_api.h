@@ -43,6 +43,7 @@ typedef struct NokiaChromiumConfigV1 {
     int32_t zoom_percent;
     int32_t text_scale_percent;
     const char* switches_csv; /* Comma-separated Chromium switches from ChromiumMemoryPolicy */
+    const char* user_agent;   /* Optional custom User-Agent string (null/empty = Chromium default) */
 } NokiaChromiumConfigV1;
 
 typedef struct NokiaChromiumNavigationEventV1 {
@@ -53,6 +54,8 @@ typedef struct NokiaChromiumNavigationEventV1 {
     int32_t progress;   /* 0..100 */
     bool tls_verified;
     const char* error_text;
+    bool can_go_back;
+    bool can_go_forward;
 } NokiaChromiumNavigationEventV1;
 
 /**
@@ -63,6 +66,27 @@ typedef struct NokiaChromiumHostCallbacksV1 {
     void* user_data;
     void (*on_navigation_state)(void* user_data, const NokiaChromiumNavigationEventV1* event);
     void (*on_frame_ready)(void* user_data, int32_t tab_id, int32_t width_px, int32_t height_px);
+    /* Optional DOM, IME, selection & download hooks (all null-checked by wrapper) */
+    void (*on_focus_nodes_json)(void* user_data, int32_t tab_id, const char* nodes_json);
+    void (*on_pointer_hover_json)(void* user_data, int32_t tab_id, const char* hover_json);
+    void (*on_editable_activated)(
+        void* user_data,
+        int32_t tab_id,
+        const char* field_label,
+        const char* initial_value,
+        const char* html_input_type
+    );
+    void (*on_selection_read)(void* user_data, int32_t tab_id, const char* selected_text);
+    /* Download-only notification: host saves normal/.jar/.jad files for manual install only. */
+    void (*on_download_requested)(
+        void* user_data,
+        int32_t tab_id,
+        const char* file_name,
+        const char* url,
+        const char* mime_type,
+        int64_t total_bytes,
+        const char* referer
+    );
 } NokiaChromiumHostCallbacksV1;
 
 typedef struct NokiaChromiumApiTable {
@@ -107,6 +131,13 @@ typedef struct NokiaChromiumApiTable {
     void (*activate_node)(void* ctx, int32_t tab_id, int32_t node_id, float norm_x, float norm_y);
     void (*set_zoom_percent)(void* ctx, int32_t tab_id, int32_t zoom_percent, int32_t text_scale_percent);
     void (*set_app_profile)(void* ctx, int32_t profile_id);
+
+    /* Optional DOM focus, pointer hover, IME text injection, selection & download directory hooks */
+    void (*scan_focus_nodes)(void* ctx, int32_t tab_id);
+    void (*inspect_at_pointer)(void* ctx, int32_t tab_id, float norm_x, float norm_y);
+    void (*inject_text)(void* ctx, int32_t tab_id, const char* text, bool replace_all);
+    void (*read_selection)(void* ctx, int32_t tab_id);
+    void (*set_download_dir)(void* ctx, const char* download_dir_path);
 } NokiaChromiumApiTable;
 
 typedef bool (*NokiaChromiumGetApiV1Fn)(const NokiaChromiumApiTable** out_table);

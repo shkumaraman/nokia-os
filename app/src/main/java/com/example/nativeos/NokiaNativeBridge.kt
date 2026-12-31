@@ -2012,7 +2012,11 @@ object NokiaNativeBridge {
             t.contains("sensor") || t.contains("accelerometer") || t.contains("gyro") -> 11
             t.contains("vibrat") -> 12
             t.contains("pushregistry") || t.contains("notification") -> 13
-            t.contains("media") || t.contains("player") -> 14
+            t.contains("media") || t.contains("player") ||
+                t.contains("image") || t.contains("photo") ||
+                t.contains("video") || t.contains("audio") ||
+                t.contains("gallery") || t.contains("music") ||
+                t.contains("recording") -> 14
             t.contains("rms") || t.contains("app_storage") || t.contains("recordstore") -> 15
             else -> -1
         }
@@ -3757,7 +3761,7 @@ object NokiaNativeBridge {
         var itemCount: Int = 0
     )
 
-    private val defaultMainMenuVisibleCount = 15
+    private val defaultMainMenuVisibleCount = 18
     private val jvmMainMenuRoutes = listOf(
         "messaging_home",
         "mail_home",
@@ -3774,6 +3778,9 @@ object NokiaNativeBridge {
         "camera_app",
         "web_home",
         "settings_home",
+        "music_player",
+        "fm_radio",
+        "voice_recorder",
         "sim_services"
     )
 
@@ -3941,7 +3948,7 @@ object NokiaNativeBridge {
         "equalizer_settings" -> UiSoftkeys("Select", "Apply", "Back")
         "alarm_clock", "to_do_list" -> UiSoftkeys("Options", "Toggle", "Back")
         "note_edit" -> UiSoftkeys("Options", "Save", "Back")
-        "calculator" -> UiSoftkeys("Options", "=", "Clear")
+        "calculator" -> UiSoftkeys("Options", "=", "Back")
         "countdown_timer", "stopwatch" -> UiSoftkeys("Options", "Start", "Back")
         "j2me_runner" -> UiSoftkeys("Options", "Action", "Pause")
         "j2me_installer" -> UiSoftkeys("Options", "Install", "Back")
