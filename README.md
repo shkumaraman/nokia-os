@@ -64,6 +64,30 @@ MIDlet-Permissions: javax.microedition.io.Connector.http
 
 Only `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, and optional runtime `CAMERA` (no broad storage/media permissions).
 
+## Current Limitations
+
+- **Android Host Layer Required (Not a Bare-Metal OS):** Hardware/media surfaces (CameraX, `VideoView`/`MediaPlayer`, Image Viewer/Editor/Slideshow, WebView), Boot/Recovery overlays, IME text-input dialogs, system sheets (`Permission`, `DualSim`, `Usb`, `Share`, `SymbolPicker`, `Install`, `EmergencyAlert`), Room DB, `OkHttp` SMTP, and audio/vibration/storage bridges still run on the Android host layer.
+- **J2ME Compatibility & Host Callbacks:** While bytecode runs in pure C++20 `NokiaJvmInterpreter` (`libnokia_os.so`), `.jar` archive parsing, MIDP host callbacks, RMS storage, and non-`Canvas` LCDUI `LOADING` / `Form` / `List` drawing (`renderLoadingFrame()`, `renderLcduiScreen()` in `MidletVmEngine.kt`) remain on the Kotlin/Android host. Some complex commercial JARs may depend on unimplemented vendor extensions (e.g., M3G 3D, Bluetooth OBEX, raw socket/SMS connectors) or hit step-budget limits.
+- **C++ Framebuffer Text Rendering:** `NokiaFramebufferRenderer` uses a 5×7 bitmap font with UTF-8 → ASCII transliteration. Native Devanagari/Indic and RTL scripts (`ks`, `sd`, `ur`) display natively in Android IME dialogs and system sheets, not as shaped glyphs inside the C++ framebuffer itself.
+- **Browser Backend:** The Chromium Content API backend behind `IBrowserEngine` requires a separate prebuilt Chromium SDK (`app/src/main/cpp/browser/backends/chromium/BUILD_CHROMIUM.md`). On Android, browsing runs on WebView with controlled `evaluateJavascript` gated by `BrowserClipboardPolicy`.
+- **Host/Device Verification Gaps:** Linux CTest binaries (`nokia_os_native_test`, `nokia_browser_native_test`), Wayland/X11/D-Bus embedded Linux hosts, and hardware-dependent features (live Dual SIM carrier calls, cellular WEA broadcasts CH 4370–4380, Bluetooth, physical TalkBack/TTS) are not exercised in Android-only CI/build containers.
+- **Test-Only Scaffolding:** `JvmInterpreter.kt` and `S40TestScreenStubs.kt` remain strictly under `app/src/test/` for local Robolectric tests (never shipped on real devices), and `NokiaNativeBridge` retains host-side fallback logic only when `libnokia_os.so` is absent in JVM tests.
+
+## Roadmap
+
+- **J2ME Native Rendering & API Coverage**
+  - Move LCDUI `LOADING`, `Form`, `List`, and `Alert` rendering from Kotlin `Canvas` (`MidletVmEngine.kt`) into C++20 `NokiaFramebufferRenderer`.
+  - Expand CLDC 1.1 / MIDP 2.0, `javax.microedition.lcdui.game`, and Nokia UI API coverage with faster bytecode dispatch/caching.
+  - Add clearer diagnostics for unsupported MIDlet APIs and per-app memory/step telemetry.
+- **Native Unicode, Indic & RTL Framebuffer Typography**
+  - Replace ASCII transliteration in `NokiaFramebufferRenderer` with a compact UTF-8 glyph atlas and shaping support for all 22 Indian languages and RTL scripts (`ks`, `sd`, `ur`).
+- **Native Linux & Chromium Content Backend**
+  - Integrate prebuilt Chromium Content API builds for Android and embedded Linux (`arm64`, `arm32`, `riscv64`).
+  - Add host Linux CMake/CTest execution to CI and complete framebuffer/DRM, keypad evdev, and D-Bus platform drivers in `app/src/main/cpp/platform/linux/`.
+- **Hardware Validation & UI Consolidation**
+  - Migrate remaining non-hardware system sheets toward `NokiaUiEngine` / `NokiaFramebufferRenderer` where IME is not required.
+  - Verify live Dual SIM routing, carrier WEA emergency alerts, CameraX capture, Bluetooth sharing, and TalkBack/TTS on physical devices.
+
 ## Building & Testing
 
 ```bash
