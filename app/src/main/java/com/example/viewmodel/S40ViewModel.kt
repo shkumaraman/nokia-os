@@ -8919,8 +8919,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val vp = NokiaNativeBridge.resolveViewport(targetW, targetH, curMode)
                     j2meRuntime.onViewportChanged(vp)
                 })
-                add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
-                add(ContextOption("resume", "Resume") { j2meRuntime.resumeApp() })
+                val snap = j2meRuntime.snapshot.value
+                val vmUi = j2meRuntime.vmUiState.value
+                val isNativeDemo = appId == "native_sdk_preview" || snap.midletClass == "NativeDisplayMidlet"
+                val hasActiveSession = (isNativeDemo && snap.state != MidletState.DESTROYED && snap.state != MidletState.IDLE) ||
+                    j2meRuntime.isRealJarVmActive
+                if (hasActiveSession) {
+                    val isPaused = snap.state == MidletState.PAUSED || vmUi.paused
+                    if (isPaused) {
+                        add(ContextOption("resume", "Resume") { j2meRuntime.resumeApp() })
+                    } else {
+                        add(ContextOption("pause", "Pause") { j2meRuntime.pauseApp() })
+                    }
+                }
                 if (appId != "native_sdk_preview") {
                     add(ContextOption("perms", "Permissions") { navigateTo(S40Screen.AppPermissionDetail(appId)) })
                 }

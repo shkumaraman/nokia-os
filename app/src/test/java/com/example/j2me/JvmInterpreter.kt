@@ -283,7 +283,13 @@ class JvmInterpreter(
                     0x50 -> { val v = JvmConvert.toLong(pop()); val i = JvmConvert.toInt(pop()); (pop() as LongArray)[i] = v }
                     0x51 -> { val v = JvmConvert.toFloat(pop()); val i = JvmConvert.toInt(pop()); (pop() as FloatArray)[i] = v }
                     0x52 -> { val v = JvmConvert.toDouble(pop()); val i = JvmConvert.toInt(pop()); (pop() as DoubleArray)[i] = v }
-                    0x53 -> { @Suppress("UNCHECKED_CAST") val v = pop(); val i = JvmConvert.toInt(pop()); (pop() as Array<Any?>)[i] = v }
+                    0x53 -> {
+                        val v = pop()
+                        val i = JvmConvert.toInt(pop())
+                        @Suppress("UNCHECKED_CAST")
+                        val arr = pop() as Array<Any?>
+                        arr[i] = v
+                    }
                     0x54 -> {
                         val v = JvmConvert.toInt(pop())
                         val i = JvmConvert.toInt(pop())

@@ -19,10 +19,10 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
 │  • Room SQLite DB (`S40Database` / `S40Repository`)                │
 │  • Drivers: CameraX, MediaPlayer/VideoView, AudioTrack, OkHttp     │
 │    SMTP TLS, Radio HTTP, TTS, ClipboardManager                     │
-│  • `S40ViewModel` (UI navigation/dialog orchestration & JVM fallback)│
+│  • `S40ViewModel` (UI navigation & dialog orchestration)           │
 └─────────────────────────┬──────────────────────────────────────────┘
                           │ JNI (`NokiaNativeBridge`, `NokiaBrowserFacade`,
-                          │      `NativeJvmEngine`) → `libnokia_os.so`
+                          │      `NativeJvmEngine` in `JvmRuntimeEngine.kt`) → `libnokia_os.so`
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ C++20 OS Core & UI Renderer (`app/src/main/cpp/core/` & `browser/`)│
 │  • `NokiaFramebufferRenderer` + `NokiaFbIcons` + `NokiaUiEngine`:  │
@@ -77,7 +77,7 @@ This document describes the architecture of **Nokia OS (Series 40)** across its 
   - Dedicated Android platform & hardware surfaces where native Android views/engines are required: `S40BootOverlay` / `S40RecoveryScreen`, `CameraViewfinderScreen` (CameraX), `NokiaVideoPlayerScreen` (VideoView/MediaPlayer), `FileDetailScreen` / `ImageEditorScreen` / `SlideshowScreen`, and `NokiaWebViewportScreen` (WebView)
   - IME text-input dialogs (`S40DialogOverlay` when `isInput == true`) and system sheets (`S40PermissionPromptOverlay`, `S40DualSimPickerOverlay`, `S40UsbPromptOverlay`, `S40ShareSheetOverlay`, `S40SymbolPickerOverlay`, `S40InstallOverlay`, `S40EmergencyAlertOverlay`, `S40ProgressOverlay`)
   - Mutually exclusive softkey gating (`showSoftkeyBar` requires `!isScreenSaverActive && !useCppFramebuffer`, and `S40NativeFramebufferView` hides its bottom softkey touch overlay when `payload.mode == 6`), ensuring no softkey bar appears on Always-on Display or alongside the C++20 framebuffer bar
-  - Room SQLite local storage (`S40Database` / `S40Repository`), platform I/O drivers (`OkHttp` SMTP, `AudioTrack`, `TextToSpeech`/`AccessibilityManager`, `ClipboardManager`), and no Compose/VM fallback on Android hardware (`S40ScreenSaverOverlay`, `S40AlarmRingingOverlay`, `J2meRunnerScreen`, `renderFallbackError`, and Android-device `JvmInterpreter` fallback removed so any failure surfaces directly in Nokia C++20 OS).
+  - Room SQLite local storage (`S40Database` / `S40Repository`), platform I/O drivers (`OkHttp` SMTP, `AudioTrack`, `TextToSpeech`/`AccessibilityManager`, `ClipboardManager`), and no Compose/VM fallback on Android hardware (`S40ScreenSaverOverlay`, `S40AlarmRingingOverlay`, `J2meRunnerScreen`, and `renderFallbackError` removed; `JvmInterpreter.kt` and `S40TestScreenStubs.kt` live strictly under `app/src/test/`). Any VM or `libnokia_os.so` failure surfaces directly as an explicit `VM ERROR`.
 
 ## 3. Softkey, Keypad & Caret Conventions
 

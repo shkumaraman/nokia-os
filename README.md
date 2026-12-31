@@ -46,7 +46,7 @@ See [docs/ARCHITECTURE_INTERACTION.md](docs/ARCHITECTURE_INTERACTION.md) for det
 
 ## J2ME (`.jar` / `.jad`) Runtime & Sandbox
 
-Live `.jar` / `.jad` bytecode runs in **pure C++20 `NokiaJvmInterpreter`** (`libnokia_os.so` via `nokia_jvm_jni_bridge.cpp` + `NativeJvmEngine.kt`) with no Kotlin/Compose fallback on Android hardware, composited directly by **`NokiaFramebufferRenderer` (`mode=7`)** with thread-safe class init, cooperative step-budget resets, `java/lang/Class` refs, `String`/object/array receiver marshaling, array write-back, and explicit Nokia OS `VM ERROR` (`mode=3`) reporting. Pressing **End** inside a game opens an **`Exit game?`** sheet (**L = Cancel**, **R = Exit**).
+Live `.jar` / `.jad` bytecode runs in **pure C++20 `NokiaJvmInterpreter`** (`libnokia_os.so` via `nokia_jvm_jni_bridge.cpp` + `NativeJvmEngine` in `JvmRuntimeEngine.kt`) with no Kotlin/Compose fallback on Android hardware, composited directly by **`NokiaFramebufferRenderer` (`mode=7`)** with thread-safe class init, cooperative step-budget resets, `java/lang/Class` refs, `String`/object/array receiver marshaling, array write-back, and explicit Nokia OS `VM ERROR` (`mode=3`) reporting. Pressing **End** inside a game opens an **`Exit game?`** sheet (**L = Cancel**, **R = Exit**).
 
 **Default-deny sandbox (`NokiaPermissionService`):**
 - Undeclared capabilities are blocked silently without prompting.

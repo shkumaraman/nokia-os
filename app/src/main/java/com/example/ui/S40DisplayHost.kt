@@ -4285,6 +4285,31 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         )
                                     }
                                 }
+                                is S40Screen.J2meRunner -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0xFF060B10))
+                                            .padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = "VM ERROR",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = j2meVmUi.errorText
+                                                ?: "Nokia C++20 OS native library (libnokia_os.so) is unavailable.",
+                                            fontSize = 12.sp,
+                                            color = Color.White,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                    }
+                                }
                                 else -> Unit
                             }
                         }

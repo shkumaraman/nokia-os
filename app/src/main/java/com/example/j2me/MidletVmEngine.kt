@@ -554,12 +554,9 @@ class MidletVmEngine(
             stop()
         } catch (t: Throwable) {
             if (t !is JvmExecutionLimitException) {
-                _uiState.value = _uiState.value.copy(statusText = "Err: ${t.message?.take(28) ?: t.javaClass.simpleName}")
+                reportVmError("${t.javaClass.simpleName}: ${t.message ?: "VM execution failed"}")
             } else {
-                _uiState.value = _uiState.value.copy(
-                    errorText = t.message,
-                    statusText = "VM step limit"
-                )
+                reportVmError(t.message ?: "VM step limit exceeded")
             }
         }
     }
