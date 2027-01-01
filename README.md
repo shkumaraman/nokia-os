@@ -49,7 +49,7 @@ Only `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE
 - **Carrier MMS / MMSC Transport**: Both Android (`onTelSendMms`) and Linux (`linux_tel_send_mms`) return an explicit unsupported/`false` status when no privileged default-SMS role or carrier MMSC APN configuration is present.
 - **Linux HAL Runtime Tools**: `nokia_hal_linux.c` delegates telephony, media, TLS mail, radio directory, GPS, share, and TTS to standard Linux utilities/daemons (`mmcli`, `ffmpeg`/`ffplay`/`mpv`, `openssl`, `curl`, `gpsd`, `bluetoothctl`, `nmcli`, `xdg-open`, `espeak-ng`); missing devices or daemons degrade cleanly to `"Unavailable"` / error states.
 - **Android 10+ Non-Privileged IMEI Restriction**: Standard non-system Android apps cannot read hardware IMEI on Android 10+ (`SecurityException` on `TelephonyManager.getImei()`), in which case `*#06#` and `Device info` display `"Unavailable"` rather than inventing a synthetic ID.
-- **Linux WPE WebKit Runtime**: `libnokia_wpe_webkit.so` requires `libwpewebkit-2.0-dev` (or `1.1`), `libwpebackend-fdo-1.0-dev`, `libwayland-dev`, and `libglib2.0-dev`; see `app/src/main/cpp/browser/backends/wpe/BUILD_WPE.md`.
+- **Linux WPE WebKit Runtime**: `libnokia_wpe_webkit.so` requires `libwpewebkit-2.0-dev`, `libwpebackend-fdo-1.0-dev`, `libwayland-dev`, and `libglib2.0-dev` (packaged natively on Debian Trixie/Sid; CI uses a `debian:trixie` container); see `app/src/main/cpp/browser/backends/wpe/BUILD_WPE.md`.
 - **CI & Hardware QA**: Host glibc Linux CTest (`nokia_os_native_test`, `nokia_browser_native_test`) runs in `.github/workflows/linux-test.yml`; physical SIM/calls/SMS/WEA, camera, BT RF, FM tuner, USB gadget, and GPS require real hardware.
 
 ## Building & Testing

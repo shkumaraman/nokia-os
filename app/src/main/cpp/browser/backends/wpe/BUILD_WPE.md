@@ -2,13 +2,15 @@
 
 Linux browser engine for Nokia S40 OS (`nokia_os_runner` / `libnokia_os_linux.so`). Built for 512 MB–1 GB embedded Linux targets with low RAM/flash footprint, fast cold start, and native Wayland/FDO SHM offscreen compositing.
 
-## Ubuntu / Debian Build
+## Debian Trixie / Sid Build
+
+> Note: `libwpewebkit-2.0-dev` and `libwpebackend-fdo-1.0-dev` ship natively on **Debian Trixie/Sid** (used by `.github/workflows/linux-test.yml`). Ubuntu dropped `wpewebkit` from default apt repositories.
 
 ```bash
 bash scripts/fetch_and_build_wpe_linux.sh build-linux-wpe
 ```
 
-Or manually:
+Or manually (Debian Trixie/Sid):
 
 ```bash
 sudo apt-get update

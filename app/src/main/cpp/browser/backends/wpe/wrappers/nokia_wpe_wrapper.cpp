@@ -99,9 +99,7 @@ struct WpeWrapperState {
     GMainLoop* mainLoop = nullptr;
     std::thread loopThread;
     WebKitWebContext* webCtx = nullptr;
-#if defined(NOKIA_WPE_API_2_0)
     WebKitNetworkSession* netSession = nullptr;
-#endif
     std::map<int32_t, std::unique_ptr<WpeTabState>> tabs;
     std::atomic<bool> stopping{false};
 };
@@ -391,9 +389,7 @@ void ensureTabOnLoop(WpeWrapperState* s, int32_t tabId) {
         WEBKIT_TYPE_WEB_VIEW,
         "backend", wkBackend,
         "web-context", s->webCtx,
-#if defined(NOKIA_WPE_API_2_0)
         "network-session", s->netSession,
-#endif
         nullptr
     ));
     if (!tab->webView) {
@@ -466,11 +462,7 @@ void apiDestroy(void* ctx) {
 }
 
 const char* apiVersionString(void*) {
-#if defined(NOKIA_WPE_API_2_0)
     return "WPE WebKit 2.0 (FDO SHM Offscreen)";
-#else
-    return "WPE WebKit (FDO SHM Offscreen)";
-#endif
 }
 
 void apiSetCallbacks(void* ctx, const NokiaWpeHostCallbacksV1* callbacks) {
@@ -503,7 +495,6 @@ bool apiInitialize(void* ctx, const NokiaWpeConfigV1* config) {
             g_main_context_push_thread_default(s->mainCtx);
             s->webCtx = webkit_web_context_new();
             webkit_web_context_set_cache_model(s->webCtx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
-#if defined(NOKIA_WPE_API_2_0)
             s->netSession = webkit_network_session_new_ephemeral();
             webkit_network_session_set_tls_errors_policy(s->netSession, WEBKIT_TLS_ERRORS_POLICY_FAIL);
             g_signal_connect(s->netSession, "download-started", G_CALLBACK(onDownloadStarted), s);
@@ -511,10 +502,6 @@ bool apiInitialize(void* ctx, const NokiaWpeConfigV1* config) {
             if (cm) {
                 webkit_cookie_manager_set_accept_policy(cm, s->cookiesEnabled ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY : WEBKIT_COOKIE_POLICY_ACCEPT_NEVER);
             }
-#else
-            g_signal_connect(s->webCtx, "download-started", G_CALLBACK(onDownloadStarted), s);
-            webkit_web_context_set_tls_errors_policy(s->webCtx, WEBKIT_TLS_ERRORS_POLICY_FAIL);
-#endif
             ready.set_value(true);
             if (!s->stopping.load()) {
                 g_main_loop_run(s->mainLoop);
@@ -525,9 +512,7 @@ bool apiInitialize(void* ctx, const NokiaWpeConfigV1* config) {
                 ids.push_back(id);
             }
             for (int32_t id : ids) destroyTabOnLoop(s, id);
-#if defined(NOKIA_WPE_API_2_0)
             if (s->netSession) { g_object_unref(s->netSession); s->netSession = nullptr; }
-#endif
             if (s->webCtx) { g_object_unref(s->webCtx); s->webCtx = nullptr; }
             g_main_context_pop_thread_default(s->mainCtx);
         });
@@ -603,16 +588,12 @@ void apiApplySettings(void* ctx, const NokiaWpeConfigV1* config) {
         if (config->user_agent) s->userAgent = config->user_agent;
     }
     postToLoop(s, [s, cookiesEnabled]() {
-#if defined(NOKIA_WPE_API_2_0)
         if (s->netSession) {
             WebKitCookieManager* cm = webkit_network_session_get_cookie_manager(s->netSession);
             if (cm) {
                 webkit_cookie_manager_set_accept_policy(cm, cookiesEnabled ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY : WEBKIT_COOKIE_POLICY_ACCEPT_NEVER);
             }
         }
-#else
-        (void)cookiesEnabled;
-#endif
         for (auto& [id, tab] : s->tabs) {
             (void)id;
             applySettingsToView(s, tab->webView);
@@ -624,18 +605,12 @@ void apiApplyMemoryPressure(void* ctx, int32_t level) {
     auto* s = static_cast<WpeWrapperState*>(ctx);
     if (!s || level < 2) return;
     postToLoop(s, [s]() {
-#if defined(NOKIA_WPE_API_2_0)
         if (s->netSession) {
             WebKitWebsiteDataManager* dm = webkit_network_session_get_website_data_manager(s->netSession);
             if (dm) {
                 webkit_website_data_manager_clear(dm, WEBKIT_WEBSITE_DATA_MEMORY_CACHE, 0, nullptr, nullptr, nullptr);
             }
         }
-#else
-        if (s->webCtx) {
-            webkit_web_context_clear_cache(s->webCtx);
-        }
-#endif
         std::vector<int32_t> drop;
         const int32_t curActive = s->activeTabId.load();
         for (const auto& [id, tab] : s->tabs) {
@@ -650,18 +625,12 @@ void apiClearBrowsingData(void* ctx) {
     auto* s = static_cast<WpeWrapperState*>(ctx);
     if (!s) return;
     postToLoop(s, [s]() {
-#if defined(NOKIA_WPE_API_2_0)
         if (s->netSession) {
             WebKitWebsiteDataManager* dm = webkit_network_session_get_website_data_manager(s->netSession);
             if (dm) {
                 webkit_website_data_manager_clear(dm, WEBKIT_WEBSITE_DATA_ALL, 0, nullptr, nullptr, nullptr);
             }
         }
-#else
-        if (s->webCtx) {
-            webkit_web_context_clear_cache(s->webCtx);
-        }
-#endif
     });
 }
 

@@ -20,10 +20,10 @@ if command -v apt-get >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 || -x "$(command -v
   ${SUDO} apt-get update
   ${SUDO} apt-get install -y --no-install-recommends \
     cmake ninja-build g++ pkg-config \
-    libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev || \
-  ${SUDO} apt-get install -y --no-install-recommends \
-    cmake ninja-build g++ pkg-config \
-    libwpewebkit-1.1-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev
+    libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev || {
+      echo "ERROR: libwpewebkit-2.0-dev is unavailable in this distro's apt repos (use Debian Trixie/Sid)." >&2
+      exit 1
+    }
 fi
 
 cmake -S "${REPO_ROOT}/app/src/main/cpp" -B "${BUILD_DIR}" -G Ninja \

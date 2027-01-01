@@ -225,33 +225,16 @@ if(NOT ANDROID)
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
             pkg_check_modules(WPE_WEBKIT_2_0 QUIET IMPORTED_TARGET wpe-webkit-2.0)
-            if(WPE_WEBKIT_2_0_FOUND)
-                set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_2_0)
-                set(NOKIA_WPE_IS_API_2_0 ON)
-            else()
-                pkg_check_modules(WPE_WEBKIT_1_1 QUIET IMPORTED_TARGET wpe-webkit-1.1)
-                if(WPE_WEBKIT_1_1_FOUND)
-                    set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_1_1)
-                else()
-                    pkg_check_modules(WPE_WEBKIT_1_0 QUIET IMPORTED_TARGET wpe-webkit-1.0)
-                    if(WPE_WEBKIT_1_0_FOUND)
-                        set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_1_0)
-                    endif()
-                endif()
-            endif()
             pkg_check_modules(WPE_FDO QUIET IMPORTED_TARGET wpebackend-fdo-1.0)
             pkg_check_modules(WPE_CORE QUIET IMPORTED_TARGET wpe-1.0)
             pkg_check_modules(WPE_WL QUIET IMPORTED_TARGET wayland-server)
             pkg_check_modules(WPE_GLIB QUIET IMPORTED_TARGET glib-2.0)
 
-            if(NOKIA_WPE_WEBKIT_PKG AND WPE_FDO_FOUND AND WPE_CORE_FOUND AND WPE_WL_FOUND AND WPE_GLIB_FOUND)
+            if(WPE_WEBKIT_2_0_FOUND AND WPE_FDO_FOUND AND WPE_CORE_FOUND AND WPE_WL_FOUND AND WPE_GLIB_FOUND)
                 add_library(nokia_wpe_webkit SHARED
                     browser/backends/wpe/wrappers/nokia_wpe_wrapper.cpp
                 )
-                target_compile_definitions(nokia_wpe_webkit PRIVATE NOKIA_HAS_WPE_WEBKIT=1)
-                if(NOKIA_WPE_IS_API_2_0)
-                    target_compile_definitions(nokia_wpe_webkit PRIVATE NOKIA_WPE_API_2_0=1)
-                endif()
+                target_compile_definitions(nokia_wpe_webkit PRIVATE NOKIA_HAS_WPE_WEBKIT=1 NOKIA_WPE_API_2_0=1)
                 target_compile_features(nokia_wpe_webkit PRIVATE cxx_std_20)
                 set_target_properties(nokia_wpe_webkit PROPERTIES
                     CXX_STANDARD_REQUIRED ON
@@ -266,7 +249,7 @@ if(NOT ANDROID)
                 target_link_libraries(nokia_wpe_webkit PRIVATE
                     nokia_hal
                     nokia_compiler_warnings
-                    ${NOKIA_WPE_WEBKIT_PKG}
+                    PkgConfig::WPE_WEBKIT_2_0
                     PkgConfig::WPE_FDO
                     PkgConfig::WPE_CORE
                     PkgConfig::WPE_WL

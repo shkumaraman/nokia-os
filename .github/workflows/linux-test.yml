@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ libegl1-mesa-dev libgles2-mesa-dev
+            cmake ninja-build g++ libegl-dev libgles-dev
 
       - name: Configure Linux Mesa GLES 3.0 build
         run: >
@@ -65,6 +65,8 @@ jobs:
   wpe-webkit-linux:
     name: WPE WebKit + libnokia_wpe_webkit.so + CTest
     runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
 
     steps:
       - name: Checkout repository
@@ -72,13 +74,12 @@ jobs:
 
       - name: Install build tools and WPE WebKit headers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ pkg-config \
-            libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev || \
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ pkg-config \
-            libwpewebkit-1.1-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build g++ pkg-config \
+            libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev \
+            libegl-dev libgles-dev
 
       - name: Configure Linux WPE WebKit build
         run: >
