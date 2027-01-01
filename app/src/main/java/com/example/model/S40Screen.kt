@@ -166,9 +166,9 @@ sealed class S40Screen(
     data class AlarmRepeatDays(val alarmId: Long) : S40Screen("Repeat days", "Options", "Toggle", "Back")
     data object CalendarMonth : S40Screen("Calendar", "Options", "Open", "Back")
     data object ToDoList : S40Screen("To-do list", "Options", "Toggle", "Back")
-    data object NotesList : S40Screen("Notes", "Options", "Open", "Back")
-    data class NoteEdit(val noteId: Long? = null) : S40Screen(
-        if (noteId == null) "New note" else "Edit note", "Options", "Save", "Back"
+    data object NotesList : S40Screen("Untitled", "Options", "Open", "Back")
+    data class NoteEdit(val noteId: Long? = null, val initialTitle: String = "Untitled") : S40Screen(
+        initialTitle.ifBlank { "Untitled" }, "Options", "Save", "Back"
     )
     data object Calculator : S40Screen("Calculator", "Options", "=", "Back")
     data object CountdownTimer : S40Screen("Timer", "Options", "Start", "Back")
@@ -219,6 +219,7 @@ data class S40Dialog(
     val inputType: com.example.engine.NokiaInputType? = null,
     val inputLabel: String = "",
     val inputInitial: String = "",
+    val maxLength: Int? = null,
     val leftSoftLabel: String = "OK",
     val rightSoftLabel: String = "",
     val confirmOnRight: Boolean = false,

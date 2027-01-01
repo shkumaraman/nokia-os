@@ -1774,10 +1774,21 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             initialIndex = 0
         )
         if (screen is S40Screen.MessageCompose) {
+            val initType = screen.type.uppercase(Locale.US)
+            val initMax = com.example.engine.SmsMmsUtils.maxBodyCharsForType(
+                if (initType == "SMS" && (screen.initialAttachmentName.isNotBlank() || screen.initialSubject.isNotBlank())) "MMS" else initType,
+                screen.initialBody,
+                settings.value.smsCharacterSupport
+            )
+            bodyEditor.setMaxLength(initMax)
             recipientEditor.setText(screen.initialRecipient, recordUndo = false)
             bodyEditor.setText(screen.initialBody, recordUndo = false)
             syncEditorStates()
-            _composeSubject.value = screen.initialSubject
+            _composeSubject.value = screen.initialSubject.take(
+                com.example.engine.SmsMmsUtils.maxSubjectCharsForType(
+                    if (initType == "SMS" && (screen.initialAttachmentName.isNotBlank() || screen.initialSubject.isNotBlank())) "MMS" else initType
+                )
+            )
             _composeEditDraftId.value = screen.editDraftId
             _composeAttachment.value = if (
                 screen.initialAttachmentName.isNotBlank() || screen.initialAttachmentPath.isNotBlank()
@@ -1796,11 +1807,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _t9Candidates.value = emptyList()
         } else if (screen is S40Screen.NoteEdit) {
             val existingBody = screen.noteId?.let { id -> notes.value.find { it.id == id }?.body }.orEmpty()
+            bodyEditor.setMaxLength(com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS)
             bodyEditor.setText(existingBody, recordUndo = false)
             syncEditorStates()
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
         } else if (screen is S40Screen.InstantMessaging) {
+            bodyEditor.setMaxLength(null)
             bodyEditor.setText("", recordUndo = false)
             syncEditorStates()
             _t9Digits.value = ""
@@ -1980,12 +1993,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    private fun rightSoftLabelFor(screen: S40Screen): String =
-        if (screen is S40Screen.Calculator && _organizerState.value.hasCalcContent) {
-            "Clear"
-        } else {
-            screen.rightSoftLabel
-        }
+    private fun rightSoftLabelFor(screen: S40Screen): String = when {
+        screen is S40Screen.Calculator && _organizerState.value.hasCalcContent -> "Clear"
+        screen is S40Screen.NoteEdit && (bodyEditor.snapshot().text.isNotEmpty() || _t9Digits.value.isNotEmpty()) -> "Clear"
+        else -> screen.rightSoftLabel
+    }
 
     private fun syncCalculatorSoftkeys() {
         val screen = currentScreen.value
@@ -2086,6 +2098,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             _selectedIndex.value = _selectionHistory.lastOrNull() ?: 0
             NokiaNativeBridge.uiSetSelectedIndex(_selectedIndex.value)
+            syncBodyEditorMaxLength(currentScreen.value)
         }
     }
 
@@ -2110,6 +2123,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectionHistory.add(0)
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
+        bodyEditor.setMaxLength(null)
         if (_mediaState.value.videoFullscreen) {
             _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
         }
@@ -2251,9 +2265,38 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         syncEditorStates()
     }
     fun setTextBuffer(text: String) {
+        syncBodyEditorMaxLength(currentScreen.value, candidateText = text)
         bodyEditor.setText(text, recordUndo = true)
         syncEditorStates()
+        if (bodyEditor.wasLastEditTruncated()) {
+            notifyCharLimitReached(bodyEditor.getMaxLength())
+        }
     }
+
+    fun activeBodyCharLimit(screen: S40Screen = currentScreen.value, candidateText: String = bodyEditor.snapshot().text): Int? =
+        when (screen) {
+            is S40Screen.NoteEdit -> com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS
+            is S40Screen.MessageCompose -> com.example.engine.SmsMmsUtils.maxBodyCharsForType(
+                effectiveComposeType(screen.type),
+                candidateText,
+                settings.value.smsCharacterSupport
+            )
+            else -> null
+        }
+
+    private fun syncBodyEditorMaxLength(screen: S40Screen = currentScreen.value, candidateText: String = bodyEditor.snapshot().text) {
+        bodyEditor.setMaxLength(activeBodyCharLimit(screen, candidateText))
+        if (bodyEditor.wasLastEditTruncated()) {
+            syncEditorStates()
+        }
+    }
+
+    private fun notifyCharLimitReached(limit: Int?) {
+        if (limit != null && limit > 0) {
+            showToast("Character limit reached ($limit)", 1100L)
+        }
+    }
+
     fun setContactSearch(text: String) { _contactSearch.value = text }
 
     private fun syncEditorStates() {
@@ -2265,6 +2308,21 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _addressEditorState.value = aSnap
         _textBuffer.value = bSnap.text
         _composeRecipient.value = rSnap.text
+        val scr = currentScreen.value
+        if (scr is S40Screen.NoteEdit) {
+            val expected = rightSoftLabelFor(scr)
+            if (NokiaNativeBridge.uiCurrentSoftkeys().right != expected) {
+                NokiaNativeBridge.uiReplaceTop(
+                    routeKey = s40OsRouteKey(scr),
+                    title = scr.title,
+                    leftSoft = scr.leftSoftLabel,
+                    centerSoft = scr.centerSoftLabel,
+                    rightSoft = expected,
+                    itemCount = 0,
+                    initialIndex = _selectedIndex.value
+                )
+            }
+        }
     }
 
     private fun activeTextEditor(): NokiaTextEditor {
@@ -2322,12 +2380,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 showToast(if (res.isSuccess) "Cut" else res.message, 900L)
             }
             TextEditorOptionId.PASTE -> {
+                if (editor === bodyEditor) {
+                    syncBodyEditorMaxLength(currentScreen.value, editor.snapshot().text + NokiaClipboard.readText().text)
+                }
                 val res = editor.paste(NokiaClipboard)
                 syncEditorStates()
                 if (currentScreen.value is S40Screen.BrowserAddressBar) {
                     _browserAddressEditor.value = _browserAddressEditor.value.copy(text = editor.snapshot().text)
                 }
-                showToast(if (res.isSuccess) "Pasted" else res.message, 900L)
+                if (res.isSuccess && editor.wasLastEditTruncated()) {
+                    notifyCharLimitReached(editor.getMaxLength())
+                } else {
+                    showToast(if (res.isSuccess) "Pasted" else res.message, 900L)
+                }
             }
             TextEditorOptionId.DELETE -> {
                 if (editor.deleteSelection()) {
@@ -2359,7 +2424,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             TextEditorOptionId.SHARE -> {
                 val snap = editor.snapshot()
                 val text = if (snap.hasSelection) snap.selectedText else snap.text
-                val res = NokiaShare.shareText(text, title = "Share")
+                val scr = currentScreen.value
+                val shareTitle = if (scr is S40Screen.NoteEdit) scr.initialTitle.ifBlank { "Untitled" } else "Share"
+                val res = NokiaShare.shareText(text, title = shareTitle)
                 if (!res.isSuccess) showToast(res.message, 1000L)
             }
             else -> Unit
@@ -2617,7 +2684,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
     fun setDialogInput(text: String) {
         wakeScreen()
-        _dialogInput.value = text
+        val cap = _dialog.value?.maxLength
+        if (cap != null && cap > 0 && text.length > cap) {
+            _dialogInput.value = text.take(cap)
+            notifyCharLimitReached(cap)
+        } else {
+            _dialogInput.value = text
+        }
     }
     fun setContextMenu(options: List<ContextOption>) {
         _contextMenu.value = options
@@ -2671,7 +2744,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             } else if (type == com.example.engine.NokiaInputType.DATE) {
                 _dialogInput.value = type.formatDigits(dialog.inputInitial)
             } else {
-                _dialogInput.value = dialog.inputInitial
+                val cap = dialog.maxLength
+                _dialogInput.value = if (cap != null && cap > 0) dialog.inputInitial.take(cap) else dialog.inputInitial
             }
         } else {
             _dialogInput.value = dialog.inputInitial
@@ -2983,11 +3057,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                                 _dialogInput.value = inputType.formatDigits(nextDigits)
                             }
                             isNumericDialog -> {
-                                _dialogInput.value += key.label
+                                setDialogInput(_dialogInput.value + key.label)
                             }
                             else -> {
                                 val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
-                                _dialogInput.value = applyMultiTap(_dialogInput.value, key, mode)
+                                val next = applyMultiTap(_dialogInput.value, key, mode)
+                                setDialogInput(next)
                             }
                         }
                     }
@@ -2995,18 +3070,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         lastTapKey = null
                         when {
                             isDateDialog -> Unit // Auto-inserts '/' as digits are typed
-                            lbl.contains("hh:mm") || lbl.contains("time") -> _dialogInput.value += ":"
-                            isPhoneDialog -> _dialogInput.value += "+"
+                            lbl.contains("hh:mm") || lbl.contains("time") -> setDialogInput(_dialogInput.value + ":")
+                            isPhoneDialog -> setDialogInput(_dialogInput.value + "+")
                             isNumericDialog -> Unit
                             inputType == com.example.engine.NokiaInputType.EMAIL -> {
                                 val cur = _dialogInput.value
-                                _dialogInput.value = if (cur.endsWith("@")) cur.dropLast(1) + "." else cur + "@"
+                                setDialogInput(if (cur.endsWith("@")) cur.dropLast(1) + "." else cur + "@")
                             }
                             inputType == com.example.engine.NokiaInputType.URL -> {
-                                _dialogInput.value += "."
+                                setDialogInput(_dialogInput.value + ".")
                             }
                             else -> {
-                                openSymbolPicker { chosen -> _dialogInput.value += chosen }
+                                openSymbolPicker { chosen -> setDialogInput(_dialogInput.value + chosen) }
                             }
                         }
                     }
@@ -3255,6 +3330,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             return
         }
 
+        // Notes app asks for exit confirmation on direct red button press (matching Java apps)
+        if ((screen is S40Screen.NotesList || screen is S40Screen.NoteEdit) && key == S40Key.END_POWER) {
+            requestNotesExitConfirmation(screen)
+            return
+        }
+
         // End/Power short press returns home (or opens profiles if already on Standby!)
         if (key == S40Key.END_POWER) {
             if (screen is S40Screen.Standby) {
@@ -3497,6 +3578,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         if (_t9Digits.value.isNotEmpty()) commitT9Word()
                         bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
                         syncEditorStates()
+                        return
+                    }
+                    S40Key.SELECT, S40Key.SOFT_LEFT -> {
+                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                        activeScreenPrimaryAction?.invoke(key == S40Key.SOFT_LEFT)
                         return
                     }
                     else -> Unit
@@ -3833,7 +3919,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_UP -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 val nextIdx = if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(18)
+                    val count = itemCount.coerceAtLeast(19)
                     NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.UP)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
@@ -3847,7 +3933,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_DOWN -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 val nextIdx = if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(18)
+                    val count = itemCount.coerceAtLeast(19)
                     NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.DOWN)
                 } else if (itemCount > 0) {
                     val cur = _selectedIndex.value.coerceIn(0, itemCount - 1)
@@ -3861,7 +3947,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_LEFT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(18)
+                    val count = itemCount.coerceAtLeast(19)
                     val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.LEFT)
                     _selectedIndex.value = nextIdx
                     NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
@@ -3873,7 +3959,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.DPAD_RIGHT -> {
                 if (activeScreenDirectionAction?.invoke(key) == true) return
                 if (isGridMenu) {
-                    val count = itemCount.coerceAtLeast(18)
+                    val count = itemCount.coerceAtLeast(19)
                     val nextIdx = NokiaNativeBridge.uiMoveGrid3(_selectedIndex.value, count, NokiaNativeBridge.UiKey.RIGHT)
                     _selectedIndex.value = nextIdx
                     NokiaNativeBridge.uiSetSelectedIndex(nextIdx)
@@ -4237,8 +4323,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val sameKey = (key == lastTapKey) && (now - lastTapTime < 900L) && mode != TextInputMode.NUMERIC
         val tapCount = if (sameKey) lastTapCount + 1 else 0
         val ch = InputEngine.charForMultiTap(key, tapCount, mode, effectiveWritingLanguage()) ?: return
+        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + ch)
         bodyEditor.applyComposingText(ch.toString(), replacePreviousComposing = sameKey)
         syncEditorStates()
+        if (bodyEditor.wasLastEditTruncated()) {
+            notifyCharLimitReached(bodyEditor.getMaxLength())
+            return
+        }
         lastTapKey = key
         lastTapTime = now
         lastTapCount = tapCount
@@ -4252,8 +4343,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (digits.isEmpty()) return
         val cands = _t9Candidates.value
         val word = if (cands.isNotEmpty()) cands[_t9CandidateIdx.value.coerceIn(0, cands.lastIndex)] else digits
+        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + word)
         bodyEditor.insertText(word)
         syncEditorStates()
+        if (bodyEditor.wasLastEditTruncated()) {
+            notifyCharLimitReached(bodyEditor.getMaxLength())
+        }
         _t9Digits.value = ""
         _t9Candidates.value = emptyList()
         _t9CandidateIdx.value = 0
@@ -4281,8 +4376,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun insertSymbol(sym: String) {
         commitT9Word()
+        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + sym)
         bodyEditor.insertText(sym)
         syncEditorStates()
+        if (bodyEditor.wasLastEditTruncated()) {
+            notifyCharLimitReached(bodyEditor.getMaxLength())
+        }
     }
 
     private fun openSymbolPicker(
@@ -5148,10 +5247,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun setComposeSubject(subject: String) {
-        val trimmed = subject.take(64)
-        val wasSms = currentScreen.value.let { it is S40Screen.MessageCompose && it.type.equals("SMS", true) } &&
+        val curScreen = currentScreen.value
+        val baseType = if (curScreen is S40Screen.MessageCompose) curScreen.type else "MMS"
+        val limit = com.example.engine.SmsMmsUtils.maxSubjectCharsForType(baseType)
+        val trimmed = subject.take(limit)
+        if (subject.length > limit) {
+            notifyCharLimitReached(limit)
+        }
+        val wasSms = curScreen is S40Screen.MessageCompose && curScreen.type.equals("SMS", true) &&
             _composeSubject.value.isBlank() && _composeAttachment.value == null
         _composeSubject.value = trimmed
+        syncBodyEditorMaxLength(curScreen)
         if (wasSms && trimmed.isNotBlank()) {
             showToast("Converted to Multimedia msg.", 1100L)
         }
@@ -5180,6 +5286,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             mimeType = mimeType.ifBlank { "application/octet-stream" },
             sizeKb = sizeKb.coerceAtLeast(1)
         )
+        syncBodyEditorMaxLength(currentScreen.value)
         showToast(
             if (wasPlainSms) "Attached $name • Converted to MMS" else "Attached $name (${FileStorageEngine.formatSize(sizeKb)})",
             1200L
@@ -5250,7 +5357,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun removeComposeAttachment() {
         if (_composeAttachment.value == null) return
         _composeAttachment.value = null
-        showToast("Attachment removed", 900L)
+        syncBodyEditorMaxLength(currentScreen.value)
+        val trimmed = bodyEditor.wasLastEditTruncated()
+        val limit = bodyEditor.getMaxLength()
+        showToast(
+            if (trimmed && limit != null) "Attachment removed • Trimmed to $limit chars" else "Attachment removed",
+            1100L
+        )
     }
 
     fun useMessageTemplate(template: String) {
@@ -5259,10 +5372,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (previous is S40Screen.MessageCompose) {
             val existing = bodyEditor.snapshot().text
             val combined = if (existing.isBlank()) template else "$existing $template"
+            syncBodyEditorMaxLength(previous, combined)
             bodyEditor.setText(combined, recordUndo = true)
             syncEditorStates()
             navigateBack()
-            showToast("Template inserted", 800L)
+            if (bodyEditor.wasLastEditTruncated()) {
+                notifyCharLimitReached(bodyEditor.getMaxLength())
+            } else {
+                showToast("Template inserted", 800L)
+            }
         } else {
             navigateTo(S40Screen.MessageCompose("SMS", initialBody = template))
         }
@@ -5814,8 +5932,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     private fun clearComposeState() {
-        _textBuffer.value = ""
-        _composeRecipient.value = ""
+        bodyEditor.setText("", recordUndo = false)
+        recipientEditor.setText("", recordUndo = false)
+        syncEditorStates()
         _composeSubject.value = ""
         _composeAttachment.value = null
         _composeEditDraftId.value = null
@@ -9858,7 +9977,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Deleted")
     }
     fun saveNote(note: NoteEntity) = viewModelScope.launch {
-        repository.saveNote(note)
+        val cleanTitle = note.title.trim().ifBlank { "Untitled" }.take(40)
+        val cleanBody = note.body.take(com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS)
+        repository.saveNote(note.copy(title = cleanTitle, body = cleanBody))
         showToast("Note saved")
     }
     fun deleteNote(note: NoteEntity) = viewModelScope.launch {
@@ -10283,6 +10404,37 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 j2meRuntime.tick()
             }
         }
+    }
+
+    fun requestNotesExitConfirmation(screen: S40Screen = currentScreen.value) {
+        val hasUnsaved = screen is S40Screen.NoteEdit && run {
+            val existing = screen.noteId?.let { id -> notes.value.find { it.id == id } }
+            val existingBody = existing?.body.orEmpty()
+            val existingTitle = existing?.title?.ifBlank { "Untitled" } ?: "Untitled"
+            val currentTitle = screen.initialTitle.ifBlank { "Untitled" }
+            bodyEditor.snapshot().text != existingBody || currentTitle != existingTitle
+        }
+        showDialog(
+            S40Dialog(
+                title = "Exit Notes?",
+                message = if (hasUnsaved) {
+                    "Close Notes? Unsaved changes may be lost."
+                } else {
+                    "Close Notes?"
+                },
+                isConfirm = true,
+                leftSoftLabel = "Cancel",
+                rightSoftLabel = "Exit",
+                confirmOnRight = true,
+                onConfirm = {
+                    if (screen is S40Screen.NoteEdit) {
+                        bodyEditor.setText("", recordUndo = false)
+                        syncEditorStates()
+                    }
+                    goHomeStandby()
+                }
+            )
+        )
     }
 
     fun requestGameExitConfirmation(appId: String) {

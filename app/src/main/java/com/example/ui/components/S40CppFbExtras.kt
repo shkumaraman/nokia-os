@@ -783,15 +783,32 @@ fun buildCppFbExtraPayload(
             )
         }
         is S40Screen.MessageCompose -> {
+            val effectiveType = when {
+                screen.type.equals("SMS", true) && (composeAttachmentName.isNotBlank() || composeSubj.isNotBlank()) -> "MMS"
+                else -> screen.type.uppercase(Locale.US)
+            }
+            val bodyLimit = com.example.engine.SmsMmsUtils.maxBodyCharsForType(
+                effectiveType,
+                textBuf,
+                settings.smsCharacterSupport
+            )
+            val lengthLabel = if (effectiveType in setOf("SMS", "FLASH")) {
+                val seg = com.example.engine.SmsMmsUtils.calculateSmsSegments(textBuf, settings.smsCharacterSupport)
+                if (seg.parts > 1) "${seg.totalChars}/$bodyLimit (${seg.parts}p)" else "${seg.totalChars} / $bodyLimit"
+            } else {
+                "${textBuf.length} / $bodyLimit"
+            }
             val rows = buildList {
                 add((if (composeFocusRec) "> To" else "To") to composeRec.ifBlank { "(Tap Options)" })
                 if (composeSubj.isNotBlank() || screen.type.equals("MMS", true) || screen.type.equals("EMAIL", true)) {
-                    add("Subject" to composeSubj.ifBlank { "(empty)" })
+                    val subjLimit = com.example.engine.SmsMmsUtils.maxSubjectCharsForType(effectiveType)
+                    val subjDisp = if (composeSubj.isBlank()) "(empty)" else "${composeSubj.take(14)} (${composeSubj.length}/$subjLimit)"
+                    add("Subject" to subjDisp)
                 }
                 if (composeAttachmentName.isNotBlank()) {
                     add("Attach" to composeAttachmentName.take(18))
                 }
-                add("Length" to "${textBuf.length} chars")
+                add("Length" to lengthLabel)
             }
             CppFbPayload(
                 mode = 3,
@@ -809,15 +826,16 @@ fun buildCppFbExtraPayload(
         }
         is S40Screen.NoteEdit -> {
             val existing = notes.find { it.id == screen.noteId }
+            val noteTitle = screen.initialTitle.ifBlank { existing?.title?.ifBlank { "Untitled" } ?: "Untitled" }
             CppFbPayload(
                 mode = 3,
-                headerTitle = screen.title,
+                headerTitle = noteTitle,
                 headerBadge = inputModeBadge,
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
+                softRight = if (textBuf.isNotEmpty()) "Clear" else "Back",
                 heroStatus = if (existing == null) "NEW NOTE" else "EDIT",
-                heroValue = "${textBuf.length} ch",
+                heroValue = "${textBuf.length} / ${com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS}",
                 heroSub = "Use keypad or Options -> Write",
                 bodyText = textBuf.ifBlank { "(Empty note - start typing)" }
             )

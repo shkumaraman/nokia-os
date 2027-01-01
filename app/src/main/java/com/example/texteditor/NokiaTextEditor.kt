@@ -132,8 +132,28 @@ class NokiaTextEditor(
     private var composingStart: Int = -1
     private var composingEnd: Int = -1
     private var preferredCol: Int? = null
+    private var maxLength: Int? = null
+    private var lastEditTruncated: Boolean = false
     private val undoStack = ArrayDeque<EditorSnapshot>()
     private val redoStack = ArrayDeque<EditorSnapshot>()
+
+    fun setMaxLength(limit: Int?) {
+        maxLength = limit?.takeIf { it > 0 }
+        lastEditTruncated = false
+        val cap = maxLength ?: return
+        if (text.length > cap) {
+            text = truncateToLimit(text, cap)
+            caret = snapToBoundary(caret.coerceIn(0, text.length))
+            anchor = snapToBoundary(anchor.coerceIn(0, text.length))
+            composingStart = -1
+            composingEnd = -1
+            lastEditTruncated = true
+        }
+    }
+
+    fun getMaxLength(): Int? = maxLength
+
+    fun wasLastEditTruncated(): Boolean = lastEditTruncated
 
     fun snapshot(): TextEditorState = TextEditorState(
         text = text,
@@ -147,7 +167,15 @@ class NokiaTextEditor(
     )
 
     fun setText(newText: String, recordUndo: Boolean = false, moveCaretToEnd: Boolean = true) {
-        val sanitized = if (singleLine) newText.replace('\n', ' ').replace('\r', ' ') else newText
+        val raw = if (singleLine) newText.replace('\n', ' ').replace('\r', ' ') else newText
+        val cap = maxLength
+        val sanitized = if (cap != null && raw.length > cap) {
+            lastEditTruncated = true
+            truncateToLimit(raw, cap)
+        } else {
+            lastEditTruncated = false
+            raw
+        }
         if (recordUndo && sanitized != text) pushUndo()
         text = sanitized
         composingStart = -1
@@ -353,8 +381,16 @@ class NokiaTextEditor(
      * the previous composing span or any active selection when cycling letters.
      */
     fun applyComposingText(replacement: String, replacePreviousComposing: Boolean) {
-        val sanitized = if (singleLine) replacement.replace('\n', ' ').replace('\r', ' ') else replacement
+        val raw = if (singleLine) replacement.replace('\n', ' ').replace('\r', ' ') else replacement
+        val cap = maxLength
+        lastEditTruncated = false
         if (replacePreviousComposing && composingStart >= 0 && composingEnd >= composingStart && composingEnd <= text.length) {
+            val remaining = if (cap != null) (cap - (text.length - (composingEnd - composingStart))).coerceAtLeast(0) else Int.MAX_VALUE
+            val sanitized = if (raw.length > remaining) {
+                lastEditTruncated = true
+                truncateToLimit(raw, remaining)
+            } else raw
+            if (sanitized.isEmpty() && raw.isNotEmpty()) return
             text = text.replaceRange(composingStart, composingEnd, sanitized)
             composingEnd = composingStart + sanitized.length
             caret = composingEnd
@@ -363,6 +399,12 @@ class NokiaTextEditor(
         } else {
             val s = min(anchor, caret)
             val e = max(anchor, caret)
+            val remaining = if (cap != null) (cap - (text.length - (e - s))).coerceAtLeast(0) else Int.MAX_VALUE
+            val sanitized = if (raw.length > remaining) {
+                lastEditTruncated = true
+                truncateToLimit(raw, remaining)
+            } else raw
+            if (sanitized.isEmpty() && raw.isNotEmpty()) return
             pushUndo()
             text = text.replaceRange(s, e, sanitized)
             composingStart = s
@@ -474,12 +516,38 @@ class NokiaTextEditor(
     private fun replaceRange(start: Int, end: Int, replacement: String, recordUndo: Boolean) {
         val s = start.coerceIn(0, text.length)
         val e = end.coerceIn(s, text.length)
+        val cap = maxLength
+        val allowed = if (cap != null) (cap - (text.length - (e - s))).coerceAtLeast(0) else Int.MAX_VALUE
+        val finalReplacement = if (replacement.length > allowed) {
+            lastEditTruncated = true
+            truncateToLimit(replacement, allowed)
+        } else {
+            lastEditTruncated = false
+            replacement
+        }
+        if (finalReplacement.isEmpty() && replacement.isNotEmpty() && s == e) {
+            return
+        }
         if (recordUndo) pushUndo()
-        text = text.replaceRange(s, e, replacement)
-        caret = s + replacement.length
+        text = text.replaceRange(s, e, finalReplacement)
+        caret = s + finalReplacement.length
         anchor = caret
         isSelectionMode = false
         preferredCol = null
+    }
+
+    private fun truncateToLimit(input: String, maxChars: Int): String {
+        if (maxChars <= 0 || input.isEmpty()) return ""
+        if (input.length <= maxChars) return input
+        val it = BreakIterator.getCharacterInstance(Locale.getDefault())
+        it.setText(input)
+        val safeEnd = if (it.isBoundary(maxChars)) {
+            maxChars
+        } else {
+            val prev = it.preceding(maxChars)
+            if (prev == BreakIterator.DONE) 0 else prev
+        }
+        return if (safeEnd > 0) input.substring(0, safeEnd) else ""
     }
 
     private fun applyCursor(nextCaret: Int, extend: Boolean) {

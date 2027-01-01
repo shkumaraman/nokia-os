@@ -571,7 +571,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.AlarmRepeatDays -> com.example.data.AlarmEntity.DAY_NAMES.size
             is S40Screen.CalendarMonth -> events.count { it.type != "ToDo" }
             is S40Screen.ToDoList -> events.count { it.type == "ToDo" }
-            is S40Screen.NotesList -> notes.size
+            is S40Screen.NotesList -> 1 + notes.size
             is S40Screen.ApplicationsHome -> j2meApps.size
             is S40Screen.AppCategory -> j2meApps.size
             is S40Screen.J2meInstaller -> {
@@ -1788,14 +1788,16 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.MessageCompose -> {
                 if (isLeftSoft) {
                     val effectiveType = vm.effectiveComposeType(s.type)
+                    val subjLimit = com.example.engine.SmsMmsUtils.maxSubjectCharsForType(effectiveType)
                     val openSubjectDialog: () -> Unit = {
                         vm.showDialog(
                             S40Dialog(
                                 title = if (effectiveType == "EMAIL") "Mail subject" else "MMS subject",
-                                message = "Enter message subject:",
+                                message = "Enter message subject (max $subjLimit chars):",
                                 isInput = true,
                                 inputLabel = "Subject",
                                 inputInitial = composeSubj,
+                                maxLength = subjLimit,
                                 onConfirmText = { vm.setComposeSubject(it) }
                             )
                         )
@@ -1875,10 +1877,11 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             add(ContextOption("info", "Message info") {
                                 val seg = com.example.engine.SmsMmsUtils.calculateSmsSegments(textBuf, settings.smsCharacterSupport)
                                 val mmsKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(composeSubj, textBuf, composeAttachment?.sizeKb ?: 0)
+                                val bodyLimit = com.example.engine.SmsMmsUtils.maxBodyCharsForType(effectiveType, textBuf, settings.smsCharacterSupport)
                                 val infoText = if (effectiveType in setOf("MMS", "AUDIO")) {
-                                    "Type: $effectiveType\nSize: $mmsKb / ${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB\nPacket data: ${if (settings.mobileDataEnabled) "On" else "Off"}"
+                                    "Type: $effectiveType\nChars: ${textBuf.length} / $bodyLimit\nSize: $mmsKb / ${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB\nPacket data: ${if (settings.mobileDataEnabled) "On" else "Off"}"
                                 } else {
-                                    "Type: $effectiveType\nEncoding: ${if (seg.isUnicode) "Unicode (UCS-2)" else "GSM 7-bit"}\nParts: ${seg.parts} (${seg.totalChars} chars)\nSMSC: ${settings.smsCenter}"
+                                    "Type: $effectiveType\nChars: ${seg.totalChars} / $bodyLimit\nEncoding: ${if (seg.isUnicode) "Unicode (UCS-2)" else "GSM 7-bit"}\nParts: ${seg.parts}\nSMSC: ${settings.smsCenter}"
                                 }
                                 vm.showDialog(S40Dialog("Message info", infoText))
                             })
@@ -1939,18 +1942,59 @@ fun S40DisplayHost(vm: S40ViewModel) {
             }
             is S40Screen.NoteEdit -> {
                 val ex = notes.find { it.id == s.noteId }
+                val noteTitle = s.initialTitle.ifBlank { ex?.title?.ifBlank { "Untitled" } ?: "Untitled" }
                 val saveCurrentNote = {
-                    val bodyText = bodyEditorState.text
-                    vm.saveNote(
-                        (ex ?: com.example.data.NoteEntity(title = "Note", body = bodyText))
-                            .copy(body = bodyText, updatedAt = System.currentTimeMillis())
-                    )
-                    vm.navigateBack()
+                    val bodyText = vm.textBuffer.value
+                    if (ex == null && bodyText.isBlank() && noteTitle == "Untitled") {
+                        vm.showToast("Note is empty", 900L)
+                    } else {
+                        vm.saveNote(
+                            (ex ?: com.example.data.NoteEntity(title = noteTitle, body = bodyText))
+                                .copy(title = noteTitle, body = bodyText, updatedAt = System.currentTimeMillis())
+                        )
+                        vm.navigateBack()
+                    }
                 }
                 if (isLeftSoft) {
+                    val curText = vm.textBuffer.value
                     vm.setContextMenu(
                         buildList {
                             add(ContextOption("save", "Save") { saveCurrentNote() })
+                            add(ContextOption("write", "Write / Edit text") {
+                                vm.showDialog(
+                                    S40Dialog(
+                                        title = noteTitle,
+                                        message = "Write note (max ${com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS} chars):",
+                                        isInput = true,
+                                        inputLabel = "Note",
+                                        inputInitial = curText,
+                                        maxLength = com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS,
+                                        onConfirmText = { txt -> vm.setTextBuffer(txt) }
+                                    )
+                                )
+                            })
+                            add(ContextOption("edit_title", "Edit title") {
+                                vm.showDialog(
+                                    S40Dialog(
+                                        title = "Note title",
+                                        message = "Enter title (max 40 chars):",
+                                        isInput = true,
+                                        inputLabel = "Title",
+                                        inputInitial = noteTitle,
+                                        maxLength = 40,
+                                        onConfirmText = { raw ->
+                                            val clean = raw.trim().ifBlank { "Untitled" }
+                                            vm.replaceCurrentScreen(S40Screen.NoteEdit(s.noteId, clean))
+                                        }
+                                    )
+                                )
+                            })
+                            if (curText.isNotBlank() && !bodyEditorState.hasSelection) {
+                                add(ContextOption("copy_note", "Copy note") {
+                                    val res = com.example.platform.NokiaClipboard.copyText(curText, label = noteTitle)
+                                    vm.showToast(if (res.isSuccess) "Copied" else res.message, 900L)
+                                })
+                            }
                             addAll(vm.buildTextEditorContextOptions(allowShare = true))
                             if (ex != null) {
                                 add(ContextOption("del_note", "Delete note") {
@@ -4024,29 +4068,58 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 }
             }
             is S40Screen.NotesList -> {
-                val selectedNote = notes.getOrNull(selectedIndex.coerceIn(0, (notes.size - 1).coerceAtLeast(0)))
+                val isNewRow = selectedIndex <= 0
+                val selectedNote = if (isNewRow) null else notes.getOrNull((selectedIndex - 1).coerceIn(0, (notes.size - 1).coerceAtLeast(0)))
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         buildList {
                             if (selectedNote != null) {
-                                add(ContextOption("open", "Open") { vm.navigateTo(S40Screen.NoteEdit(selectedNote.id)) })
+                                val noteTitle = selectedNote.title.ifBlank { "Untitled" }
+                                add(ContextOption("open", "Open") {
+                                    vm.navigateTo(S40Screen.NoteEdit(selectedNote.id, noteTitle))
+                                })
+                                add(ContextOption("copy", "Copy") {
+                                    val content = selectedNote.body.ifBlank { noteTitle }
+                                    val res = com.example.platform.NokiaClipboard.copyText(content, label = noteTitle)
+                                    vm.showToast(if (res.isSuccess) "Copied" else res.message, 900L)
+                                })
                                 add(ContextOption("share", "Share") {
-                                    val content = selectedNote.body.ifBlank { selectedNote.title }
+                                    val content = selectedNote.body.ifBlank { noteTitle }
                                     val res = com.example.platform.NokiaShare.shareText(
                                         content,
-                                        title = selectedNote.title.ifBlank { "Note" }
+                                        title = noteTitle
                                     )
                                     if (!res.isSuccess) vm.showToast(res.message)
+                                })
+                                add(ContextOption("rename", "Edit title") {
+                                    vm.showDialog(
+                                        S40Dialog(
+                                            title = "Note title",
+                                            message = "Enter title (max 40 chars):",
+                                            isInput = true,
+                                            inputLabel = "Title",
+                                            inputInitial = noteTitle,
+                                            maxLength = 40,
+                                            onConfirmText = { raw ->
+                                                val clean = raw.trim().ifBlank { "Untitled" }
+                                                vm.saveNote(selectedNote.copy(title = clean, updatedAt = System.currentTimeMillis()))
+                                            }
+                                        )
+                                    )
                                 })
                             }
                             add(ContextOption("new", "New note") { vm.navigateTo(S40Screen.NoteEdit()) })
                             if (selectedNote != null) {
-                                add(ContextOption("del", "Delete note") { vm.deleteNote(selectedNote) })
+                                add(ContextOption("del", "Delete note") {
+                                    val nextMaxIdx = (notes.size - 1).coerceAtLeast(0)
+                                    vm.deleteNote(selectedNote)
+                                    if (selectedIndex > nextMaxIdx) vm.setSelectedIndex(nextMaxIdx)
+                                })
                             }
                         }
                     )
                 } else if (selectedNote != null) {
-                    vm.navigateTo(S40Screen.NoteEdit(selectedNote.id))
+                    vm.navigateTo(S40Screen.NoteEdit(selectedNote.id, selectedNote.title.ifBlank { "Untitled" }))
                 } else {
                     vm.navigateTo(S40Screen.NoteEdit())
                 }
@@ -4490,7 +4563,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
         }
         val activeCppItemCount = when {
             cppOverlayPayload != null -> cppOverlayPayload.rowLabels.size
-            screen is S40Screen.MainMenu -> if (showSimServices) 16 else 15
+            screen is S40Screen.MainMenu -> buildMainMenuItems(strings, showSimServices).size
             screen is S40Screen.CallRegisterHome -> if (settings.modelProfile.hasGpsPositioningLog) 7 else 6
             cppScreenPayload != null && (cppScreenPayload.mode == 1 || cppScreenPayload.mode == 5 || (cppScreenPayload.mode == 3 && cppScreenPayload.rowLabels.isNotEmpty())) ->
                 cppScreenPayload.rowLabels.size

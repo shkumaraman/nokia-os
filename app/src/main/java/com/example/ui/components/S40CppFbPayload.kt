@@ -1000,8 +1000,13 @@ fun buildCppFbPayload(
             rows = events.filter { it.type == "ToDo" }.map { it.title to (if (it.isDone) "Done" else "Open") }
         )
         is S40Screen.NotesList -> list(
-            title = "Notes",
-            rows = notes.map { it.title.ifBlank { it.body.take(18) } to "" }
+            title = "Untitled",
+            rows = buildList {
+                add("+ New note" to "Create")
+                notes.forEach { n ->
+                    add(n.title.ifBlank { "Untitled" } to "${n.body.length} ch")
+                }
+            }
         )
         is S40Screen.ApplicationsHome -> CppFbPayload(
             mode = 1,

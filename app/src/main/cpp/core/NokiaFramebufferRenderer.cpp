@@ -515,12 +515,12 @@ struct Canvas {
 
 // ==================== Fallback Route Tables ====================
 
-constexpr const char* kMainMenuLabels[19] = {
+constexpr const char* kMainMenuLabels[20] = {
     "Messaging", "Mail", "Contacts", "Call log",
     "Gallery", "Files", "Media", "Organiser",
     "Calendar", "Calculator", "Apps", "Alarms",
     "Camera", "Internet", "Settings", "Music",
-    "Radio", "Recorder", "SIM svcs"
+    "Radio", "Recorder", "Notes", "SIM svcs"
 };
 
 constexpr const char* kSettingsLabels[20] = {
@@ -1246,7 +1246,7 @@ void drawMainMenuGrid(
     // Sweeping glossy Nokia 2700c / S40 silk wave grid background
     drawNokiaSilkWaveBg(cv, topY, botY, st.screenBgArgb, st.accentArgb, dark);
 
-    const int32_t count = std::clamp(itemCount > 0 ? itemCount : 18, 1, 19);
+    const int32_t count = std::clamp(itemCount > 0 ? itemCount : 19, 1, 20);
     const int32_t sel = std::clamp(selectedIndex, 0, count - 1);
     const int32_t gridH = botY - topY;
     const int32_t cols = 3;
@@ -2487,7 +2487,7 @@ bool NokiaFramebufferRenderer::render(
     } else if (isStandby) {
         drawStandbyScreen(cv, statusH, softY, state);
     } else if (screenId == NokiaUiScreenId::MAIN_MENU) {
-        const int32_t count = std::clamp(engine.currentItemCount() > 0 ? engine.currentItemCount() : 18, 1, 19);
+        const int32_t count = std::clamp(engine.currentItemCount() > 0 ? engine.currentItemCount() : 19, 1, 20);
         drawHeaderBar(cv, statusH, headerH, hdrTop, hdrBot, "Menu", "");
         if (engine.isMainMenuGridMode()) {
             drawMainMenuGrid(cv, statusH + headerH, softY, count, activeSel, state);

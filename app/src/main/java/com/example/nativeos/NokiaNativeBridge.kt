@@ -4152,7 +4152,7 @@ object NokiaNativeBridge {
         var itemCount: Int = 0
     )
 
-    private val defaultMainMenuVisibleCount = 18
+    private val defaultMainMenuVisibleCount = 19
     private val jvmMainMenuRoutes = listOf(
         "messaging_home",
         "mail_home",
@@ -4172,6 +4172,7 @@ object NokiaNativeBridge {
         "music_player",
         "fm_radio",
         "voice_recorder",
+        "notes_list",
         "sim_services"
     )
 

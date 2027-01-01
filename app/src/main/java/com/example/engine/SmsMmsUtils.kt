@@ -25,6 +25,32 @@ data class SmsSegmentInfo(
  */
 object SmsMmsUtils {
     const val MMS_MAX_SIZE_KB = NokiaNativeBridge.MMS_MAX_SIZE_KB
+    const val MAX_SMS_CHARS = 918          // 6 concatenated GSM-7 parts (6 * 153)
+    const val MAX_SMS_UNICODE_CHARS = 402  // 6 concatenated UCS-2 parts (6 * 67)
+    const val MAX_MMS_CHARS = 1000         // Standard Series 40 MMS body limit
+    const val MAX_MMS_SUBJECT_CHARS = 64   // Standard Series 40 MMS subject limit
+    const val MAX_EMAIL_SUBJECT_CHARS = 100
+    const val MAX_EMAIL_BODY_CHARS = 4000
+    const val MAX_NOTE_CHARS = 3000        // Classic Nokia Series 40 Notes limit
+
+    fun maxBodyCharsForType(
+        type: String,
+        sampleText: String = "",
+        characterSupport: String = "Full"
+    ): Int = when (type.uppercase(Locale.US)) {
+        "EMAIL" -> MAX_EMAIL_BODY_CHARS
+        "MMS", "AUDIO" -> MAX_MMS_CHARS
+        "NOTE", "NOTES" -> MAX_NOTE_CHARS
+        else -> {
+            val normalized = applyCharacterSupport(sampleText, characterSupport)
+            if (normalized.isNotEmpty() && !isGsm7Text(normalized)) MAX_SMS_UNICODE_CHARS else MAX_SMS_CHARS
+        }
+    }
+
+    fun maxSubjectCharsForType(type: String): Int = when (type.uppercase(Locale.US)) {
+        "EMAIL" -> MAX_EMAIL_SUBJECT_CHARS
+        else -> MAX_MMS_SUBJECT_CHARS
+    }
 
     private val GSM_BASIC_SET: Set<Char> = buildSet {
         // ASCII printable 0x20..0x7E excluding extension-only chars
