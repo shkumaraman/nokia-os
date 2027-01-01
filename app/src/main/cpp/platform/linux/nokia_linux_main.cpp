@@ -1,13 +1,12 @@
 #include "../../core/NokiaFontEngine.hpp"
 #include "../../core/NokiaOsCore.hpp"
 #include "../../hal/nokia_hal.h"
+#include "linux_browser_host.hpp"
 
 #include <csignal>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -20,98 +19,50 @@ void onSignal(int) {
     g_running = 0;
 }
 
-void syncLinuxFbState(
-    const NokiaHalDevice& hal,
-    const nokia::NokiaOsCore& core,
-    nokia::NokiaFbRenderState& fbState
-) {
-    if (hal.power.get_battery_percent != nullptr) {
-        fbState.batteryPercent = static_cast<int32_t>(hal.power.get_battery_percent(hal.user_ctx));
-    }
-    if (hal.power.is_charging != nullptr) {
-        fbState.charging = hal.power.is_charging(hal.user_ctx);
-    }
-    fbState.torchOn = core.isTorchOn();
-
-    const std::time_t nowSec = std::time(nullptr);
-    std::tm tmLocal{};
-    if (localtime_r(&nowSec, &tmLocal) != nullptr) {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%02d:%02d", tmLocal.tm_hour, tmLocal.tm_min);
-        fbState.clockText = buf;
-        std::snprintf(
-            buf,
-            sizeof(buf),
-            "%02d.%02d.%04d",
-            tmLocal.tm_mday,
-            tmLocal.tm_mon + 1,
-            tmLocal.tm_year + 1900
-        );
-        fbState.dateText = buf;
-    }
-    const std::string route = core.uiCurrentRoute();
-    if (route == "image_editor") {
-        fbState.mode = 3;
-        fbState.heroStatus = "IMAGE_EDITOR";
-    } else {
-        fbState.mode = 0; // Keep softkeys empty so NokiaUiEngine::currentSoftkeys() controls every screen
-        fbState.heroStatus.clear();
-    }
+uint64_t monotonicNowMs(const NokiaHalDevice& hal) {
+    return hal.timer.monotonic_ms ? hal.timer.monotonic_ms(hal.user_ctx) : 0ULL;
 }
 
-void dispatchUiAction(
-    nokia::NokiaOsCore& core,
-    int32_t halKeyCode,
-    const nokia::NokiaUiActionResult& act
-) {
-    using nokia::NokiaUiActionType;
-    using nokia::NokiaUiEngine;
-    switch (act.type) {
-        case NokiaUiActionType::OPEN_MAIN_MENU:
-            core.uiPushScreen("main_menu", "Menu", "Options", "Select", "Back",
-                              NokiaUiEngine::mainMenuItemCount(), 0);
-            break;
-        case NokiaUiActionType::ACTIVATE:
-            if (core.uiCurrentRoute() == "standby" && halKeyCode == NOKIA_KEY_SOFT_LEFT) {
-                core.uiPushScreen("go_to_shortcuts", "Go to", "Select", "Open", "Back",
-                                  NokiaUiEngine::shortcutsItemCount(), 0);
-            } else if (core.uiCurrentRoute() == "standby" && halKeyCode == NOKIA_KEY_SOFT_RIGHT) {
-                core.uiPushScreen("contacts_list", "Contacts", "Options", "View", "Back", 0, 0);
-            } else if (!act.targetRoute.empty()) {
-                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
-            }
-            break;
-        case NokiaUiActionType::NAVIGATE_SETTINGS_ITEM:
-        case NokiaUiActionType::NAVIGATE_MESSAGING_ITEM:
-        case NokiaUiActionType::NAVIGATE_CALL_REGISTER_ITEM:
-        case NokiaUiActionType::NAVIGATE_MEDIA_ITEM:
-        case NokiaUiActionType::NAVIGATE_ORGANISER_ITEM:
-        case NokiaUiActionType::NAVIGATE_WEB_ITEM:
-            if (!act.targetRoute.empty()) {
-                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
-            }
-            break;
-        case NokiaUiActionType::ACTIVATE_SHORTCUT:
-            if (!act.targetRoute.empty()) {
-                if (act.targetRoute == "image_editor") {
-                    core.editorOpen(0);
-                }
-                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
-            }
-            break;
-        default:
-            break;
+class CoreBrowserObserver final : public nokia::browser::IBrowserHostObserver {
+public:
+    explicit CoreBrowserObserver(nokia::NokiaOsCore& core) : core_(core) {}
+
+    void onNavigationState(
+        int32_t,
+        const std::string& url,
+        const std::string& title,
+        nokia::browser::BrowserLoadState,
+        int32_t progress,
+        bool,
+        bool,
+        bool,
+        const std::string&
+    ) override {
+        core_.osBrowserNavigationEvent(url, title, progress);
     }
-}
+
+    void onFrameReady(int32_t, int32_t, int32_t) override {}
+    void onFocusNodesJson(int32_t, const std::string&) override {}
+    void onPointerHoverJson(int32_t, const std::string&) override {}
+    void onEditableActivated(int32_t, const std::string&, const std::string&, const std::string&) override {}
+    void onSelectionRead(int32_t, const std::string&) override {}
+    void onDownloadRequested(int32_t, const std::string&, const std::string&, const std::string&, int64_t, const std::string&) override {}
+
+private:
+    nokia::NokiaOsCore& core_;
+};
 
 } // namespace
 
 int main(int argc, char** argv) {
     bool headlessCheck = false;
+    bool recoveryBoot = false;
     std::string editPath;
     for (int i = 1; i < argc; ++i) {
         if (argv[i] != nullptr && std::strcmp(argv[i], "--headless-check") == 0) {
             headlessCheck = true;
+        } else if (argv[i] != nullptr && std::strcmp(argv[i], "--recovery") == 0) {
+            recoveryBoot = true;
         } else if (argv[i] != nullptr && std::strcmp(argv[i], "--edit") == 0 && i + 1 < argc && argv[i + 1] != nullptr) {
             editPath = argv[++i];
         }
@@ -122,8 +73,10 @@ int main(int argc, char** argv) {
 
     NokiaHalDevice hal = nokia_hal_create_platform_device();
     nokia::NokiaOsCore core(hal);
-    core.beginBoot(nokia::NokiaBootMode::NORMAL);
     core.initialize(0, 0, 240);
+
+    const auto requestedMode = recoveryBoot ? nokia::NokiaBootMode::RECOVERY : nokia::NokiaBootMode::NORMAL;
+    const auto resolvedMode = core.beginBoot(requestedMode);
 
     const char* envFontDir = std::getenv("NOKIA_FONT_DIR");
     const char* fontDir = (envFontDir != nullptr && envFontDir[0] != '\0')
@@ -139,7 +92,10 @@ int main(int argc, char** argv) {
         0xFF000000u
     );
 
-    core.markBootHealthy();
+    nokia::linux_host::LinuxBrowserHost browserHost;
+    CoreBrowserObserver browserObserver(core);
+    browserHost.setHostObserver(&browserObserver);
+    std::string activeBrowserUrl;
 
     if (!editPath.empty()) {
         std::string err;
@@ -150,54 +106,121 @@ int main(int argc, char** argv) {
         core.uiPushScreen("image_editor", "Edit photo", "Options", "Select", "Back", 0, 0);
     }
 
-    nokia::NokiaFbRenderState fbState{};
-    fbState.mode = 0; // Keep softkeys empty so NokiaUiEngine::currentSoftkeys() controls every screen
-    syncLinuxFbState(hal, core, fbState);
+    const bool isNormalBoot = (resolvedMode == nokia::NokiaBootMode::NORMAL || resolvedMode == nokia::NokiaBootMode::FAST);
+    uint64_t nowMs = monotonicNowMs(hal);
+    core.osTick(nowMs);
 
     if (headlessCheck) {
-        const bool rendered = core.uiRenderFramebuffer(
+        const bool rendered = core.osRenderFramebuffer(
             framebuffer.data(),
             width,
             width,
-            height,
-            fbState
+            height
         );
+        if (rendered && isNormalBoot) {
+            core.markBootHealthy();
+        }
         std::cout << core.telemetrySummary() << '\n';
         core.shutdownCleanly();
         return rendered ? 0 : 1;
     }
 
+    if (isNormalBoot) {
+        core.markBootHealthy();
+    }
+
+    NokiaKeyCode lastPressedCode = NOKIA_KEY_NONE;
+    uint64_t pressStartMs = 0;
+    bool longPressFired = false;
+
     while (g_running) {
+        nowMs = monotonicNowMs(hal);
         NokiaHalKeyEvent ev{};
         while (core.pollKey(ev)) {
+            const uint64_t evMs = ev.timestamp_ms > 0 ? ev.timestamp_ms : nowMs;
+            const auto surface = core.osActiveSurfaceMode();
+            if (surface == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW && browserHost.isStarted()) {
+                if (ev.code == NOKIA_KEY_END && ev.pressed) {
+                    browserHost.stop();
+                    activeBrowserUrl.clear();
+                    core.osOnKey(ev.code, false, 0, false, evMs);
+                    continue;
+                }
+                if (ev.code != NOKIA_KEY_SOFT_LEFT && ev.code != NOKIA_KEY_SOFT_RIGHT) {
+                    browserHost.handleKeyEvent(static_cast<int32_t>(ev.code), ev.pressed, false);
+                }
+            }
             if (ev.pressed) {
-                const std::string curRoute = core.uiCurrentRoute();
-                if (curRoute == "image_editor") {
-                    const auto res = core.editorHandleKey(ev.code, false, 0);
-                    if (res == nokia::PhotoEditorKeyResult::EXIT_CLEAN ||
-                        res == nokia::PhotoEditorKeyResult::CONFIRM_DISCARD_EXIT) {
-                        core.editorClearSource();
-                        (void)core.uiPopBack();
-                    }
-                } else if (curRoute == "standby" && ev.code == NOKIA_KEY_UP) {
-                    (void)core.handleStandbyKey(NOKIA_KEY_UP, true);
-                } else {
-                    const auto act = core.uiHandleKey(static_cast<int32_t>(ev.code), core.uiCurrentItemCount());
-                    dispatchUiAction(core, static_cast<int32_t>(ev.code), act);
+                if (lastPressedCode != ev.code) {
+                    lastPressedCode = ev.code;
+                    pressStartMs = evMs;
+                    longPressFired = false;
+                }
+                core.osOnKey(ev.code, false, 0, false, evMs);
+            } else {
+                core.osOnKey(ev.code, false, 0, true, evMs);
+                if (lastPressedCode == ev.code) {
+                    lastPressedCode = NOKIA_KEY_NONE;
+                    longPressFired = false;
                 }
             }
         }
-        syncLinuxFbState(hal, core, fbState);
-        if (core.uiRenderFramebuffer(framebuffer.data(), width, width, height, fbState)) {
-            if (hal.display.present_rgba != nullptr) {
-                hal.display.present_rgba(hal.user_ctx, framebuffer.data(), width, height);
+
+        if (lastPressedCode != NOKIA_KEY_NONE && !longPressFired && (nowMs - pressStartMs) >= 650ULL) {
+            longPressFired = true;
+            core.osOnKey(lastPressedCode, true, 1, false, nowMs);
+        }
+
+        core.osTick(nowMs);
+        if (core.lifecycleState() == nokia::OsLifecycleState::POWER_OFF) {
+            break;
+        }
+
+        const auto surface = core.osActiveSurfaceMode();
+        if (surface == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW) {
+            const std::string targetUrl = core.osActiveSurfaceArg();
+            const std::string url = targetUrl.empty() ? "https://en.m.wikipedia.org" : targetUrl;
+            if (!browserHost.isStarted()) {
+                const float scale = static_cast<float>(vp.densityDpi > 0 ? vp.densityDpi : 160) / 160.0f;
+                if (browserHost.start(512, url, width, height, scale)) {
+                    activeBrowserUrl = url;
+                }
+            } else if (url != activeBrowserUrl) {
+                browserHost.navigate(url);
+                activeBrowserUrl = url;
             }
+        } else if (browserHost.isStarted()) {
+            browserHost.stop();
+            activeBrowserUrl.clear();
+        }
+
+        bool presented = false;
+        if (surface == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW && browserHost.isStarted() && browserHost.isChromiumReady()) {
+            const int32_t strideBytes = width * 4;
+            presented = browserHost.copyFrameRgba(
+                reinterpret_cast<uint8_t*>(framebuffer.data()),
+                strideBytes,
+                width,
+                height
+            );
+        }
+        if (!presented) {
+            presented = core.osRenderFramebuffer(
+                framebuffer.data(),
+                width,
+                width,
+                height
+            );
+        }
+        if (presented && hal.display.present_rgba != nullptr) {
+            hal.display.present_rgba(hal.user_ctx, framebuffer.data(), width, height);
         }
         if (hal.timer.sleep_ms != nullptr) {
             hal.timer.sleep_ms(hal.user_ctx, 16u);
         }
     }
 
+    browserHost.stop();
     core.shutdownCleanly();
     return 0;
 }

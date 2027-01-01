@@ -1,125 +1,153 @@
+#include "linux_browser_host.hpp"
+
 #include "../../browser/backends/chromium/ChromiumContentEngine.hpp"
 #include "../../browser/backends/chromium/ChromiumMemoryPolicy.hpp"
-#include "../../browser/include/NokiaBrowserEngine.hpp"
 #include "../../core/NokiaOsCore.hpp"
 #include "../common/ChromiumDynamicLoader.hpp"
 
-#include <memory>
-
 namespace nokia::linux_host {
 
-/**
- * Embedded Linux Browser Host linking pure C++20 NokiaOsCore + C17 Linux HAL
- * with Chromium Content API (Ozone DRM / Wayland / Framebuffer) behind IBrowserEngine.
- */
-class LinuxBrowserHost {
-public:
-    LinuxBrowserHost()
-        : osCore_(nokia_hal_create_platform_device()),
-          chromiumLoader_(),
-          browser_([this] {
+struct LinuxBrowserHost::Impl {
+    nokia::NokiaOsCore osCore;
+    nokia::platform::ChromiumDynamicLoader chromiumLoader;
+    nokia::browser::NokiaBrowserController browser;
+    bool started = false;
+
+    Impl()
+        : osCore(nokia_hal_create_platform_device()),
+          chromiumLoader(),
+          browser([this] {
               auto engine = std::make_unique<nokia::browser::ChromiumContentEngine>();
-              chromiumLoader_.loadAndAttach(*engine);
+              chromiumLoader.loadAndAttach(*engine);
               return engine;
           }()) {}
+};
 
-    void setHostObserver(nokia::browser::IBrowserHostObserver* observer) {
-        browser_.setHostObserver(observer);
+LinuxBrowserHost::LinuxBrowserHost() : impl_(std::make_unique<Impl>()) {}
+LinuxBrowserHost::~LinuxBrowserHost() = default;
+
+void LinuxBrowserHost::setHostObserver(nokia::browser::IBrowserHostObserver* observer) {
+    impl_->browser.setHostObserver(observer);
+}
+
+bool LinuxBrowserHost::start(int32_t targetRamMb, const std::string& initialUrl, int32_t widthPx, int32_t heightPx, float scale) {
+    if (widthPx <= 0 || heightPx <= 0) {
+        impl_->osCore.initialize(0, 0, 160);
+        const auto vp = impl_->osCore.currentViewport();
+        widthPx = vp.physicalW;
+        heightPx = vp.physicalH;
+        scale = static_cast<float>(vp.densityDpi) / 160.0f;
     }
+    auto mem = nokia::browser::ChromiumMemoryPolicy::defaultForRamMb(targetRamMb);
+    nokia::browser::BrowserSecurityPolicy sec;
+    nokia::browser::BrowserSettingsConfig cfg;
+    cfg.lowRam512MbMode = (targetRamMb <= 512);
 
-    bool start(int32_t targetRamMb, const std::string& initialUrl) {
-        osCore_.initialize(0, 0, 160);
-        const auto vp = osCore_.currentViewport();
-
-        auto mem = nokia::browser::ChromiumMemoryPolicy::defaultForRamMb(targetRamMb);
-        nokia::browser::BrowserSecurityPolicy sec;
-        nokia::browser::BrowserSettingsConfig cfg;
-        cfg.lowRam512MbMode = (targetRamMb <= 512);
-
-        if (!browser_.initialize(mem, sec, cfg)) return false;
-        browser_.setViewport(vp.physicalW, vp.physicalH, static_cast<float>(vp.densityDpi) / 160.0f);
-        return browser_.navigate(initialUrl);
+    if (!impl_->started) {
+        if (!impl_->browser.initialize(mem, sec, cfg)) {
+            return false;
+        }
+        impl_->started = true;
     }
+    impl_->browser.setViewport(widthPx, heightPx, scale);
+    return impl_->browser.navigate(initialUrl);
+}
 
-    void pollHardwareKeypad() {
-        NokiaHalKeyEvent ev{};
-        while (osCore_.pollKey(ev)) {
-            browser_.sendKeyEvent(ev.code, ev.pressed, false);
-            if (ev.pressed) {
-                browser_.handleKey(ev.code, false, 0);
-            }
+void LinuxBrowserHost::stop() {
+    if (impl_->started) {
+        impl_->browser.stop();
+        impl_->browser.detachSurface();
+        impl_->started = false;
+    }
+}
+
+bool LinuxBrowserHost::isStarted() const noexcept {
+    return impl_->started;
+}
+
+bool LinuxBrowserHost::navigate(const std::string& url) {
+    return impl_->browser.navigate(url);
+}
+
+void LinuxBrowserHost::handleKeyEvent(int32_t keyCode, bool pressed, bool isLongPress) {
+    impl_->browser.sendKeyEvent(static_cast<NokiaKeyCode>(keyCode), pressed, isLongPress);
+    if (pressed) {
+        impl_->browser.handleKey(static_cast<NokiaKeyCode>(keyCode), isLongPress, 0);
+    }
+}
+
+void LinuxBrowserHost::pollHardwareKeypad() {
+    NokiaHalKeyEvent ev{};
+    while (impl_->osCore.pollKey(ev)) {
+        impl_->browser.sendKeyEvent(ev.code, ev.pressed, false);
+        if (ev.pressed) {
+            impl_->browser.handleKey(ev.code, false, 0);
         }
     }
+}
 
-    bool copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx) {
-        return browser_.copyFrameRgba(dstRgba, dstStrideBytes, widthPx, heightPx);
-    }
+bool LinuxBrowserHost::copyFrameRgba(uint8_t* dstRgba, int32_t dstStrideBytes, int32_t widthPx, int32_t heightPx) {
+    return impl_->browser.copyFrameRgba(dstRgba, dstStrideBytes, widthPx, heightPx);
+}
 
-    void sendPointerEvent(float normX, float normY, int32_t eventKind) {
-        browser_.sendPointerEvent(normX, normY, eventKind);
-    }
+void LinuxBrowserHost::sendPointerEvent(float normX, float normY, int32_t eventKind) {
+    impl_->browser.sendPointerEvent(normX, normY, eventKind);
+}
 
-    void scrollBy(int32_t dxPx, int32_t dyPx) {
-        browser_.scrollBy(dxPx, dyPx);
-    }
+void LinuxBrowserHost::scrollBy(int32_t dxPx, int32_t dyPx) {
+    impl_->browser.scrollBy(dxPx, dyPx);
+}
 
-    void scrollToEdge(bool bottom) {
-        browser_.scrollToEdge(bottom);
-    }
+void LinuxBrowserHost::scrollToEdge(bool bottom) {
+    impl_->browser.scrollToEdge(bottom);
+}
 
-    void activateNode(int32_t nodeId, float normX, float normY) {
-        browser_.activateNode(nodeId, normX, normY);
-    }
+void LinuxBrowserHost::activateNode(int32_t nodeId, float normX, float normY) {
+    impl_->browser.activateNode(nodeId, normX, normY);
+}
 
-    void scanFocusNodes() {
-        browser_.scanFocusNodes();
-    }
+void LinuxBrowserHost::scanFocusNodes() {
+    impl_->browser.scanFocusNodes();
+}
 
-    void inspectAtPointer(float normX, float normY) {
-        browser_.inspectAtPointer(normX, normY);
-    }
+void LinuxBrowserHost::inspectAtPointer(float normX, float normY) {
+    impl_->browser.inspectAtPointer(normX, normY);
+}
 
-    void injectText(const std::string& text, bool replaceAll) {
-        browser_.injectText(text, replaceAll);
-    }
+void LinuxBrowserHost::injectText(const std::string& text, bool replaceAll) {
+    impl_->browser.injectText(text, replaceAll);
+}
 
-    void readSelection() {
-        browser_.readSelection();
-    }
+void LinuxBrowserHost::readSelection() {
+    impl_->browser.readSelection();
+}
 
-    void setDownloadDirectory(const std::string& dirPath) {
-        browser_.setDownloadDirectory(dirPath);
-    }
+void LinuxBrowserHost::setDownloadDirectory(const std::string& dirPath) {
+    impl_->browser.setDownloadDirectory(dirPath);
+}
 
-    void clearBrowsingData() {
-        browser_.clearBrowsingData();
-    }
+void LinuxBrowserHost::clearBrowsingData() {
+    impl_->browser.clearBrowsingData();
+}
 
-    bool openGmailApp(const std::string& gmailUrl = "https://mail.google.com/") {
-        return browser_.openMailApp(gmailUrl);
-    }
+bool LinuxBrowserHost::openGmailApp(const std::string& gmailUrl) {
+    return impl_->browser.openMailApp(gmailUrl);
+}
 
-    [[nodiscard]] nokia::browser::BrowserCursorKind cursorKind(
-        bool isLoading,
-        bool isEditable,
-        bool isInteractive
-    ) const noexcept {
-        (void)this;
-        return nokia::browser::NokiaBrowserController::resolveCursorKind(isLoading, isEditable, isInteractive);
-    }
+nokia::browser::BrowserCursorKind LinuxBrowserHost::cursorKind(
+    bool isLoading,
+    bool isEditable,
+    bool isInteractive
+) const noexcept {
+    return nokia::browser::NokiaBrowserController::resolveCursorKind(isLoading, isEditable, isInteractive);
+}
 
-    [[nodiscard]] bool isChromiumReady() const noexcept {
-        return browser_.isNativeChromiumLoaded();
-    }
+bool LinuxBrowserHost::isChromiumReady() const noexcept {
+    return impl_->browser.isNativeChromiumLoaded();
+}
 
-    [[nodiscard]] const std::string& chromiumLoadStatus() const noexcept {
-        return chromiumLoader_.lastStatus();
-    }
-
-private:
-    nokia::NokiaOsCore osCore_;
-    nokia::platform::ChromiumDynamicLoader chromiumLoader_;
-    nokia::browser::NokiaBrowserController browser_;
-};
+const std::string& LinuxBrowserHost::chromiumLoadStatus() const noexcept {
+    return impl_->chromiumLoader.lastStatus();
+}
 
 } // namespace nokia::linux_host

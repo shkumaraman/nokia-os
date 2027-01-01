@@ -8,17 +8,20 @@ This document describes the architecture of **Nokia S40** (`OS_NAME = "Nokia S40
 ┌────────────────────────────────────────────────────────────────────┐
 │ Thin Android Hardware Host (Zero Screens, Zero App Logic, Zero DB) │
 │  • MainActivity: edge-to-edge host, IME suppression, Broadcast     │
-│    telemetry receivers (battery/USB/headset/BT/Wi-Fi), BackHandler │
+│    telemetry receivers (battery/USB/headset/BT/Wi-Fi/PHONE_STATE/  │
+│    SMS_RECEIVED/SMS_CB_RECEIVED), BackHandler                      │
 │  • PhoneShell: physical Nokia 112 keypad bezel & torch LED         │
 │  • NokiaScreenHost: 480×600 ARGB_8888 Bitmap canvas layered over   │
 │    transparent HAL surface cutouts driven by NokiaHostSurfaceMode: │
 │      - CameraX PreviewView (CAMERA_PREVIEW)                        │
 │      - TextureView + MediaPlayer (VIDEO_PLAYER)                    │
 │      - Hardened NoImeWebView (WEB_VIEWPORT)                        │
-│  • NokiaHalHostAdapter: torch, tone bursts, ringtones, vibrator,   │
-│    MediaPlayer audio, HTTPS radio stream, raw Socket/TLS SMTP,     │
-│    BluetoothAdapter, WifiManager/LocalOnlyHotspot, TelephonyManager│
-│    (read-only modem IMEI + SIM/signal telemetry), TTS, Clipboard   │
+│  • NokiaHalHostAdapter: torch, tone bursts, ringtones, AudioRecord │
+│    WAV recorder, Equalizer, vibrator, MediaPlayer audio, Radio     │
+│    Browser API, sync/async TLS/STARTTLS SMTP & IMAP (ioExecutor),  │
+│    BluetoothAdapter (incl. A2DP/HEADSET disconnect), Wi-Fi/Hotspot,│
+│    TelecomManager/SmsManager/sendUssdRequest (HandlerThread),      │
+│    LocationManager GPS, USB settings intent, TTS, Clipboard        │
 │  • S40FilePicker (Photo Picker / SAF) & NokiaKey enum (codes 1..21)│
 └─────────────────────────┬──────────────────────────────────────────┘
                           │ JNI (NokiaNativeBridge,
@@ -50,13 +53,16 @@ This document describes the architecture of **Nokia S40** (`OS_NAME = "Nokia S40
 ┌─────────────────────────▼──────────────────────────────────────────┐
 │ Platform HAL Implementations (hal/linux/ vs. hal/android/)           │
 │  • Linux HAL (hal/linux/): nokia_hal_linux.c (/dev/fb0, evdev,     │
-│    sysfs, V4L2 probe, mmcli IMEI, BlueZ BT, nmcli/wpa_cli WLAN/AP, │
-│    POSIX fs), nokia_platform_services_linux.c, nokia_gpu_linux.cpp │
-│    + platform/linux/ (nokia_linux_main.cpp, nokia_linux_runtime.cpp)│
+│    sysfs/ConfigFS USB, V4L2 /dev/video0, mmcli SIM/call/SMS/USSD/  │
+│    IMEI, ffplay/mpv/ffmpeg media/rec, openssl SMTP/IMAP, curl      │
+│    radio dir, gpsd TCP, BlueZ, nmcli/wpa_cli, POSIX fs),           │
+│    nokia_platform_services_linux.c (xdg-open, espeak-ng),          │
+│    nokia_gpu_linux.cpp + platform/linux/ (nokia_linux_main.cpp,    │
+│    nokia_linux_runtime.cpp, linux_browser_host.hpp/.cpp)           │
 │  • Android HAL (hal/android/): nokia_hal_android.c,                │
 │    nokia_platform_services_android.c, nokia_gpu_android.cpp        │
 │    + platform/android/ (nokia_host_jni.cpp, nokia_jni_bridge.cpp,  │
-│      nokia_jvm_jni_bridge.cpp, browser_jni_bridge.cpp)             │
+│      nokia_jni_utf.hpp)                                            │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -74,12 +80,12 @@ This document describes the architecture of **Nokia S40** (`OS_NAME = "Nokia S40
   - **Text Input (`NokiaInputController` + `NokiaFbOverlays`)**: Pure C++ multi-tap/T9 keypad input and full-screen `*` `[Emoji] [Symbol]` picker with grapheme-safe deletion (`dropLastGrapheme` / `truncateGraphemes`) and zero Android IME dialogs.
   - **Photo Editor & Image Codec (`NokiaPhotoEditorService` + `NokiaImageCodec`)**: Pure C++ `JPEG`/`PNG`/`BMP`/`GIF` decoding (`stb_image.h`), area-box downsampling, keypad-only mode-locked editing, and atomic JPEG export (`stb_image_write.h`).
   - **Font Shaping & BiDi**: `NokiaFontEngine` + `NokiaGpos` (`stb_truetype.h` + 12 bundled Noto Sans `.ttf` fonts covering Latin + 22 Indian languages + RTL `ks`/`sd`/`ur`).
-  - **OpenGL ES 3.0 & J2ME**: `NokiaGpuEngine` + `NokiaJvmGlesBinding` (`com/nokia/os/gl/GLES30`) and `NokiaJvmInterpreter` (`mode=7`).
+  - **OpenGL ES 3.0 & J2ME**: `JarMidletSession` (ZIP Central Directory + `inflateRawDeflate` + `MANIFEST.MF` parser) driving `NokiaJvmInterpreter` (`mode=7`), `NokiaGpuEngine` + `NokiaJvmGlesBinding` (`com/nokia/os/gl/GLES30`), with explicit C++ error dialogs on invalid/unsupported `.jar` packages.
   - **Browser Controller**: `NokiaBrowserController` + `ChromiumContentEngine` behind versioned C17 `nokia_chromium_c_api.h`.
 - **Android Hardware Host (`app/src/main/java/com/example/`)**:
   - Renders the `480×600` C++ framebuffer bitmap in `NokiaScreenHost` inside `PhoneShell`.
   - Activates native hardware surfaces (`CameraX`, `MediaPlayer` + `TextureView`, `NoImeWebView`) strictly underneath C++ transparent framebuffer cutouts (`clearTransparentRect`).
-  - Executes hardware actions requested by `NokiaOsRuntime` via `NokiaHalHostAdapter` (audio, torch, vibrator, raw Socket/SSLSocket SMTP, Bluetooth, Wi-Fi/Hotspot, `TelephonyManager` IMEI/SIM telemetry, TTS, Clipboard, `ACTION_SEND`, Photo Picker/SAF).
+  - Executes hardware actions requested by `NokiaOsRuntime` via `NokiaHalHostAdapter` (audio, `AudioRecord` WAV capture, `Equalizer`, torch, vibrator, SMTP/IMAP sockets & Radio Browser API on `ioExecutor`, Bluetooth incl. `A2DP`/`HEADSET` disconnect, Wi-Fi/Hotspot, `TelecomManager`/`SmsManager`/`sendUssdRequest` on dedicated `HandlerThread`, `LocationManager` GPS, USB settings intent, read-only IMEI/SIM telemetry, TTS, Clipboard, `ACTION_SEND`, Photo Picker/SAF).
 
 ## 3. Softkey, Keypad & Editor Conventions
 
@@ -94,11 +100,12 @@ This document describes the architecture of **Nokia S40** (`OS_NAME = "Nokia S40
 
 - Zero unrestricted `@JavascriptInterface` bridges in webpages; strict URL scheme rejection (`javascript:`, `data:`, `vbscript:`, `file:`, `content:`).
 - Read-only hardware IMEI lookup without fallback spoofing or `ANDROID_ID` substitution; no `WRITE_EXTERNAL_STORAGE` or `READ_MEDIA_*` permissions (uses Android Photo Picker / SAF `S40FilePicker`).
+- `NokiaHalHostAdapter` runs blocking network calls (`SMTP`, `IMAP`, Radio Browser API) off the main thread via `ioExecutor` and executes `sendUssdRequest` callbacks on a dedicated `HandlerThread("nokia-ussd")` to prevent ANRs/deadlocks; SMTP/IMAP headers strip CRLF characters, and Linux subprocess calls use `execvp` argument arrays without shell invocation.
 - `NokiaImageCodec` validates file size (`<= 32 MiB`), image header dimensions (`1..8192`), and total pixel count (`<= 4096×4096`) before decoding, writing JPEGs atomically via temporary files.
 - J2ME `.jar`/`.jad` downloads are strictly manual-install and sandboxed to `C:/` and virtual `E:/` with SSRF-guarded sockets.
 
 ## 5. Verification Scope
 
-- **Android Gradle / NDK Build**: `compile_applet` builds `libnokia_os.so` across all 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) and compiles the thin Kotlin host.
-- **Native Linux Tests (`nokia_os_native_test`, `nokia_browser_native_test`)**: Executed in `.github/workflows/linux-test.yml`—covers SQLite3 persistence, `user_version = 0 -> 1` data preservation, `user_version = 99` mismatch error dialog & data safety, `OS_NAME` & C++/HAL-free UI copy, `*#06#` read-only HAL IMEI (`Unavailable` fallback + real modem pass-through), keyguard emergency dial, and full 4-domain framebuffer rendering.
-- **JVM / Robolectric Unit Tests**: `./gradlew :app:testDebugUnitTest` (`ThinHostContractTest`, `S40FilePickerTest`).
+- **Android Gradle / NDK Build**: `compile_applet` / `./gradlew assembleDebug` builds `libnokia_os.so` across `arm64-v8a`, `armeabi-v7a`, `x86` (and `x86_64` in `abiFilters`) and compiles the thin Kotlin host.
+- **Native Linux Tests (`nokia_os_native_test`, `nokia_browser_native_test`)**: Executed in `.github/workflows/linux-test.yml` (requires host glibc compiler/sysroot)—covers SQLite3 persistence, `user_version = 0 -> 1` data preservation, `user_version = 99` mismatch error dialog & data safety, `OS_NAME` & C++/HAL-free UI copy, `*#06#` read-only HAL IMEI (`Unavailable` fallback + real modem pass-through), keyguard emergency dial, and full 4-domain framebuffer rendering.
+- **JVM / Robolectric Unit Tests**: `./gradlew :app:testDebugUnitTest` (`ThinHostContractTest`, `S40FilePickerTest` — 5/5 passing, verifying all 63 reflective JNI callback signatures and keypad test tags).

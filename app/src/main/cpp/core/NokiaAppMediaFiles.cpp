@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include "NokiaFbIcons.hpp"
@@ -166,9 +168,12 @@ void NokiaOsRuntime::tickMediaFiles(uint64_t nowMs) {
         mf_.videoHudVisible = false;
     }
 
-    // Voice recorder live timer & meter bars
     if (sid == NokiaUiScreenId::VOICE_RECORDER && mf_.voiceRecState == 1) {
-        mf_.voiceRecBars = 1 + static_cast<int32_t>((nowMs / 180ULL) % 5ULL);
+        int32_t amp = 0;
+        if (core_.hal_.audio.rec_get_amplitude != nullptr) {
+            amp = core_.hal_.audio.rec_get_amplitude(core_.hal_.user_ctx);
+        }
+        mf_.voiceRecBars = std::clamp((amp + 10) / 20, 0, 5);
     } else if (mf_.voiceRecState != 1) {
         mf_.voiceRecBars = 0;
     }
@@ -712,6 +717,9 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
             mf_.eqPresetIndex = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
             core_.db_.setSetting("eq_preset", std::to_string(mf_.eqPresetIndex));
+            if (core_.hal_.audio.set_eq_preset != nullptr) {
+                (void)core_.hal_.audio.set_eq_preset(core_.hal_.user_ctx, mf_.eqPresetIndex);
+            }
             showToast("EQ: " + eqPresetNames()[static_cast<size_t>(mf_.eqPresetIndex)], nowMs);
             popBackAndSync();
             return true;
@@ -780,6 +788,13 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
     if (sid == NokiaUiScreenId::VOICE_RECORDER) {
         if (code == NOKIA_KEY_SOFT_RIGHT) {
             if (mf_.voiceRecState == 1 || mf_.voiceRecState == 2) {
+                if (core_.hal_.audio.rec_stop != nullptr) {
+                    (void)core_.hal_.audio.rec_stop(core_.hal_.user_ctx);
+                }
+                if (!mf_.voiceActivePath.empty()) {
+                    std::remove(mf_.voiceActivePath.c_str());
+                }
+                mf_.voiceActivePath.clear();
                 mf_.voiceRecState = 0;
                 mf_.voiceRecAccumMs = 0;
                 mf_.voiceRecBars = 0;
@@ -795,25 +810,50 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
         }
         if (code == NOKIA_KEY_SELECT) {
             if (mf_.voiceRecState == 0) {
+                if (core_.hal_.audio.rec_start == nullptr) {
+                    showToast("Mic recorder unavailable", nowMs);
+                    return true;
+                }
+                const std::string root = core_.fsStorageRoot(NokiaStorageVolume::PHONE);
+                const std::string recDir = root.empty() ? "Recordings" : (root + "/Recordings");
+                mkdir(recDir.c_str(), 0755);
+                const std::string fname = "REC_" + std::to_string(nowMs) + ".wav";
+                const std::string outPath = recDir + "/" + fname;
+                if (!core_.hal_.audio.rec_start(core_.hal_.user_ctx, outPath.c_str())) {
+                    showToast("Mic capture failed", nowMs);
+                    return true;
+                }
+                mf_.voiceActivePath = outPath;
+                mf_.voiceLastClipName = fname;
                 mf_.voiceRecState = 1;
                 mf_.voiceRecStartMs = nowMs;
                 mf_.voiceRecAccumMs = 0;
-                core_.playBeep(1020u, 70u);
-            } else if (mf_.voiceRecState == 1) {
-                mf_.voiceRecAccumMs += (nowMs >= mf_.voiceRecStartMs) ? (nowMs - mf_.voiceRecStartMs) : 0ULL;
+                core_.playBeep(1020u, 60u);
+            } else if (mf_.voiceRecState == 1 || mf_.voiceRecState == 2) {
+                if (mf_.voiceRecState == 1) {
+                    mf_.voiceRecAccumMs += (nowMs >= mf_.voiceRecStartMs) ? (nowMs - mf_.voiceRecStartMs) : 0ULL;
+                }
+                const bool stopped = (core_.hal_.audio.rec_stop != nullptr) &&
+                                     core_.hal_.audio.rec_stop(core_.hal_.user_ctx);
                 mf_.voiceRecState = 0;
-                const std::string fname = "REC_" + std::to_string(nowMs) + ".m4a";
-                mf_.voiceLastClipName = fname;
-                DbFileItem item;
-                item.name = fname;
-                item.folder = "Recordings";
-                item.storage = "Phone";
-                item.mimeType = "audio/mp4";
-                item.sizeKb = std::max<int32_t>(4, static_cast<int32_t>(mf_.voiceRecAccumMs / 250ULL));
-                item.createdAt = static_cast<int64_t>(nowMs);
-                core_.db_.insertFile(item);
+                mf_.voiceRecBars = 0;
+                struct stat st{};
+                if (stopped && !mf_.voiceActivePath.empty() && stat(mf_.voiceActivePath.c_str(), &st) == 0 && st.st_size > 44) {
+                    DbFileItem item;
+                    item.name = mf_.voiceLastClipName.empty() ? ("REC_" + std::to_string(nowMs) + ".wav") : mf_.voiceLastClipName;
+                    item.folder = "Recordings";
+                    item.storage = "Phone";
+                    item.mimeType = endsWithCI(item.name, ".m4a") ? "audio/mp4" : "audio/wav";
+                    item.sizeKb = std::max<int32_t>(1, static_cast<int32_t>((st.st_size + 1023) / 1024));
+                    item.resourceKey = mf_.voiceActivePath;
+                    item.createdAt = static_cast<int64_t>(nowMs);
+                    core_.db_.insertFile(item);
+                    showToast("Saved " + item.name, nowMs);
+                } else {
+                    showToast("Recording save failed", nowMs);
+                }
+                mf_.voiceActivePath.clear();
                 mf_.voiceRecAccumMs = 0;
-                showToast("Saved " + fname, nowMs);
             }
             return true;
         }
@@ -1072,7 +1112,7 @@ bool NokiaOsRuntime::openMediaFilesOptions(NokiaUiScreenId sid) {
         return true;
     }
     if (sid == NokiaUiScreenId::FM_RADIO) {
-        openContextOptions({"Save preset", "Loudspeaker / Headset", "Switch Hardware / Online", "Seek forward"}, [this](int32_t opt) {
+        openContextOptions({"Save preset", "Refresh Online Directory", "Loudspeaker / Headset", "Switch Hardware / Online", "Seek forward"}, [this](int32_t opt) {
             if (opt == 0) {
                 DbFmPreset p;
                 p.freqKhz = core_.radioHwFreqKhz();
@@ -1081,8 +1121,49 @@ bool NokiaOsRuntime::openMediaFilesOptions(NokiaUiScreenId sid) {
                 core_.db_.upsertFmPreset(p);
                 showToast("Preset saved");
             } else if (opt == 1) {
-                handleMediaFilesKey(NokiaUiScreenId::FM_RADIO, NOKIA_KEY_STAR, false, lastTickMs_);
+                char jsonBuf[16384]{};
+                if (core_.hal_.radio.fetch_directory != nullptr) {
+                    if (!core_.hal_.radio.fetch_directory(core_.hal_.user_ctx, "", "", jsonBuf, sizeof(jsonBuf))) {
+                        showToast("Offline: using saved presets");
+                        return;
+                    }
+                    std::string body(jsonBuf);
+                    int32_t added = 0;
+                    size_t pos = 0;
+                    int32_t freq = 88100;
+                    while (added < 10) {
+                        const size_t nKey = body.find("\"name\":\"", pos);
+                        if (nKey == std::string::npos) break;
+                        const size_t nEnd = body.find('"', nKey + 8);
+                        if (nEnd == std::string::npos) break;
+                        const std::string stName = body.substr(nKey + 8, nEnd - (nKey + 8));
+                        const size_t uKey = body.find("\"url_resolved\":\"", nEnd);
+                        if (uKey == std::string::npos) break;
+                        const size_t uEnd = body.find('"', uKey + 16);
+                        if (uEnd == std::string::npos) break;
+                        const std::string stUrl = body.substr(uKey + 16, uEnd - (uKey + 16));
+                        if (!stName.empty() && !stUrl.empty()) {
+                            DbFmPreset p;
+                            p.freqKhz = freq;
+                            freq += 200;
+                            p.name = stName.substr(0, 32);
+                            p.streamUrl = stUrl;
+                            p.updatedAt = static_cast<int64_t>(lastTickMs_);
+                            core_.db_.upsertFmPreset(p);
+                            ++added;
+                        }
+                        pos = uEnd + 1;
+                    }
+                    showToast(added > 0 ? ("Synced " + std::to_string(added) + " stations") : "Using saved stations");
+                } else if (core_.hal_.host.request_action != nullptr) {
+                    core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_FETCH_RADIO_DIR, "", "");
+                    showToast("Fetching radio directory...");
+                } else {
+                    showToast("Offline: using saved presets");
+                }
             } else if (opt == 2) {
+                handleMediaFilesKey(NokiaUiScreenId::FM_RADIO, NOKIA_KEY_STAR, false, lastTickMs_);
+            } else if (opt == 3) {
                 handleMediaFilesKey(NokiaUiScreenId::FM_RADIO, NOKIA_KEY_HASH, false, lastTickMs_);
             } else {
                 (void)core_.radioHwSeek(true);
@@ -1091,14 +1172,42 @@ bool NokiaOsRuntime::openMediaFilesOptions(NokiaUiScreenId sid) {
         return true;
     }
     if (sid == NokiaUiScreenId::VOICE_RECORDER) {
-        openContextOptions({mf_.voiceRecState == 1 ? "Stop & save" : "Start recording", "Recordings list"}, [this](int32_t opt) {
-            if (opt == 0) {
-                handleMediaFilesKey(NokiaUiScreenId::VOICE_RECORDER, NOKIA_KEY_SELECT, false, lastTickMs_);
-            } else {
-                mf_.galleryCategory = "Recordings";
-                navigateToRoute("gallery_folder");
-            }
-        });
+        if (mf_.voiceRecState == 1 || mf_.voiceRecState == 2) {
+            const char* toggleLbl = (mf_.voiceRecState == 1) ? "Pause" : "Resume";
+            openContextOptions({"Stop & save", toggleLbl, "Discard", "Recordings list"}, [this](int32_t opt) {
+                if (opt == 0) {
+                    handleMediaFilesKey(NokiaUiScreenId::VOICE_RECORDER, NOKIA_KEY_SELECT, false, lastTickMs_);
+                } else if (opt == 1) {
+                    const bool wantPause = (mf_.voiceRecState == 1);
+                    if (core_.hal_.audio.rec_pause != nullptr && core_.hal_.audio.rec_pause(core_.hal_.user_ctx, wantPause)) {
+                        if (wantPause) {
+                            mf_.voiceRecAccumMs += (lastTickMs_ >= mf_.voiceRecStartMs) ? (lastTickMs_ - mf_.voiceRecStartMs) : 0ULL;
+                            mf_.voiceRecState = 2;
+                            mf_.voiceRecBars = 0;
+                        } else {
+                            mf_.voiceRecStartMs = lastTickMs_;
+                            mf_.voiceRecState = 1;
+                        }
+                    } else {
+                        showToast("Pause unavailable");
+                    }
+                } else if (opt == 2) {
+                    handleMediaFilesKey(NokiaUiScreenId::VOICE_RECORDER, NOKIA_KEY_SOFT_RIGHT, false, lastTickMs_);
+                } else {
+                    mf_.galleryCategory = "Recordings";
+                    navigateToRoute("gallery_folder");
+                }
+            });
+        } else {
+            openContextOptions({"Start recording", "Recordings list"}, [this](int32_t opt) {
+                if (opt == 0) {
+                    handleMediaFilesKey(NokiaUiScreenId::VOICE_RECORDER, NOKIA_KEY_SELECT, false, lastTickMs_);
+                } else {
+                    mf_.galleryCategory = "Recordings";
+                    navigateToRoute("gallery_folder");
+                }
+            });
+        }
         return true;
     }
     return false;

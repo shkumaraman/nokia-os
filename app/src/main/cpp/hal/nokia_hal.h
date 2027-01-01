@@ -107,11 +107,17 @@ typedef struct NokiaHalInputOps {
     bool (*poll_key)(void* ctx, NokiaHalKeyEvent* out_event);
 } NokiaHalInputOps;
 
-/* 3. Audio hardware interface */
+/* 3. Audio & Voice Recorder hardware interface */
 typedef struct NokiaHalAudioOps {
     void (*beep)(void* ctx, uint32_t freq_hz, uint32_t duration_ms);
     void (*set_volume)(void* ctx, uint8_t percent);
     void (*stop)(void* ctx);
+    bool (*rec_start)(void* ctx, const char* out_path);
+    bool (*rec_pause)(void* ctx, bool paused);
+    bool (*rec_stop)(void* ctx);
+    int32_t (*rec_get_amplitude)(void* ctx);
+    bool (*rec_is_recording)(void* ctx);
+    bool (*set_eq_preset)(void* ctx, int32_t preset_index);
 } NokiaHalAudioOps;
 
 /* 4. Storage hardware interface */
@@ -212,11 +218,13 @@ typedef struct NokiaHalCameraOps {
     void (*set_flash)(void* ctx, bool enabled);
 } NokiaHalCameraOps;
 
-/* 10. SMTP Email host integration HAL */
+/* 10. SMTP / IMAP Email host integration HAL */
 typedef struct NokiaHalMailOps {
     NokiaMailAppMode (*get_mode)(void* ctx);
     bool (*set_mode)(void* ctx, NokiaMailAppMode mode);
     bool (*is_smtp_configured)(void* ctx);
+    bool (*send_smtp)(void* ctx, const char* host, int32_t port, int32_t security, const char* username, const char* password, const char* from_email, const char* to_email, const char* rfc5322_body);
+    bool (*sync_imap)(void* ctx, const char* host, int32_t port, const char* username, const char* password, int32_t max_messages, char* out_json, size_t max_len);
 } NokiaHalMailOps;
 
 /* 11. Hardware FM & online stream Radio HAL */
@@ -335,7 +343,17 @@ typedef struct NokiaHalTelephonyOps {
     void (*end_call)(void* ctx);
     bool (*send_dtmf)(void* ctx, char digit);
     bool (*send_sms)(void* ctx, int32_t sim_slot, const char* number, const char* text);
+    bool (*send_ussd)(void* ctx, int32_t sim_slot, const char* code, char* out_response, size_t max_len);
+    bool (*send_mms)(void* ctx, int32_t sim_slot, const char* number, const char* subject, const char* body, const char* attachment_path);
+    bool (*set_call_divert)(void* ctx, int32_t sim_slot, int32_t reason, bool enable, const char* target_number);
+    bool (*set_call_barring)(void* ctx, int32_t sim_slot, int32_t facility, bool enable, const char* pin);
 } NokiaHalTelephonyOps;
+
+/* 15b. Location / GPS HAL */
+typedef struct NokiaHalLocationOps {
+    bool (*is_available)(void* ctx);
+    bool (*get_fix)(void* ctx, double* out_lat, double* out_lon, float* out_acc_m, char* out_status, size_t status_cap);
+} NokiaHalLocationOps;
 
 /* 16. Thin Host Surface & OS Action Dispatch HAL (zero OS logic in host) */
 typedef enum NokiaHostSurfaceMode {
@@ -355,7 +373,12 @@ typedef enum NokiaHostAction {
     NOKIA_HOST_ACT_REQUEST_PERMISSION = 5,
     NOKIA_HOST_ACT_PLAY_RINGTONE = 6,
     NOKIA_HOST_ACT_STOP_RINGTONE = 7,
-    NOKIA_HOST_ACT_BROWSER_CMD = 8
+    NOKIA_HOST_ACT_BROWSER_CMD = 8,
+    NOKIA_HOST_ACT_SEND_USSD = 9,
+    NOKIA_HOST_ACT_SEND_MMS = 10,
+    NOKIA_HOST_ACT_SYNC_IMAP = 11,
+    NOKIA_HOST_ACT_CHECK_UPDATE = 12,
+    NOKIA_HOST_ACT_FETCH_RADIO_DIR = 13
 } NokiaHostAction;
 
 typedef struct NokiaHalHostOps {
@@ -382,6 +405,7 @@ typedef struct NokiaHalDevice {
     NokiaHalWifiOps wifi;
     NokiaHalHotspotOps hotspot;
     NokiaHalTelephonyOps telephony;
+    NokiaHalLocationOps location;
     NokiaHalHostOps host;
 } NokiaHalDevice;
 

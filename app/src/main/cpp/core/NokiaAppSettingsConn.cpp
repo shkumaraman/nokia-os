@@ -822,12 +822,48 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
+            const int32_t idx = core_.uiEngine_.currentSelectedIndex();
             auto conn = core_.connectivityService_.state();
-            if (core_.uiEngine_.currentSelectedIndex() == 0) {
+            if (idx == 0) {
                 conn.locationEnabled = !conn.locationEnabled;
                 core_.connectivityService_.syncState(conn);
                 core_.db_.setSetting("location_enabled", conn.locationEnabled ? "1" : "0");
+                if (!conn.locationEnabled) {
+                    sc_.hasGpsFix = false;
+                    sc_.gpsStatus = "GPS off";
+                } else if (core_.hal_.location.get_fix != nullptr) {
+                    double lat = 0.0, lon = 0.0;
+                    char statusBuf[64]{};
+                    if (core_.hal_.location.get_fix(core_.hal_.user_ctx, &lat, &lon, nullptr, statusBuf, sizeof(statusBuf))) {
+                        sc_.hasGpsFix = true;
+                        sc_.gpsLat = lat;
+                        sc_.gpsLon = lon;
+                        sc_.gpsStatus = std::to_string(lat).substr(0, 8) + "," + std::to_string(lon).substr(0, 8);
+                    } else {
+                        sc_.hasGpsFix = false;
+                        sc_.gpsStatus = statusBuf[0] != '\0' ? statusBuf : "Searching / Unavailable";
+                    }
+                }
                 showToast(conn.locationEnabled ? "GPS location on" : "GPS location off", nowMs);
+            } else if (idx == 2) {
+                if (core_.hal_.location.get_fix != nullptr) {
+                    double lat = 0.0, lon = 0.0;
+                    char statusBuf[64]{};
+                    if (core_.hal_.location.get_fix(core_.hal_.user_ctx, &lat, &lon, nullptr, statusBuf, sizeof(statusBuf))) {
+                        sc_.hasGpsFix = true;
+                        sc_.gpsLat = lat;
+                        sc_.gpsLon = lon;
+                        sc_.gpsStatus = std::to_string(lat).substr(0, 8) + "," + std::to_string(lon).substr(0, 8);
+                        showToast("GPS fix acquired", nowMs);
+                    } else {
+                        sc_.hasGpsFix = false;
+                        sc_.gpsStatus = statusBuf[0] != '\0' ? statusBuf : "No GPS fix";
+                        showToast(sc_.gpsStatus, nowMs);
+                    }
+                } else {
+                    sc_.gpsStatus = "GPS unavailable";
+                    showToast("GPS unavailable", nowMs);
+                }
             }
             return true;
         }
@@ -862,10 +898,24 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
             const int32_t idx = core_.uiEngine_.currentSelectedIndex();
-            if (idx == 0) sc_.divertAllCalls = !sc_.divertAllCalls;
-            else if (idx == 1) sc_.divertWhenBusy = !sc_.divertWhenBusy;
-            else { sc_.divertAllCalls = false; sc_.divertWhenBusy = false; }
-            showToast("Divert setting updated", nowMs);
+            if (core_.hal_.telephony.set_call_divert == nullptr) {
+                showToast("Call divert unavailable", nowMs);
+                return true;
+            }
+            const bool enable = (idx == 0) ? !sc_.divertAllCalls : (idx == 1 ? !sc_.divertWhenBusy : false);
+            if (idx != 2 && enable && cm_.voiceMailboxNumber.empty()) {
+                showToast("Set voice mailbox number first", nowMs);
+                return true;
+            }
+            const char* num = (idx == 2) ? "" : cm_.voiceMailboxNumber.c_str();
+            if (core_.hal_.telephony.set_call_divert(core_.hal_.user_ctx, 0, idx, enable, num)) {
+                if (idx == 0) sc_.divertAllCalls = enable;
+                else if (idx == 1) sc_.divertWhenBusy = enable;
+                else { sc_.divertAllCalls = false; sc_.divertWhenBusy = false; }
+                showToast("Divert updated", nowMs);
+            } else {
+                showToast("Divert unsupported or failed", nowMs);
+            }
             return true;
         }
         return true;
@@ -879,10 +929,25 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
             const int32_t idx = core_.uiEngine_.currentSelectedIndex();
-            if (idx == 0) sc_.barOutgoing = !sc_.barOutgoing;
-            else if (idx == 1) sc_.barIncoming = !sc_.barIncoming;
-            else sc_.barInternational = !sc_.barInternational;
-            showToast("Call barring updated", nowMs);
+            if (core_.hal_.telephony.set_call_barring == nullptr) {
+                showToast("Call barring unavailable", nowMs);
+                return true;
+            }
+            const bool enable = (idx == 0) ? !sc_.barOutgoing : (idx == 1 ? !sc_.barIncoming : !sc_.barInternational);
+            openTextInput(TextInputConfig{"Barring PIN", "", "4-digit PIN", NokiaInputService::kTypePassword, 8, false, true, ""}, [this, idx, enable](const std::string& pin) {
+                if (pin.size() < 4u) {
+                    showToast("Invalid PIN");
+                    return;
+                }
+                if (core_.hal_.telephony.set_call_barring(core_.hal_.user_ctx, 0, idx, enable, pin.c_str())) {
+                    if (idx == 0) sc_.barOutgoing = enable;
+                    else if (idx == 1) sc_.barIncoming = enable;
+                    else sc_.barInternational = enable;
+                    showToast("Call barring updated");
+                } else {
+                    showToast("Barring unsupported or failed");
+                }
+            });
             return true;
         }
         return true;
@@ -1266,11 +1331,29 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
 
     if (sid == NokiaUiScreenId::SOFTWARE_UPDATE) {
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
-            moveSel(3);
+            moveSel(4);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            showToast(std::string(OS_NAME) + " is up to date", nowMs);
+            const int32_t idx = core_.uiEngine_.currentSelectedIndex();
+            if (idx == 3) {
+                const std::string curUrl = core_.db_.getSetting("update_url", sc_.updateUrl);
+                openTextInput(TextInputConfig{"Update endpoint URL", curUrl, "https://.../version.json", NokiaInputService::kTypeUrl, 192, false, false, ""}, [this](const std::string& v) {
+                    sc_.updateUrl = v;
+                    core_.db_.setSetting("update_url", v);
+                    showToast("Update URL saved");
+                });
+                return true;
+            }
+            const std::string url = core_.db_.getSetting("update_url", sc_.updateUrl);
+            if (url.empty()) {
+                showToast("Offline: no update URL set", nowMs);
+            } else if (core_.hal_.host.request_action != nullptr) {
+                core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_CHECK_UPDATE, url.c_str(), "1.0.0");
+                showToast("Checking for updates...", nowMs);
+            } else {
+                showToast("Offline mode", nowMs);
+            }
             return true;
         }
         return true;
@@ -1552,8 +1635,12 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
         const auto c = core_.connectivityService_.state();
         out.mode = 1;
         out.headerTitle = "Location";
-        out.rowLabels = {"GPS positioning", "Assisted GPS", "Source"};
-        out.rowValues = {c.locationEnabled ? "On" : "Off", "Auto", "Internal GPS"};
+        out.rowLabels = {"GPS positioning", "Assisted GPS", "Coordinates / Fix"};
+        out.rowValues = {
+            c.locationEnabled ? "On" : "Off",
+            core_.hal_.location.is_available != nullptr && core_.hal_.location.is_available(core_.hal_.user_ctx) ? "Ready" : "Unavailable",
+            sc_.gpsStatus
+        };
         return true;
     }
 
@@ -1757,10 +1844,11 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
     }
 
     if (sid == NokiaUiScreenId::SOFTWARE_UPDATE) {
+        const std::string url = core_.db_.getSetting("update_url", sc_.updateUrl);
         out.mode = 1;
         out.headerTitle = "Device update";
-        out.rowLabels = {"OS", "Build", "Status"};
-        out.rowValues = {OS_NAME, "Release", "Up to date"};
+        out.rowLabels = {"OS", "Build", "Status", "Endpoint"};
+        out.rowValues = {OS_NAME, "1.0.0", url.empty() ? "Offline" : "Configured", url.empty() ? "<Set URL>" : url};
         return true;
     }
 

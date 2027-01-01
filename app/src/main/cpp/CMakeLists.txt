@@ -203,6 +203,7 @@ if(NOT ANDROID)
 
     add_executable(nokia_os_runner
         platform/linux/nokia_linux_main.cpp
+        platform/linux/linux_browser_host.cpp
         hal/linux/nokia_gpu_linux.cpp
     )
     target_compile_features(nokia_os_runner PRIVATE cxx_std_20)
@@ -215,7 +216,10 @@ if(NOT ANDROID)
             nokia_os_core
             nokia_hal
             nokia_hal_linux
+            nokia_browser_core
+            nokia_browser_chromium
             nokia_compiler_warnings
+            ${CMAKE_DL_LIBS}
     )
     if(linux-egl-lib AND linux-gles3-lib AND linux-egl-inc AND linux-gles3-inc)
         target_compile_definitions(nokia_os_runner PRIVATE NOKIA_HAS_LINUX_GLES3=1)
@@ -319,8 +323,6 @@ else()
     add_library(nokia_os SHARED
         platform/android/nokia_jni_bridge.cpp
         platform/android/nokia_host_jni.cpp
-        platform/android/nokia_jvm_jni_bridge.cpp
-        platform/android/browser_jni_bridge.cpp
         hal/android/nokia_gpu_android.cpp
     )
     target_compile_features(nokia_os PRIVATE cxx_std_20)
@@ -338,8 +340,6 @@ else()
             nokia_os_core
             nokia_hal
             nokia_hal_android
-            nokia_browser_core
-            nokia_browser_chromium
             nokia_compiler_warnings
             ${log-lib}
             ${jnigraphics-lib}

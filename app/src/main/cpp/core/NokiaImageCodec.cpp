@@ -532,4 +532,28 @@ bool NokiaImageCodec::saveJpegToFile(
     return true;
 }
 
+bool NokiaImageCodec::inflateRawDeflate(
+    const uint8_t* src,
+    size_t srcLen,
+    std::vector<uint8_t>& outBytes
+) {
+    outBytes.clear();
+    if (src == nullptr || srcLen == 0u || srcLen > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    int outLen = 0;
+    char* raw = stbi_zlib_decode_noheader_malloc(
+        reinterpret_cast<const char*>(src),
+        static_cast<int>(srcLen),
+        &outLen
+    );
+    if (raw == nullptr || outLen < 0) {
+        if (raw != nullptr) stbi_image_free(raw);
+        return false;
+    }
+    outBytes.assign(reinterpret_cast<const uint8_t*>(raw), reinterpret_cast<const uint8_t*>(raw) + static_cast<size_t>(outLen));
+    stbi_image_free(raw);
+    return true;
+}
+
 } // namespace nokia

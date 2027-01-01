@@ -81,12 +81,12 @@ static AndroidHalState g_android_hal = {
     NOKIA_MAIL_MODE_SMTP, false,
     98300, true, false,
     false, false, false, "Nokia 112FE",
-    {{{"", "", 0, NOKIA_BT_DEV_UNKNOWN, false, false}}}, 0,
+    {{"", "", 0, NOKIA_BT_DEV_UNKNOWN, false, false}}, 0,
     false, false, "",
-    {{{"", "", 0, 0, NOKIA_WIFI_SEC_OPEN, false, false}}}, 0,
+    {{"", "", 0, 0, NOKIA_WIFI_SEC_OPEN, false, false}}, 0,
     false, "Nokia-112FE", "192.168.43.1", 0,
-    1,
-    {{0, NOKIA_HAL_SIM_READY, "NOKIA", 4}, {1, NOKIA_HAL_SIM_ABSENT, "", 0}},
+    0,
+    {{0, NOKIA_HAL_SIM_ABSENT, "", 0}, {1, NOKIA_HAL_SIM_ABSENT, "", 0}},
     "",
     {{{NOKIA_KEY_NONE, false, 0ULL}}, 0u, 0u, 0u},
     false,
@@ -360,6 +360,52 @@ static void android_audio_stop(void* ctx) {
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
     if (fn) fn(hctx);
+}
+
+static bool android_audio_rec_start(void* ctx, const char* out_path) {
+    (void)ctx;
+    if (!out_path || !out_path[0]) return false;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, const char*) = g_android_hal.callbacks.on_audio_rec_start;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, out_path) : false;
+}
+
+static bool android_audio_rec_pause(void* ctx, bool paused) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, bool) = g_android_hal.callbacks.on_audio_rec_pause;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, paused) : false;
+}
+
+static bool android_audio_rec_stop(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*) = g_android_hal.callbacks.on_audio_rec_stop;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx) : false;
+}
+
+static int32_t android_audio_rec_amp(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    int32_t (*fn)(void*) = g_android_hal.callbacks.on_audio_rec_amplitude;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx) : 0;
+}
+
+static bool android_audio_set_eq_preset(void* ctx, int32_t preset_index) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, int32_t) = g_android_hal.callbacks.on_audio_set_eq_preset;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, preset_index) : false;
 }
 
 /* --- 4. Storage HAL (POSIX sandboxed inside Android filesDir) --- */
@@ -851,6 +897,25 @@ static bool android_mail_is_smtp_configured(void* ctx) {
     return cfg;
 }
 
+static bool android_mail_send_smtp(void* ctx, const char* host, int32_t port, int32_t security, const char* username, const char* password, const char* from_email, const char* to_email, const char* rfc5322_body) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, const char*, int32_t, int32_t, const char*, const char*, const char*, const char*, const char*) = g_android_hal.callbacks.on_mail_send_smtp;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, host, port, security, username, password, from_email, to_email, rfc5322_body) : false;
+}
+
+static bool android_mail_sync_imap(void* ctx, const char* host, int32_t port, const char* username, const char* password, int32_t max_messages, char* out_json, size_t max_len) {
+    (void)ctx;
+    if (out_json && max_len > 0u) out_json[0] = '\0';
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, const char*, int32_t, const char*, const char*, int32_t, char*, size_t) = g_android_hal.callbacks.on_mail_sync_imap;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, host, port, username, password, max_messages, out_json, max_len) : false;
+}
+
 /* --- 11. Radio HAL --- */
 static bool android_radio_available(void* ctx) {
     (void)ctx;
@@ -1328,7 +1393,73 @@ static bool android_tel_send_sms(void* ctx, int32_t sim_slot, const char* number
     bool (*fn)(void*, int32_t, const char*, const char*) = g_android_hal.callbacks.on_tel_send_sms;
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
-    return fn ? fn(hctx, sim_slot, number, text) : true;
+    return fn ? fn(hctx, sim_slot, number, text) : false;
+}
+
+static bool android_tel_send_ussd(void* ctx, int32_t sim_slot, const char* code, char* out_resp, size_t max_len) {
+    (void)ctx;
+    if (out_resp && max_len > 0u) out_resp[0] = '\0';
+    if (!code || !code[0]) return false;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, int32_t, const char*, char*, size_t) = g_android_hal.callbacks.on_tel_send_ussd;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, sim_slot, code, out_resp, max_len) : false;
+}
+
+static bool android_tel_send_mms(void* ctx, int32_t sim_slot, const char* number, const char* text, const char* att_path, const char* mime) {
+    (void)ctx;
+    if (!number || !number[0]) return false;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, int32_t, const char*, const char*, const char*, const char*) = g_android_hal.callbacks.on_tel_send_mms;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, sim_slot, number, text ? text : "", att_path ? att_path : "", mime ? mime : "") : false;
+}
+
+static bool android_tel_set_call_divert(void* ctx, int32_t sim_slot, int32_t mode, bool enabled, const char* target) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, int32_t, int32_t, bool, const char*) = g_android_hal.callbacks.on_tel_set_call_divert;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, sim_slot, mode, enabled, target ? target : "") : false;
+}
+
+static bool android_tel_set_call_barring(void* ctx, int32_t sim_slot, int32_t mode, bool enabled, const char* pin) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, int32_t, int32_t, bool, const char*) = g_android_hal.callbacks.on_tel_set_call_barring;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx, sim_slot, mode, enabled, pin ? pin : "") : false;
+}
+
+static bool android_loc_available(void* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*) = g_android_hal.callbacks.on_loc_available;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    return fn ? fn(hctx) : false;
+}
+
+static bool android_loc_get_fix(void* ctx, double* out_lat, double* out_lon, float* out_acc_m, char* out_status, size_t status_cap) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    bool (*fn)(void*, double*, double*, float*, uint64_t*) = g_android_hal.callbacks.on_loc_get_fix;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    if (!fn) {
+        if (out_status && status_cap > 0u) snprintf(out_status, status_cap, "Unavailable");
+        return false;
+    }
+    uint64_t ts = 0ULL;
+    const bool ok = fn(hctx, out_lat, out_lon, out_acc_m, &ts);
+    if (out_status && status_cap > 0u) {
+        snprintf(out_status, status_cap, ok ? "GPS Fix" : "No fix");
+    }
+    return ok;
 }
 
 /* --- 16. Thin Host Surface & Action Dispatch HAL --- */
@@ -1367,6 +1498,11 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.audio.beep = android_audio_beep;
     dev.audio.set_volume = android_audio_volume;
     dev.audio.stop = android_audio_stop;
+    dev.audio.rec_start = android_audio_rec_start;
+    dev.audio.rec_pause = android_audio_rec_pause;
+    dev.audio.rec_stop = android_audio_rec_stop;
+    dev.audio.rec_get_amplitude = android_audio_rec_amp;
+    dev.audio.set_eq_preset = android_audio_set_eq_preset;
 
     dev.storage.exists = android_storage_exists;
     dev.storage.read_bytes = android_storage_read;
@@ -1420,6 +1556,8 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.mail.get_mode = android_mail_get_mode;
     dev.mail.set_mode = android_mail_set_mode;
     dev.mail.is_smtp_configured = android_mail_is_smtp_configured;
+    dev.mail.send_smtp = android_mail_send_smtp;
+    dev.mail.sync_imap = android_mail_sync_imap;
 
     dev.radio.is_available = android_radio_available;
     dev.radio.open = android_radio_open;
@@ -1473,6 +1611,13 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.telephony.end_call = android_tel_end_call;
     dev.telephony.send_dtmf = android_tel_send_dtmf;
     dev.telephony.send_sms = android_tel_send_sms;
+    dev.telephony.send_ussd = android_tel_send_ussd;
+    dev.telephony.send_mms = android_tel_send_mms;
+    dev.telephony.set_call_divert = android_tel_set_call_divert;
+    dev.telephony.set_call_barring = android_tel_set_call_barring;
+
+    dev.location.is_available = android_loc_available;
+    dev.location.get_fix = android_loc_get_fix;
 
     dev.host.set_surface_mode = android_host_set_surface_mode;
     dev.host.request_action = android_host_request_action;

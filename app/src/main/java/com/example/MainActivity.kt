@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.telephony.TelephonyManager
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
@@ -121,6 +122,19 @@ class MainActivity : ComponentActivity() {
                 WifiManager.SCAN_RESULTS_AVAILABLE_ACTION,
                 WifiManager.NETWORK_STATE_CHANGED_ACTION -> {
                     hostAdapter.syncWifiTelemetry()
+                }
+                TelephonyManager.ACTION_PHONE_STATE_CHANGED -> {
+                    hostAdapter.pushSimTelemetry()
+                }
+                "android.provider.Telephony.SMS_RECEIVED" -> {
+                    hostAdapter.onHostRequestAction(NokiaNativeBridge.HOST_ACT_PLAY_RINGTONE, "Message 1", "sms")
+                    hostAdapter.onVibrate(180)
+                    hostAdapter.pushSimTelemetry()
+                }
+                "android.provider.Telephony.SMS_CB_RECEIVED" -> {
+                    hostAdapter.onHostRequestAction(NokiaNativeBridge.HOST_ACT_PLAY_RINGTONE, "Desk Phone", "alarm")
+                    hostAdapter.onVibrate(450)
+                    hostAdapter.pushSimTelemetry()
                 }
             }
         }
@@ -332,6 +346,9 @@ class MainActivity : ComponentActivity() {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
             addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+            addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+            addAction("android.provider.Telephony.SMS_RECEIVED")
+            addAction("android.provider.Telephony.SMS_CB_RECEIVED")
         }
         ContextCompat.registerReceiver(this, telemetryReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         telemetryRegistered = true

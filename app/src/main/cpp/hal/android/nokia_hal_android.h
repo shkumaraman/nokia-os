@@ -16,6 +16,11 @@ typedef struct NokiaAndroidHostCallbacks {
     void (*on_beep)(void* ctx, uint32_t freq_hz, uint32_t duration_ms);
     void (*on_audio_volume)(void* ctx, uint8_t percent);
     void (*on_audio_stop)(void* ctx);
+    bool (*on_audio_rec_start)(void* ctx, const char* out_path);
+    bool (*on_audio_rec_pause)(void* ctx, bool paused);
+    bool (*on_audio_rec_stop)(void* ctx);
+    int32_t (*on_audio_rec_amplitude)(void* ctx);
+    bool (*on_audio_set_eq_preset)(void* ctx, int32_t preset_index);
 
     /* Power & USB */
     void (*on_vibrate)(void* ctx, uint32_t duration_ms);
@@ -80,6 +85,18 @@ typedef struct NokiaAndroidHostCallbacks {
     void (*on_tel_end_call)(void* ctx);
     bool (*on_tel_send_dtmf)(void* ctx, char digit);
     bool (*on_tel_send_sms)(void* ctx, int32_t sim_slot, const char* number, const char* text);
+    bool (*on_tel_send_ussd)(void* ctx, int32_t sim_slot, const char* code, char* out_resp, size_t max_len);
+    bool (*on_tel_send_mms)(void* ctx, int32_t sim_slot, const char* number, const char* text, const char* att_path, const char* mime);
+    bool (*on_tel_set_call_divert)(void* ctx, int32_t sim_slot, int32_t mode, bool enabled, const char* target);
+    bool (*on_tel_set_call_barring)(void* ctx, int32_t sim_slot, int32_t mode, bool enabled, const char* pin);
+
+    /* Mail */
+    bool (*on_mail_send_smtp)(void* ctx, const char* host, int32_t port, int32_t security, const char* user, const char* pass, const char* from_email, const char* to_email, const char* rfc5322);
+    bool (*on_mail_sync_imap)(void* ctx, const char* host, int32_t port, const char* user, const char* pass, int32_t max_msgs, char* out_json, size_t max_len);
+
+    /* Location */
+    bool (*on_loc_available)(void* ctx);
+    bool (*on_loc_get_fix)(void* ctx, double* out_lat, double* out_lon, float* out_acc_m, uint64_t* out_ts_ms);
 
     /* Thin Host Surface & Action Dispatch */
     void (*on_host_set_surface_mode)(void* ctx, NokiaHostSurfaceMode mode, const char* arg, bool front_lens, bool landscape);

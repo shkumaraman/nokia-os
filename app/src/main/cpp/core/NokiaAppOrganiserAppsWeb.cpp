@@ -4,12 +4,19 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "NokiaCalculatorService.hpp"
 #include "NokiaFbIcons.hpp"
 #include "NokiaFramebufferRenderer.hpp"
+#include "NokiaImageCodec.hpp"
+#include "NokiaJvmCore.hpp"
+#include "NokiaJvmInterpreter.hpp"
 #include "NokiaOsCore.hpp"
 
 namespace nokia {
@@ -180,6 +187,459 @@ std::string normalizeUrl(const std::string& raw) {
     return "https://duckduckgo.com/?q=" + raw;
 }
 
+uint16_t readLe16(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t readLe32(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+std::string trimAscii(const std::string& s) {
+    size_t a = 0;
+    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    size_t b = s.size();
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+bool readZipEntries(const std::string& jarPath, std::unordered_map<std::string, std::vector<uint8_t>>& outEntries, std::string& outError) {
+    std::ifstream in(jarPath, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) {
+        outError = "Cannot open JAR file: " + jarPath;
+        return false;
+    }
+    const std::streamsize sz = in.tellg();
+    if (sz < 22 || sz > 32 * 1024 * 1024) {
+        outError = "Invalid JAR size (limit 32 MB).";
+        return false;
+    }
+    std::vector<uint8_t> data(static_cast<size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(data.data()), sz)) {
+        outError = "Failed reading JAR file.";
+        return false;
+    }
+    const size_t minOff = (data.size() > 65557u) ? (data.size() - 65557u) : 0u;
+    size_t eocd = std::string::npos;
+    for (size_t i = data.size() - 22u; ; --i) {
+        if (data[i] == 0x50u && data[i + 1] == 0x4Bu && data[i + 2] == 0x05u && data[i + 3] == 0x06u) {
+            eocd = i;
+            break;
+        }
+        if (i == minOff) break;
+    }
+    if (eocd == std::string::npos) {
+        outError = "Corrupt JAR: ZIP directory not found.";
+        return false;
+    }
+    const uint16_t count = readLe16(&data[eocd + 10]);
+    const uint32_t cdOffset = readLe32(&data[eocd + 16]);
+    size_t pos = cdOffset;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (pos + 46u > data.size() || readLe32(&data[pos]) != 0x02014B50u) {
+            break;
+        }
+        const uint16_t method = readLe16(&data[pos + 10]);
+        const uint32_t compSize = readLe32(&data[pos + 20]);
+        const uint16_t nameLen = readLe16(&data[pos + 28]);
+        const uint16_t extraLen = readLe16(&data[pos + 30]);
+        const uint16_t commentLen = readLe16(&data[pos + 32]);
+        const uint32_t localOff = readLe32(&data[pos + 42]);
+        if (pos + 46u + nameLen > data.size()) break;
+        const std::string entryName(reinterpret_cast<const char*>(&data[pos + 46u]), nameLen);
+        pos += 46u + nameLen + extraLen + commentLen;
+        if (entryName.empty() || entryName.back() == '/') continue;
+        if (localOff + 30u > data.size() || readLe32(&data[localOff]) != 0x04034B50u) continue;
+        const uint16_t lNameLen = readLe16(&data[localOff + 26]);
+        const uint16_t lExtraLen = readLe16(&data[localOff + 28]);
+        const size_t payloadOff = static_cast<size_t>(localOff) + 30u + lNameLen + lExtraLen;
+        if (payloadOff + compSize > data.size()) continue;
+        if (method == 0u) {
+            outEntries.emplace(entryName, std::vector<uint8_t>(data.begin() + static_cast<std::ptrdiff_t>(payloadOff),
+                                                                data.begin() + static_cast<std::ptrdiff_t>(payloadOff + compSize)));
+        } else if (method == 8u) {
+            std::vector<uint8_t> inflated;
+            if (NokiaImageCodec::inflateRawDeflate(&data[payloadOff], compSize, inflated)) {
+                outEntries.emplace(entryName, std::move(inflated));
+            }
+        }
+    }
+    if (outEntries.empty()) {
+        outError = "JAR archive has no readable entries.";
+        return false;
+    }
+    return true;
+}
+
+std::string parseMidletMainClass(const std::unordered_map<std::string, std::vector<uint8_t>>& entries, const std::string& fallback) {
+    auto it = entries.find("META-INF/MANIFEST.MF");
+    if (it != entries.end()) {
+        const std::string text(it->second.begin(), it->second.end());
+        std::istringstream iss(text);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("MIDlet-1:", 0) == 0) {
+                const std::string val = trimAscii(line.substr(9));
+                const size_t c1 = val.find(',');
+                const size_t c2 = (c1 != std::string::npos) ? val.find(',', c1 + 1) : std::string::npos;
+                if (c2 != std::string::npos) {
+                    std::string cls = trimAscii(val.substr(c2 + 1));
+                    for (char& ch : cls) if (ch == '.') ch = '/';
+                    if (!cls.empty()) return cls;
+                }
+            }
+        }
+    }
+    std::string fb = fallback;
+    for (char& ch : fb) if (ch == '.') ch = '/';
+    return fb;
+}
+
+int32_t nokiaKeyToMidpKey(NokiaKeyCode code) noexcept {
+    switch (code) {
+        case NOKIA_KEY_UP: return -1;
+        case NOKIA_KEY_DOWN: return -2;
+        case NOKIA_KEY_LEFT: return -3;
+        case NOKIA_KEY_RIGHT: return -4;
+        case NOKIA_KEY_SELECT: return -5;
+        case NOKIA_KEY_SOFT_LEFT: return -6;
+        case NOKIA_KEY_SOFT_RIGHT: return -7;
+        case NOKIA_KEY_NUM_0: return '0';
+        case NOKIA_KEY_NUM_1: return '1';
+        case NOKIA_KEY_NUM_2: return '2';
+        case NOKIA_KEY_NUM_3: return '3';
+        case NOKIA_KEY_NUM_4: return '4';
+        case NOKIA_KEY_NUM_5: return '5';
+        case NOKIA_KEY_NUM_6: return '6';
+        case NOKIA_KEY_NUM_7: return '7';
+        case NOKIA_KEY_NUM_8: return '8';
+        case NOKIA_KEY_NUM_9: return '9';
+        case NOKIA_KEY_STAR: return '*';
+        case NOKIA_KEY_HASH: return '#';
+        default: return 0;
+    }
+}
+
+void drawLineInBuf(std::vector<uint32_t>& buf, int32_t w, int32_t h, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t argb) {
+    const uint32_t rgba = NokiaFramebufferRenderer::argbToRgba(argb);
+    int32_t dx = std::abs(x1 - x0);
+    int32_t sx = x0 < x1 ? 1 : -1;
+    int32_t dy = -std::abs(y1 - y0);
+    int32_t sy = y0 < y1 ? 1 : -1;
+    int32_t err = dx + dy;
+    for (;;) {
+        if (x0 >= 0 && x0 < w && y0 >= 0 && y0 < h) {
+            buf[static_cast<size_t>(y0 * w + x0)] = rgba;
+        }
+        if (x0 == x1 && y0 == y1) break;
+        const int32_t e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+void drawTinyTextInBuf(std::vector<uint32_t>& buf, int32_t w, int32_t h, int32_t x, int32_t y, const std::string& text, uint32_t argb) {
+    int32_t cx = x;
+    for (char ch : text) {
+        if (cx + 4 >= w) break;
+        if (ch != ' ') {
+            drawRectInBuf(buf, w, h, cx, y, 4, 6, argb);
+        }
+        cx += 5;
+    }
+}
+
+class JarMidletSession final : public INokiaJvmHost {
+public:
+    static constexpr int32_t kW = 128;
+    static constexpr int32_t kH = 160;
+
+    JarMidletSession() : interpreter_(*this) {
+        interpreter_.setMaxStepsPerCall(1000000ULL);
+    }
+
+    bool start(const std::string& jarPath, const std::string& fallbackClass, std::string& outError) {
+        entries_.clear();
+        classes_.clear();
+        if (!readZipEntries(jarPath, entries_, outError)) {
+            return false;
+        }
+        mainClass_ = parseMidletMainClass(entries_, fallbackClass);
+        if (mainClass_.empty()) {
+            outError = "MIDlet-1 main class not declared in MANIFEST.MF.";
+            return false;
+        }
+        if (loadClass(mainClass_) == nullptr) {
+            outError = "Main class missing or invalid: " + mainClass_;
+            return false;
+        }
+        frame_.assign(static_cast<size_t>(kW * kH), NokiaFramebufferRenderer::argbToRgba(0xFF000000u));
+        midletObj_ = interpreter_.newInstance(mainClass_);
+        if (!midletObj_) {
+            outError = "Failed instantiating MIDlet class.";
+            return false;
+        }
+        auto initRes = interpreter_.invokeSpecial(JvmValue::ofObject(midletObj_), mainClass_, "<init>", "()V");
+        if (!initRes.ok) {
+            outError = initRes.errorMessage.empty() ? "MIDlet constructor failed." : initRes.errorMessage;
+            return false;
+        }
+        auto startRes = interpreter_.invokeVirtual(JvmValue::ofObject(midletObj_), mainClass_, "startApp", "()V");
+        if (!startRes.ok) {
+            outError = startRes.errorMessage.empty() ? "MIDlet startApp() failed." : startRes.errorMessage;
+            return false;
+        }
+        graphicsObj_ = interpreter_.makeObject("javax/microedition/lcdui/Graphics");
+        active_ = true;
+        repaint();
+        return true;
+    }
+
+    void repaint() {
+        if (!active_ || !currentDisplayable_ || !graphicsObj_) return;
+        interpreter_.invokeVirtual(
+            JvmValue::ofObject(currentDisplayable_),
+            currentDisplayable_->className,
+            "paint",
+            "(Ljavax/microedition/lcdui/Graphics;)V",
+            {JvmValue::ofObject(graphicsObj_)}
+        );
+        dirty_ = false;
+    }
+
+    void sendKey(NokiaKeyCode code) {
+        if (!active_ || !currentDisplayable_) return;
+        const int32_t mk = nokiaKeyToMidpKey(code);
+        if (mk == 0) return;
+        interpreter_.invokeVirtual(
+            JvmValue::ofObject(currentDisplayable_),
+            currentDisplayable_->className,
+            "keyPressed",
+            "(I)V",
+            {JvmValue::ofInt(mk)}
+        );
+        if (dirty_) repaint();
+    }
+
+    void tick() {
+        if (dirty_) repaint();
+    }
+
+    void destroy() {
+        if (active_ && midletObj_) {
+            interpreter_.invokeVirtual(JvmValue::ofObject(midletObj_), mainClass_, "destroyApp", "(Z)V", {JvmValue::ofInt(1)});
+        }
+        active_ = false;
+    }
+
+    [[nodiscard]] bool isActive() const noexcept { return active_; }
+    [[nodiscard]] bool isDestroyed() const noexcept { return destroyed_; }
+    [[nodiscard]] const std::vector<uint32_t>& frame() const noexcept { return frame_; }
+
+    const JvmClassFile* loadClass(const std::string& internalName) override {
+        auto cached = classes_.find(internalName);
+        if (cached != classes_.end()) return cached->second.get();
+        auto it = entries_.find(internalName + ".class");
+        if (it == entries_.end()) return nullptr;
+        auto cf = std::make_unique<JvmClassFile>();
+        std::string err;
+        if (!NokiaJvmCore::parseClassFile(it->second.data(), it->second.size(), *cf, err)) {
+            return nullptr;
+        }
+        const JvmClassFile* ptr = cf.get();
+        classes_.emplace(internalName, std::move(cf));
+        return ptr;
+    }
+
+    bool isSubclassOf(const std::string& subName, const std::string& superName) override {
+        std::string cur = subName;
+        for (int depth = 0; depth < 32 && !cur.empty(); ++depth) {
+            if (cur == superName) return true;
+            if (const JvmClassFile* cf = loadClass(cur)) {
+                cur = cf->superName;
+            } else {
+                cur = NokiaJvmCore::hostSuperClass(cur);
+            }
+        }
+        return false;
+    }
+
+    JvmHostCallResult invokeHostMethod(
+        const std::string& owner,
+        const std::string& name,
+        const std::string& descriptor,
+        const JvmValue& receiver,
+        const std::vector<JvmValue>& args,
+        bool,
+        bool
+    ) override {
+        JvmHostCallResult res;
+        if (name == "<init>" && (owner == "java/lang/Object" || owner == "javax/microedition/midlet/MIDlet" ||
+            owner == "javax/microedition/lcdui/Displayable" || owner == "javax/microedition/lcdui/Canvas" ||
+            owner == "javax/microedition/lcdui/game/GameCanvas")) {
+            res.handled = true;
+            return res;
+        }
+        if (owner == "java/lang/System" && name == "currentTimeMillis") {
+            res.handled = true;
+            res.returnValue = JvmValue::ofLong(0);
+            return res;
+        }
+        if (owner == "java/lang/Thread" && (name == "yield" || name == "sleep")) {
+            res.handled = true;
+            return res;
+        }
+        if ((owner == "java/lang/StringBuilder" || owner == "java/lang/StringBuffer")) {
+            res.handled = true;
+            if (name == "<init>" && receiver.objVal) {
+                receiver.objVal->fields["__buf"] = JvmValue::ofString(args.empty() ? "" : args[0].strVal);
+                return res;
+            }
+            if (name == "append" && receiver.objVal) {
+                std::string cur = receiver.objVal->fields["__buf"].strVal;
+                if (!args.empty()) {
+                    if (args[0].kind == JvmValueKind::STRING) cur += args[0].strVal;
+                    else if (args[0].kind == JvmValueKind::INT) cur += std::to_string(args[0].intVal);
+                    else if (args[0].kind == JvmValueKind::LONG) cur += std::to_string(args[0].longVal);
+                }
+                receiver.objVal->fields["__buf"] = JvmValue::ofString(cur);
+                res.returnValue = receiver;
+                return res;
+            }
+            if (name == "toString" && receiver.objVal) {
+                res.returnValue = JvmValue::ofString(receiver.objVal->fields["__buf"].strVal);
+                return res;
+            }
+        }
+        if (owner == "javax/microedition/midlet/MIDlet") {
+            if (name == "notifyDestroyed") {
+                destroyed_ = true;
+                active_ = false;
+                res.handled = true;
+                res.destroyed = true;
+                return res;
+            }
+            if (name == "getAppProperty") {
+                res.handled = true;
+                res.returnValue = JvmValue::nullRef();
+                return res;
+            }
+        }
+        if (owner == "javax/microedition/lcdui/Display") {
+            res.handled = true;
+            if (name == "getDisplay") {
+                if (!displayObj_) displayObj_ = interpreter_.makeObject("javax/microedition/lcdui/Display");
+                res.returnValue = JvmValue::ofObject(displayObj_);
+                return res;
+            }
+            if (name == "setCurrent" && !args.empty()) {
+                currentDisplayable_ = args[0].objVal;
+                dirty_ = true;
+                return res;
+            }
+            if (name == "getCurrent") {
+                res.returnValue = JvmValue::ofObject(currentDisplayable_);
+                return res;
+            }
+        }
+        if (owner == "javax/microedition/lcdui/Canvas" || owner == "javax/microedition/lcdui/Displayable" ||
+            owner == "javax/microedition/lcdui/game/GameCanvas") {
+            res.handled = true;
+            if (name == "getWidth") { res.returnValue = JvmValue::ofInt(kW); return res; }
+            if (name == "getHeight") { res.returnValue = JvmValue::ofInt(kH); return res; }
+            if (name == "repaint" || name == "serviceRepaints" || name == "flushGraphics") {
+                dirty_ = true;
+                return res;
+            }
+            if (name == "setFullScreenMode") return res;
+            if (name == "getGraphics") {
+                if (!graphicsObj_) graphicsObj_ = interpreter_.makeObject("javax/microedition/lcdui/Graphics");
+                res.returnValue = JvmValue::ofObject(graphicsObj_);
+                return res;
+            }
+            if (name == "getGameAction" && !args.empty()) {
+                res.returnValue = JvmValue::ofInt(NokiaJvmCore::midpKeyToGameAction(args[0].intVal));
+                return res;
+            }
+        }
+        if (owner == "javax/microedition/lcdui/Graphics") {
+            res.handled = true;
+            if (name == "setColor") {
+                if (args.size() == 1) drawColor_ = 0xFF000000u | static_cast<uint32_t>(args[0].asInt() & 0xFFFFFF);
+                else if (args.size() == 3) {
+                    const uint32_t r = static_cast<uint32_t>(std::clamp(args[0].asInt(), 0, 255));
+                    const uint32_t g = static_cast<uint32_t>(std::clamp(args[1].asInt(), 0, 255));
+                    const uint32_t b = static_cast<uint32_t>(std::clamp(args[2].asInt(), 0, 255));
+                    drawColor_ = 0xFF000000u | (r << 16) | (g << 8) | b;
+                }
+                return res;
+            }
+            if (name == "getColor") { res.returnValue = JvmValue::ofInt(static_cast<int32_t>(drawColor_ & 0xFFFFFFu)); return res; }
+            if (name == "fillRect" && args.size() >= 4) {
+                drawRectInBuf(frame_, kW, kH, args[0].asInt(), args[1].asInt(), args[2].asInt(), args[3].asInt(), drawColor_);
+                return res;
+            }
+            if (name == "drawRect" && args.size() >= 4) {
+                const int32_t x = args[0].asInt(), y = args[1].asInt(), rw = args[2].asInt(), rh = args[3].asInt();
+                drawRectInBuf(frame_, kW, kH, x, y, rw, 1, drawColor_);
+                drawRectInBuf(frame_, kW, kH, x, y + rh, rw, 1, drawColor_);
+                drawRectInBuf(frame_, kW, kH, x, y, 1, rh, drawColor_);
+                drawRectInBuf(frame_, kW, kH, x + rw, y, 1, rh, drawColor_);
+                return res;
+            }
+            if (name == "drawLine" && args.size() >= 4) {
+                drawLineInBuf(frame_, kW, kH, args[0].asInt(), args[1].asInt(), args[2].asInt(), args[3].asInt(), drawColor_);
+                return res;
+            }
+            if (name == "fillArc" && args.size() >= 4) {
+                drawRectInBuf(frame_, kW, kH, args[0].asInt(), args[1].asInt(), args[2].asInt(), args[3].asInt(), drawColor_);
+                return res;
+            }
+            if (name == "drawString" && args.size() >= 3) {
+                drawTinyTextInBuf(frame_, kW, kH, args[1].asInt(), args[2].asInt(), args[0].strVal, drawColor_);
+                return res;
+            }
+            if (name == "getClipX" || name == "getClipY") { res.returnValue = JvmValue::ofInt(0); return res; }
+            if (name == "getClipWidth") { res.returnValue = JvmValue::ofInt(kW); return res; }
+            if (name == "getClipHeight") { res.returnValue = JvmValue::ofInt(kH); return res; }
+            if (name == "setClip") return res;
+        }
+        (void)descriptor;
+        return res;
+    }
+
+    JvmHostCallResult readHostStaticField(const std::string&, const std::string&, const std::string&) override {
+        return JvmHostCallResult{};
+    }
+
+    void onUnsupportedCall(const std::string&, const std::string&, const std::string&) override {}
+
+private:
+    std::unordered_map<std::string, std::vector<uint8_t>> entries_;
+    std::unordered_map<std::string, std::unique_ptr<JvmClassFile>> classes_;
+    NokiaJvmInterpreter interpreter_;
+    std::string mainClass_;
+    std::shared_ptr<JvmObjectInstance> midletObj_;
+    std::shared_ptr<JvmObjectInstance> displayObj_;
+    std::shared_ptr<JvmObjectInstance> currentDisplayable_;
+    std::shared_ptr<JvmObjectInstance> graphicsObj_;
+    std::vector<uint32_t> frame_;
+    uint32_t drawColor_ = 0xFFFFFFFFu;
+    bool active_ = false;
+    bool destroyed_ = false;
+    bool dirty_ = true;
+};
+
+std::unique_ptr<JarMidletSession>& activeJvmSession() {
+    static std::unique_ptr<JarMidletSession> s_session;
+    return s_session;
+}
+
 } // namespace
 
 void NokiaOsRuntime::stepJ2meSimulation(NokiaKeyCode keyPressed) {
@@ -252,7 +712,13 @@ void NokiaOsRuntime::tickOrgAppsWeb(uint64_t nowMs) {
     if (core_.uiEngine_.currentScreenId() == NokiaUiScreenId::J2ME_RUNNER && !oaw_.j2mePaused &&
         (oaw_.j2meLastStepMs == 0 || nowMs >= oaw_.j2meLastStepMs + 220ULL)) {
         oaw_.j2meLastStepMs = nowMs;
-        stepJ2meSimulation(NOKIA_KEY_NONE);
+        if (oaw_.j2meUsingJvm && activeJvmSession() && activeJvmSession()->isActive()) {
+            activeJvmSession()->tick();
+            oaw_.j2meFrame = activeJvmSession()->frame();
+            ++oaw_.j2meTickCount;
+        } else if (!oaw_.j2meUsingJvm) {
+            stepJ2meSimulation(NOKIA_KEY_NONE);
+        }
     }
 }
 
@@ -321,12 +787,21 @@ bool NokiaOsRuntime::handleOrgAppsWebRoute(const std::string& route) {
         oaw_.j2meScore = 0;
         oaw_.j2meTickCount = 0;
         oaw_.j2meLastStepMs = lastTickMs_;
-        renderJ2meFrameBuffer(
-            oaw_.j2meFrame, oaw_.j2meGameKind,
-            oaw_.j2mePlayerX, oaw_.j2mePlayerY,
-            oaw_.j2meTargetX, oaw_.j2meTargetY,
-            oaw_.j2meTickCount, oaw_.j2meScore
-        );
+        oaw_.j2meError.clear();
+        if (oaw_.j2meUsingJvm) {
+            if (!activeJvmSession() || !activeJvmSession()->isActive()) {
+                openConfirmDialog("MIDlet Error", oaw_.j2meError.empty() ? "No active JAR session." : oaw_.j2meError, nullptr);
+                return true;
+            }
+            oaw_.j2meFrame = activeJvmSession()->frame();
+        } else {
+            renderJ2meFrameBuffer(
+                oaw_.j2meFrame, oaw_.j2meGameKind,
+                oaw_.j2mePlayerX, oaw_.j2mePlayerY,
+                oaw_.j2meTargetX, oaw_.j2meTargetY,
+                oaw_.j2meTickCount, oaw_.j2meScore
+            );
+        }
         core_.uiEngine_.pushScreen("j2me_runner", oaw_.activeAppName, "Pause", "Action", "Exit", 0, 0);
         return true;
     }
@@ -702,7 +1177,27 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             const auto& app = apps[static_cast<size_t>(std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1))];
             oaw_.activeAppId = app.id;
             oaw_.activeAppName = app.name;
-            oaw_.j2meGameKind = classifyJ2meGameKind(app);
+            if (!app.isBuiltIn || !app.jarName.empty()) {
+                if (app.jarName.empty()) {
+                    openConfirmDialog("MIDlet Error", "Missing .jar package path.", nullptr);
+                    return true;
+                }
+                auto session = std::make_unique<JarMidletSession>();
+                std::string err;
+                if (!session->start(app.jarName, app.midletClass, err)) {
+                    oaw_.j2meUsingJvm = false;
+                    oaw_.j2meError = err;
+                    activeJvmSession().reset();
+                    openConfirmDialog("MIDlet Error", err, nullptr);
+                    return true;
+                }
+                activeJvmSession() = std::move(session);
+                oaw_.j2meUsingJvm = true;
+            } else {
+                activeJvmSession().reset();
+                oaw_.j2meUsingJvm = false;
+                oaw_.j2meGameKind = classifyJ2meGameKind(app);
+            }
             navigateToRoute("j2me_runner");
             return true;
         }
@@ -725,7 +1220,7 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
     if (sid == NokiaUiScreenId::J2ME_COMPAT_REPORT) {
         if (code == NOKIA_KEY_SOFT_RIGHT) { popBackAndSync(); return true; }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            navigateToRoute("j2me_runner");
+            popBackAndSync();
             return true;
         }
         return true;
@@ -733,6 +1228,11 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
 
     if (sid == NokiaUiScreenId::J2ME_RUNNER) {
         if (code == NOKIA_KEY_SOFT_RIGHT) {
+            if (oaw_.j2meUsingJvm && activeJvmSession()) {
+                activeJvmSession()->destroy();
+                activeJvmSession().reset();
+                oaw_.j2meUsingJvm = false;
+            }
             if (!oaw_.activeAppId.empty()) {
                 core_.db_.updateJ2meRms(oaw_.activeAppId, "{\"highScore\":" + std::to_string(oaw_.j2meScore) + "}");
             }
@@ -743,7 +1243,17 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             oaw_.j2mePaused = !oaw_.j2mePaused;
             return true;
         }
-        stepJ2meSimulation(code);
+        if (oaw_.j2meUsingJvm && activeJvmSession() && activeJvmSession()->isActive()) {
+            activeJvmSession()->sendKey(code);
+            oaw_.j2meFrame = activeJvmSession()->frame();
+            if (activeJvmSession()->isDestroyed()) {
+                activeJvmSession().reset();
+                oaw_.j2meUsingJvm = false;
+                popBackAndSync();
+            }
+        } else {
+            stepJ2meSimulation(code);
+        }
         return true;
     }
 

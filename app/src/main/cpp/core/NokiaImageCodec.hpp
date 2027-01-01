@@ -114,6 +114,12 @@ public:
         int32_t quality = kDefaultJpegQuality,
         std::string* outError = nullptr
     );
+
+    [[nodiscard]] static bool inflateRawDeflate(
+        const uint8_t* src,
+        size_t srcLen,
+        std::vector<uint8_t>& outBytes
+    );
 };
 
 } // namespace nokia

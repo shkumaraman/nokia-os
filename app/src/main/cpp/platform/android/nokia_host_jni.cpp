@@ -36,6 +36,11 @@ struct HostMethodIds {
     jmethodID onBeep = nullptr;
     jmethodID onAudioVolume = nullptr;
     jmethodID onAudioStop = nullptr;
+    jmethodID onAudioRecStart = nullptr;
+    jmethodID onAudioRecPause = nullptr;
+    jmethodID onAudioRecStop = nullptr;
+    jmethodID onAudioRecAmplitude = nullptr;
+    jmethodID onAudioSetEqPreset = nullptr;
     jmethodID onVibrate = nullptr;
     jmethodID onSetTorch = nullptr;
     jmethodID onShutdown = nullptr;
@@ -61,6 +66,7 @@ struct HostMethodIds {
     jmethodID onCamFlash = nullptr;
     jmethodID onRadioPlayStream = nullptr;
     jmethodID onRadioStopStream = nullptr;
+    jmethodID onRadioFetchDirectory = nullptr;
     jmethodID onBtAvailable = nullptr;
     jmethodID onBtSetEnabled = nullptr;
     jmethodID onBtSetDiscoverable = nullptr;
@@ -85,6 +91,14 @@ struct HostMethodIds {
     jmethodID onTelEndCall = nullptr;
     jmethodID onTelSendDtmf = nullptr;
     jmethodID onTelSendSms = nullptr;
+    jmethodID onTelSendUssd = nullptr;
+    jmethodID onTelSendMms = nullptr;
+    jmethodID onTelSetCallDivert = nullptr;
+    jmethodID onTelSetCallBarring = nullptr;
+    jmethodID onMailSendSmtp = nullptr;
+    jmethodID onMailSyncImap = nullptr;
+    jmethodID onLocAvailable = nullptr;
+    jmethodID onLocGetFix = nullptr;
     jmethodID onClipboardWrite = nullptr;
     jmethodID onClipboardRead = nullptr;
     jmethodID onClipboardHasText = nullptr;
@@ -239,6 +253,48 @@ void cbAudioStop(void*) {
     if (!sc.valid() || !sc.mids().onAudioStop) return;
     sc.env()->CallVoidMethod(sc.adapter(), sc.mids().onAudioStop);
     sc.clearEx();
+}
+
+bool cbAudioRecStart(void*, const char* outPath) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onAudioRecStart) return false;
+    jstring jPath = sc.makeStr(outPath);
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onAudioRecStart, jPath);
+    sc.clearEx();
+    if (jPath) sc.env()->DeleteLocalRef(jPath);
+    return ok == JNI_TRUE;
+}
+
+bool cbAudioRecPause(void*, bool paused) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onAudioRecPause) return false;
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onAudioRecPause, paused ? JNI_TRUE : JNI_FALSE);
+    sc.clearEx();
+    return ok == JNI_TRUE;
+}
+
+bool cbAudioRecStop(void*) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onAudioRecStop) return false;
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onAudioRecStop);
+    sc.clearEx();
+    return ok == JNI_TRUE;
+}
+
+int32_t cbAudioRecAmplitude(void*) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onAudioRecAmplitude) return 0;
+    const jint amp = sc.env()->CallIntMethod(sc.adapter(), sc.mids().onAudioRecAmplitude);
+    sc.clearEx();
+    return static_cast<int32_t>(amp);
+}
+
+bool cbAudioSetEqPreset(void*, int32_t presetIndex) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onAudioSetEqPreset) return false;
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onAudioSetEqPreset, static_cast<jint>(presetIndex));
+    sc.clearEx();
+    return ok == JNI_TRUE;
 }
 
 void cbVibrate(void*, uint32_t durationMs) {
@@ -434,6 +490,26 @@ void cbRadioStopStream(void*) {
     if (!sc.valid() || !sc.mids().onRadioStopStream) return;
     sc.env()->CallVoidMethod(sc.adapter(), sc.mids().onRadioStopStream);
     sc.clearEx();
+}
+
+bool cbRadioFetchDirectory(void*, const char* country, const char* query, char* outJson, size_t maxLen) {
+    if (outJson && maxLen > 0u) outJson[0] = '\0';
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onRadioFetchDirectory || !outJson || maxLen == 0u) return false;
+    jstring jCountry = sc.makeStr(country);
+    jstring jQuery = sc.makeStr(query);
+    auto jResp = static_cast<jstring>(sc.env()->CallObjectMethod(sc.adapter(), sc.mids().onRadioFetchDirectory, jCountry, jQuery));
+    sc.clearEx();
+    if (jCountry) sc.env()->DeleteLocalRef(jCountry);
+    if (jQuery) sc.env()->DeleteLocalRef(jQuery);
+    if (!jResp) return false;
+    const std::string s = nokia::jni::fromJString(sc.env(), jResp);
+    sc.env()->DeleteLocalRef(jResp);
+    if (s.empty()) return false;
+    const size_t n = std::min(s.size(), maxLen - 1u);
+    std::memcpy(outJson, s.data(), n);
+    outJson[n] = '\0';
+    return true;
 }
 
 bool cbBtAvailable(void*) {
@@ -664,7 +740,7 @@ bool cbTelSendDtmf(void*, char digit) {
 
 bool cbTelSendSms(void*, int32_t simSlot, const char* number, const char* text) {
     HostCallScope sc;
-    if (!sc.valid() || !sc.mids().onTelSendSms) return true;
+    if (!sc.valid() || !sc.mids().onTelSendSms) return false;
     jstring jNum = sc.makeStr(number);
     jstring jTxt = sc.makeStr(text);
     const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onTelSendSms, static_cast<jint>(simSlot), jNum, jTxt);
@@ -672,6 +748,132 @@ bool cbTelSendSms(void*, int32_t simSlot, const char* number, const char* text) 
     if (jNum) sc.env()->DeleteLocalRef(jNum);
     if (jTxt) sc.env()->DeleteLocalRef(jTxt);
     return ok == JNI_TRUE;
+}
+
+bool cbTelSendUssd(void*, int32_t simSlot, const char* code, char* outResp, size_t maxLen) {
+    if (outResp && maxLen > 0u) outResp[0] = '\0';
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onTelSendUssd) return false;
+    jstring jCode = sc.makeStr(code);
+    auto jResp = static_cast<jstring>(sc.env()->CallObjectMethod(sc.adapter(), sc.mids().onTelSendUssd, static_cast<jint>(simSlot), jCode));
+    sc.clearEx();
+    if (jCode) sc.env()->DeleteLocalRef(jCode);
+    if (!jResp) return false;
+    const std::string s = nokia::jni::fromJString(sc.env(), jResp);
+    sc.env()->DeleteLocalRef(jResp);
+    if (outResp && maxLen > 0u && !s.empty()) {
+        const size_t n = std::min(s.size(), maxLen - 1u);
+        std::memcpy(outResp, s.data(), n);
+        outResp[n] = '\0';
+    }
+    return !s.empty();
+}
+
+bool cbTelSendMms(void*, int32_t simSlot, const char* number, const char* text, const char* attPath, const char* mime) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onTelSendMms) return false;
+    jstring jNum = sc.makeStr(number);
+    jstring jTxt = sc.makeStr(text);
+    jstring jAtt = sc.makeStr(attPath);
+    jstring jMime = sc.makeStr(mime);
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onTelSendMms, static_cast<jint>(simSlot), jNum, jTxt, jAtt, jMime);
+    sc.clearEx();
+    if (jNum) sc.env()->DeleteLocalRef(jNum);
+    if (jTxt) sc.env()->DeleteLocalRef(jTxt);
+    if (jAtt) sc.env()->DeleteLocalRef(jAtt);
+    if (jMime) sc.env()->DeleteLocalRef(jMime);
+    return ok == JNI_TRUE;
+}
+
+bool cbTelSetCallDivert(void*, int32_t simSlot, int32_t mode, bool enabled, const char* target) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onTelSetCallDivert) return false;
+    jstring jTgt = sc.makeStr(target);
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onTelSetCallDivert, static_cast<jint>(simSlot), static_cast<jint>(mode), enabled ? JNI_TRUE : JNI_FALSE, jTgt);
+    sc.clearEx();
+    if (jTgt) sc.env()->DeleteLocalRef(jTgt);
+    return ok == JNI_TRUE;
+}
+
+bool cbTelSetCallBarring(void*, int32_t simSlot, int32_t mode, bool enabled, const char* pin) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onTelSetCallBarring) return false;
+    jstring jPin = sc.makeStr(pin);
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onTelSetCallBarring, static_cast<jint>(simSlot), static_cast<jint>(mode), enabled ? JNI_TRUE : JNI_FALSE, jPin);
+    sc.clearEx();
+    if (jPin) sc.env()->DeleteLocalRef(jPin);
+    return ok == JNI_TRUE;
+}
+
+bool cbMailSendSmtp(void*, const char* host, int32_t port, int32_t sec, const char* user, const char* pass, const char* from, const char* to, const char* rfc) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onMailSendSmtp) return false;
+    jstring jHost = sc.makeStr(host);
+    jstring jUser = sc.makeStr(user);
+    jstring jPass = sc.makeStr(pass);
+    jstring jFrom = sc.makeStr(from);
+    jstring jTo = sc.makeStr(to);
+    jstring jRfc = sc.makeStr(rfc);
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onMailSendSmtp, jHost, static_cast<jint>(port), static_cast<jint>(sec), jUser, jPass, jFrom, jTo, jRfc);
+    sc.clearEx();
+    if (jHost) sc.env()->DeleteLocalRef(jHost);
+    if (jUser) sc.env()->DeleteLocalRef(jUser);
+    if (jPass) sc.env()->DeleteLocalRef(jPass);
+    if (jFrom) sc.env()->DeleteLocalRef(jFrom);
+    if (jTo) sc.env()->DeleteLocalRef(jTo);
+    if (jRfc) sc.env()->DeleteLocalRef(jRfc);
+    return ok == JNI_TRUE;
+}
+
+bool cbMailSyncImap(void*, const char* host, int32_t port, const char* user, const char* pass, int32_t maxMsgs, char* outJson, size_t maxLen) {
+    if (outJson && maxLen > 0u) outJson[0] = '\0';
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onMailSyncImap || !outJson || maxLen == 0u) return false;
+    jstring jHost = sc.makeStr(host);
+    jstring jUser = sc.makeStr(user);
+    jstring jPass = sc.makeStr(pass);
+    auto jResp = static_cast<jstring>(sc.env()->CallObjectMethod(sc.adapter(), sc.mids().onMailSyncImap, jHost, static_cast<jint>(port), jUser, jPass, static_cast<jint>(maxMsgs)));
+    sc.clearEx();
+    if (jHost) sc.env()->DeleteLocalRef(jHost);
+    if (jUser) sc.env()->DeleteLocalRef(jUser);
+    if (jPass) sc.env()->DeleteLocalRef(jPass);
+    if (!jResp) return false;
+    const std::string s = nokia::jni::fromJString(sc.env(), jResp);
+    sc.env()->DeleteLocalRef(jResp);
+    if (s.empty()) return false;
+    const size_t n = std::min(s.size(), maxLen - 1u);
+    std::memcpy(outJson, s.data(), n);
+    outJson[n] = '\0';
+    return true;
+}
+
+bool cbLocAvailable(void*) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onLocAvailable) return false;
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onLocAvailable);
+    sc.clearEx();
+    return ok == JNI_TRUE;
+}
+
+bool cbLocGetFix(void*, double* outLat, double* outLon, float* outAcc, uint64_t* outTs) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onLocGetFix) return false;
+    auto arr = static_cast<jdoubleArray>(sc.env()->CallObjectMethod(sc.adapter(), sc.mids().onLocGetFix));
+    sc.clearEx();
+    if (!arr) return false;
+    const jsize len = sc.env()->GetArrayLength(arr);
+    if (len < 2) {
+        sc.env()->DeleteLocalRef(arr);
+        return false;
+    }
+    jdouble vals[4]{};
+    sc.env()->GetDoubleArrayRegion(arr, 0, std::min<jsize>(len, 4), vals);
+    sc.env()->DeleteLocalRef(arr);
+    if (outLat) *outLat = vals[0];
+    if (outLon) *outLon = vals[1];
+    if (outAcc && len >= 3) *outAcc = static_cast<float>(vals[2]);
+    if (outTs && len >= 4) *outTs = static_cast<uint64_t>(std::max(0.0, vals[3]));
+    return true;
 }
 
 NokiaServiceStatus cbClipboardWrite(void*, const char* utf8Text, size_t byteLen, bool isSensitive) {
@@ -808,6 +1010,11 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
         gMids.onBeep = findOptMethod(env, cls, "onBeep", "(II)V");
         gMids.onAudioVolume = findOptMethod(env, cls, "onAudioVolume", "(I)V");
         gMids.onAudioStop = findOptMethod(env, cls, "onAudioStop", "()V");
+        gMids.onAudioRecStart = findOptMethod(env, cls, "onAudioRecStart", "(Ljava/lang/String;)Z");
+        gMids.onAudioRecPause = findOptMethod(env, cls, "onAudioRecPause", "(Z)Z");
+        gMids.onAudioRecStop = findOptMethod(env, cls, "onAudioRecStop", "()Z");
+        gMids.onAudioRecAmplitude = findOptMethod(env, cls, "onAudioRecAmplitude", "()I");
+        gMids.onAudioSetEqPreset = findOptMethod(env, cls, "onAudioSetEqPreset", "(I)Z");
         gMids.onVibrate = findOptMethod(env, cls, "onVibrate", "(I)V");
         gMids.onSetTorch = findOptMethod(env, cls, "onSetTorch", "(Z)V");
         gMids.onShutdown = findOptMethod(env, cls, "onShutdown", "()V");
@@ -833,6 +1040,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
         gMids.onCamFlash = findOptMethod(env, cls, "onCamFlash", "(Z)V");
         gMids.onRadioPlayStream = findOptMethod(env, cls, "onRadioPlayStream", "(Ljava/lang/String;)Z");
         gMids.onRadioStopStream = findOptMethod(env, cls, "onRadioStopStream", "()V");
+        gMids.onRadioFetchDirectory = findOptMethod(env, cls, "onRadioFetchDirectory", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
         gMids.onBtAvailable = findOptMethod(env, cls, "onBtAvailable", "()Z");
         gMids.onBtSetEnabled = findOptMethod(env, cls, "onBtSetEnabled", "(Z)Z");
         gMids.onBtSetDiscoverable = findOptMethod(env, cls, "onBtSetDiscoverable", "(ZI)Z");
@@ -857,6 +1065,14 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
         gMids.onTelEndCall = findOptMethod(env, cls, "onTelEndCall", "()V");
         gMids.onTelSendDtmf = findOptMethod(env, cls, "onTelSendDtmf", "(C)Z");
         gMids.onTelSendSms = findOptMethod(env, cls, "onTelSendSms", "(ILjava/lang/String;Ljava/lang/String;)Z");
+        gMids.onTelSendUssd = findOptMethod(env, cls, "onTelSendUssd", "(ILjava/lang/String;)Ljava/lang/String;");
+        gMids.onTelSendMms = findOptMethod(env, cls, "onTelSendMms", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+        gMids.onTelSetCallDivert = findOptMethod(env, cls, "onTelSetCallDivert", "(IIZLjava/lang/String;)Z");
+        gMids.onTelSetCallBarring = findOptMethod(env, cls, "onTelSetCallBarring", "(IIZLjava/lang/String;)Z");
+        gMids.onMailSendSmtp = findOptMethod(env, cls, "onMailSendSmtp", "(Ljava/lang/String;IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+        gMids.onMailSyncImap = findOptMethod(env, cls, "onMailSyncImap", "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;I)Ljava/lang/String;");
+        gMids.onLocAvailable = findOptMethod(env, cls, "onLocAvailable", "()Z");
+        gMids.onLocGetFix = findOptMethod(env, cls, "onLocGetFix", "()[D");
         gMids.onClipboardWrite = findOptMethod(env, cls, "onClipboardWrite", "(Ljava/lang/String;Z)I");
         gMids.onClipboardRead = findOptMethod(env, cls, "onClipboardRead", "()Ljava/lang/String;");
         gMids.onClipboardHasText = findOptMethod(env, cls, "onClipboardHasText", "()Z");
@@ -875,6 +1091,11 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
     cb.on_beep = cbBeep;
     cb.on_audio_volume = cbAudioVolume;
     cb.on_audio_stop = cbAudioStop;
+    cb.on_audio_rec_start = cbAudioRecStart;
+    cb.on_audio_rec_pause = cbAudioRecPause;
+    cb.on_audio_rec_stop = cbAudioRecStop;
+    cb.on_audio_rec_amplitude = cbAudioRecAmplitude;
+    cb.on_audio_set_eq_preset = cbAudioSetEqPreset;
     cb.on_vibrate = cbVibrate;
     cb.on_set_torch = cbSetTorch;
     cb.on_shutdown = cbShutdown;
@@ -900,6 +1121,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
     cb.on_cam_flash = cbCamFlash;
     cb.on_radio_play_stream = cbRadioPlayStream;
     cb.on_radio_stop_stream = cbRadioStopStream;
+    cb.on_radio_fetch_directory = cbRadioFetchDirectory;
     cb.on_bt_available = cbBtAvailable;
     cb.on_bt_set_enabled = cbBtSetEnabled;
     cb.on_bt_set_discoverable = cbBtSetDiscoverable;
@@ -924,6 +1146,14 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
     cb.on_tel_end_call = cbTelEndCall;
     cb.on_tel_send_dtmf = cbTelSendDtmf;
     cb.on_tel_send_sms = cbTelSendSms;
+    cb.on_tel_send_ussd = cbTelSendUssd;
+    cb.on_tel_send_mms = cbTelSendMms;
+    cb.on_tel_set_call_divert = cbTelSetCallDivert;
+    cb.on_tel_set_call_barring = cbTelSetCallBarring;
+    cb.on_mail_send_smtp = cbMailSendSmtp;
+    cb.on_mail_sync_imap = cbMailSyncImap;
+    cb.on_loc_available = cbLocAvailable;
+    cb.on_loc_get_fix = cbLocGetFix;
     cb.on_host_set_surface_mode = cbHostSetSurfaceMode;
     cb.on_host_request_action = cbHostRequestAction;
     cb.on_clipboard_write = cbClipboardWrite;

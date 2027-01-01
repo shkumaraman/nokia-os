@@ -141,6 +141,11 @@ private:
         bool barIncoming = false;
         bool barInternational = false;
         std::string hotspotPassword = "nokia112fe";
+        std::string updateUrl;
+        bool hasGpsFix = false;
+        double gpsLat = 0.0;
+        double gpsLon = 0.0;
+        std::string gpsStatus = "No GPS fix";
     };
 
     // Sub-state: Media & Files & Camera & Photo Viewer (NokiaAppMediaFiles.cpp)
@@ -187,6 +192,7 @@ private:
         uint64_t voiceRecAccumMs = 0;
         int32_t voiceRecBars = 0;
         std::string voiceLastClipName;
+        std::string voiceActivePath;
     };
 
     // Sub-state: Organiser, Apps/J2ME & Browser (NokiaAppOrganiserAppsWeb.cpp)
@@ -237,6 +243,8 @@ private:
         int32_t j2meVx = 1;
         int32_t j2meVy = 1;
         int32_t j2meTickCount = 0;
+        bool j2meUsingJvm = false;
+        std::string j2meError;
 
         std::string browserUrl = "https://en.m.wikipedia.org";
         std::string browserTitle = "Internet";

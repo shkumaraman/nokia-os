@@ -448,13 +448,69 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
         }
 
         case NokiaUiScreenId::MAIL_HOME: {
-            openContextOptions({"Compose Email", "SMTP Settings", "Sent Emails"}, [this](int32_t idx) {
+            openContextOptions({"Compose Email", "Sync Inbox (IMAP)", "Email Settings", "Sent Emails"}, [this](int32_t idx) {
                 if (idx == 0) {
                     cm_.composeType = "EMAIL";
                     navigateToRoute("message_compose");
                 } else if (idx == 1) {
-                    navigateToRoute("email_settings");
+                    std::string imapHost = core_.db_.getSetting("imap_host", "");
+                    if (imapHost.empty() && cm_.smtpConfig.smtpHost.rfind("smtp.", 0) == 0) {
+                        imapHost = "imap." + cm_.smtpConfig.smtpHost.substr(5);
+                    }
+                    const std::string user = cm_.smtpConfig.username.empty() ? cm_.smtpConfig.senderEmail : cm_.smtpConfig.username;
+                    if (imapHost.empty() || user.empty() || cm_.smtpConfig.password.empty()) {
+                        showToast("Configure IMAP/SMTP first");
+                        return;
+                    }
+                    char outJson[32768]{};
+                    if (core_.hal_.mail.sync_imap != nullptr) {
+                        if (!core_.hal_.mail.sync_imap(core_.hal_.user_ctx, imapHost.c_str(), 993, user.c_str(), cm_.smtpConfig.password.c_str(), 10, outJson, sizeof(outJson))) {
+                            showToast("IMAP sync failed");
+                            return;
+                        }
+                        std::string payload(outJson);
+                        int32_t imported = 0;
+                        size_t pos = 0;
+                        while (imported < 20) {
+                            const size_t objStart = payload.find('{', pos);
+                            if (objStart == std::string::npos) break;
+                            const size_t objEnd = payload.find('}', objStart + 1);
+                            if (objEnd == std::string::npos) break;
+                            const std::string obj = payload.substr(objStart, objEnd - objStart + 1);
+                            DbMessage m;
+                            m.folder = "INBOX";
+                            m.type = "EMAIL";
+                            const size_t sKey = obj.find("\"subject\":\"");
+                            if (sKey != std::string::npos) {
+                                const size_t sEnd = obj.find('"', sKey + 11);
+                                if (sEnd != std::string::npos) m.subject = obj.substr(sKey + 11, sEnd - (sKey + 11));
+                            }
+                            const size_t fKey = obj.find("\"from\":\"");
+                            if (fKey != std::string::npos) {
+                                const size_t fEnd = obj.find('"', fKey + 8);
+                                if (fEnd != std::string::npos) m.senderOrRecipient = obj.substr(fKey + 8, fEnd - (fKey + 8));
+                            }
+                            if (!m.subject.empty() || !m.senderOrRecipient.empty()) {
+                                if (m.senderOrRecipient.empty()) m.senderOrRecipient = imapHost;
+                                m.body = m.subject;
+                                m.isRead = false;
+                                m.timestamp = static_cast<int64_t>(core_.halMonotonicMs());
+                                core_.db_.insertMessage(m);
+                                ++imported;
+                            }
+                            pos = objEnd + 1;
+                        }
+                        showToast(imported > 0 ? ("Synced " + std::to_string(imported) + " emails") : "Inbox up to date");
+                    } else if (core_.hal_.host.request_action != nullptr) {
+                        const std::string meta = user + "|" + cm_.smtpConfig.password;
+                        core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SYNC_IMAP, imapHost.c_str(), meta.c_str());
+                        showToast("Syncing inbox...");
+                    } else {
+                        showToast("IMAP sync unavailable");
+                    }
                 } else if (idx == 2) {
+                    navigateToRoute("email_settings");
+                } else if (idx == 3) {
                     navigateToRoute("message_folder_sent");
                 }
             });
@@ -731,16 +787,55 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                         m.attachmentName = cm_.composeAttName;
                         m.attachmentMime = cm_.composeAttMime;
                         m.attachmentSizeKb = cm_.composeAttSizeKb;
+                        bool sendOk = true;
+                        std::string errMsg;
                         if (cm_.composeType == "EMAIL") {
-                            if (core_.hal_.host.request_action != nullptr && core_.isMailSmtpConfigured()) {
+                            if (core_.isMailSmtpConfigured()) {
                                 const std::string rfc = core_.mailBuildRfc5322(
                                     cm_.smtpConfig.senderEmail, cm_.smtpConfig.senderName,
                                     cm_.composeTo, cm_.composeSubject, cm_.composeBody, "Thu, 01 Jan 2026 12:00:00 +0000"
                                 );
-                                core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_SMTP_MAIL, cm_.composeTo.c_str(), rfc.c_str());
+                                if (core_.hal_.mail.send_smtp != nullptr) {
+                                    sendOk = core_.hal_.mail.send_smtp(
+                                        core_.hal_.user_ctx,
+                                        cm_.smtpConfig.smtpHost.c_str(),
+                                        cm_.smtpConfig.smtpPort,
+                                        static_cast<int32_t>(cm_.smtpConfig.security),
+                                        cm_.smtpConfig.username.c_str(),
+                                        cm_.smtpConfig.password.c_str(),
+                                        cm_.smtpConfig.senderEmail.c_str(),
+                                        cm_.composeTo.c_str(),
+                                        rfc.c_str()
+                                    );
+                                    if (!sendOk) errMsg = "SMTP send failed";
+                                } else if (core_.hal_.host.request_action != nullptr) {
+                                    core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_SMTP_MAIL, cm_.composeTo.c_str(), rfc.c_str());
+                                } else {
+                                    sendOk = false;
+                                    errMsg = "SMTP unavailable";
+                                }
+                            } else {
+                                sendOk = false;
+                                errMsg = "Configure SMTP first";
+                            }
+                        } else if (cm_.composeType == "MMS") {
+                            if (core_.hal_.telephony.send_mms != nullptr) {
+                                sendOk = core_.hal_.telephony.send_mms(core_.hal_.user_ctx, 0, cm_.composeTo.c_str(), cm_.composeBody.c_str(), cm_.composeAttPath.c_str(), cm_.composeAttMime.c_str());
+                                if (!sendOk) errMsg = "MMS failed (check MMSC)";
+                            } else if (core_.hal_.host.request_action != nullptr) {
+                                const std::string payload = cm_.composeAttPath + "|" + cm_.composeAttMime + "|" + cm_.composeBody;
+                                core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_MMS, cm_.composeTo.c_str(), payload.c_str());
+                            } else {
+                                sendOk = false;
+                                errMsg = "MMS unavailable";
                             }
                         } else if (core_.hal_.telephony.send_sms != nullptr) {
-                            core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, cm_.composeTo.c_str(), cm_.composeBody.c_str());
+                            sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, cm_.composeTo.c_str(), cm_.composeBody.c_str());
+                            if (!sendOk) errMsg = "SMS send failed";
+                        }
+                        if (!sendOk) {
+                            showToast(errMsg.empty() ? "Send failed" : errMsg, nowMs);
+                            return true;
                         }
                         core_.db_.insertMessage(m);
                         cm_.composeBody.clear();
@@ -792,16 +887,55 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                     m.attachmentName = cm_.composeAttName;
                     m.attachmentMime = cm_.composeAttMime;
                     m.attachmentSizeKb = cm_.composeAttSizeKb;
+                    bool sendOk = true;
+                    std::string errMsg;
                     if (cm_.composeType == "EMAIL") {
-                        if (core_.hal_.host.request_action != nullptr && core_.isMailSmtpConfigured()) {
+                        if (core_.isMailSmtpConfigured()) {
                             const std::string rfc = core_.mailBuildRfc5322(
                                 cm_.smtpConfig.senderEmail, cm_.smtpConfig.senderName,
                                 dest, cm_.composeSubject, cm_.composeBody, "Thu, 01 Jan 2026 12:00:00 +0000"
                             );
-                            core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_SMTP_MAIL, dest.c_str(), rfc.c_str());
+                            if (core_.hal_.mail.send_smtp != nullptr) {
+                                sendOk = core_.hal_.mail.send_smtp(
+                                    core_.hal_.user_ctx,
+                                    cm_.smtpConfig.smtpHost.c_str(),
+                                    cm_.smtpConfig.smtpPort,
+                                    static_cast<int32_t>(cm_.smtpConfig.security),
+                                    cm_.smtpConfig.username.c_str(),
+                                    cm_.smtpConfig.password.c_str(),
+                                    cm_.smtpConfig.senderEmail.c_str(),
+                                    dest.c_str(),
+                                    rfc.c_str()
+                                );
+                                if (!sendOk) errMsg = "SMTP send failed";
+                            } else if (core_.hal_.host.request_action != nullptr) {
+                                core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_SMTP_MAIL, dest.c_str(), rfc.c_str());
+                            } else {
+                                sendOk = false;
+                                errMsg = "SMTP unavailable";
+                            }
+                        } else {
+                            sendOk = false;
+                            errMsg = "Configure SMTP first";
+                        }
+                    } else if (cm_.composeType == "MMS") {
+                        if (core_.hal_.telephony.send_mms != nullptr) {
+                            sendOk = core_.hal_.telephony.send_mms(core_.hal_.user_ctx, 0, dest.c_str(), cm_.composeBody.c_str(), cm_.composeAttPath.c_str(), cm_.composeAttMime.c_str());
+                            if (!sendOk) errMsg = "MMS failed (check MMSC)";
+                        } else if (core_.hal_.host.request_action != nullptr) {
+                            const std::string payload = cm_.composeAttPath + "|" + cm_.composeAttMime + "|" + cm_.composeBody;
+                            core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_MMS, dest.c_str(), payload.c_str());
+                        } else {
+                            sendOk = false;
+                            errMsg = "MMS unavailable";
                         }
                     } else if (core_.hal_.telephony.send_sms != nullptr) {
-                        core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, dest.c_str(), cm_.composeBody.c_str());
+                        sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, dest.c_str(), cm_.composeBody.c_str());
+                        if (!sendOk) errMsg = "SMS send failed";
+                    }
+                    if (!sendOk) {
+                        showToast(errMsg.empty() ? "Send failed" : errMsg, nowMs);
+                        return true;
                     }
                     core_.db_.insertMessage(m);
                     cm_.composeBody.clear();
@@ -921,20 +1055,38 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
             if (code == NOKIA_KEY_DOWN) { (void)core_.uiEngine_.moveSelection(1, 4); return true; }
             if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
                 static constexpr const char* kUssd[4] = {"*123#", "*121#", "*#06#", "Custom USSD..."};
+                auto runUssd = [this](const std::string& cmd) {
+                    cm_.ussdCommand = cmd;
+                    char respBuf[1024]{};
+                    if (core_.hal_.telephony.send_ussd != nullptr) {
+                        if (core_.hal_.telephony.send_ussd(core_.hal_.user_ctx, 0, cmd.c_str(), respBuf, sizeof(respBuf))) {
+                            cm_.ussdResponse = respBuf[0] != '\0' ? std::string(respBuf) : ("USSD sent: " + cmd);
+                            openConfirmDialog("USSD Response", cm_.ussdResponse, nullptr);
+                        } else {
+                            cm_.ussdResponse = "USSD failed or unsupported.";
+                            openConfirmDialog("USSD Error", cm_.ussdResponse, nullptr);
+                        }
+                        return;
+                    }
+                    if (core_.hal_.host.request_action != nullptr) {
+                        core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_SEND_USSD, cmd.c_str(), "");
+                        cm_.ussdResponse = "Sent request: " + cmd;
+                        openConfirmDialog("USSD", cm_.ussdResponse, nullptr);
+                    } else {
+                        cm_.ussdResponse = "USSD unavailable on this device.";
+                        openConfirmDialog("USSD Error", cm_.ussdResponse, nullptr);
+                    }
+                };
                 const int32_t sel = core_.uiEngine_.currentSelectedIndex();
                 if (sel == 3) {
-                    openTextInput(TextInputConfig{"Service command", cm_.ussdCommand, "*123#", NokiaInputService::kTypePhone, 32, false, false, ""}, [this](const std::string& cmd) {
-                        cm_.ussdCommand = cmd;
-                        cm_.ussdResponse = "Network response for " + cmd + ":\nBalance: OK";
-                        openConfirmDialog("USSD Response", cm_.ussdResponse, nullptr);
+                    openTextInput(TextInputConfig{"Service command", cm_.ussdCommand, "*123#", NokiaInputService::kTypePhone, 32, false, false, ""}, [runUssd](const std::string& cmd) {
+                        if (!cmd.empty()) runUssd(cmd);
                     });
                 } else {
-                    cm_.ussdCommand = kUssd[sel];
                     if (sel == 2) {
                         showImeiDialog();
                     } else {
-                        cm_.ussdResponse = "Carrier Info (" + operatorName() + ")\n" + cm_.ussdCommand + ": Active";
-                        openConfirmDialog("Service info", cm_.ussdResponse, nullptr);
+                        runUssd(kUssd[sel]);
                     }
                 }
                 return true;
@@ -1010,8 +1162,8 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
 
         case NokiaUiScreenId::EMAIL_SETTINGS: {
             if (code == NOKIA_KEY_SOFT_RIGHT) { popBackAndSync(); return true; }
-            if (code == NOKIA_KEY_UP) { (void)core_.uiEngine_.moveSelection(-1, 7); return true; }
-            if (code == NOKIA_KEY_DOWN) { (void)core_.uiEngine_.moveSelection(1, 7); return true; }
+            if (code == NOKIA_KEY_UP) { (void)core_.uiEngine_.moveSelection(-1, 8); return true; }
+            if (code == NOKIA_KEY_DOWN) { (void)core_.uiEngine_.moveSelection(1, 8); return true; }
             if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
                 const int32_t sel = core_.uiEngine_.currentSelectedIndex();
                 auto saveSmtp = [this]() {
@@ -1025,7 +1177,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                         core_.db_.setSetting("smtp_pass", cm_.smtpConfig.password);
                         core_.db_.setSetting("smtp_sec", std::to_string(static_cast<int32_t>(cm_.smtpConfig.security)));
                     }
-                    showToast("SMTP updated");
+                    showToast("Email settings saved");
                 };
                 if (sel == 0) {
                     openTextInput(TextInputConfig{"Email address", cm_.smtpConfig.senderEmail, "user@domain.com", NokiaInputService::kTypeEmail, 96, false, false, ""}, [this, saveSmtp](const std::string& v) {
@@ -1050,12 +1202,17 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                     else cm_.smtpConfig.security = NOKIA_SMTP_SEC_STARTTLS;
                     saveSmtp();
                 } else if (sel == 5) {
-                    openTextInput(TextInputConfig{"SMTP Username", cm_.smtpConfig.username, "Username", NokiaInputService::kTypeEmail, 96, false, false, ""}, [this, saveSmtp](const std::string& v) {
+                    openTextInput(TextInputConfig{"Username", cm_.smtpConfig.username, "Username", NokiaInputService::kTypeEmail, 96, false, false, ""}, [this, saveSmtp](const std::string& v) {
                         cm_.smtpConfig.username = v; saveSmtp();
                     });
                 } else if (sel == 6) {
-                    openTextInput(TextInputConfig{"SMTP Password", cm_.smtpConfig.password, "App password", NokiaInputService::kTypePassword, 96, false, true, ""}, [this, saveSmtp](const std::string& v) {
+                    openTextInput(TextInputConfig{"Password", cm_.smtpConfig.password, "App password", NokiaInputService::kTypePassword, 96, false, true, ""}, [this, saveSmtp](const std::string& v) {
                         cm_.smtpConfig.password = v; saveSmtp();
+                    });
+                } else if (sel == 7) {
+                    openTextInput(TextInputConfig{"IMAP Server", core_.db_.getSetting("imap_host", ""), "imap.gmail.com", NokiaInputService::kTypeUrl, 96, false, false, ""}, [this](const std::string& v) {
+                        core_.db_.setSetting("imap_host", v);
+                        showToast("IMAP host saved");
                     });
                 }
                 return true;
@@ -1395,8 +1552,9 @@ bool NokiaOsRuntime::renderContactsMsgScreen(NokiaUiScreenId sid, NokiaFbRenderS
         case NokiaUiScreenId::EMAIL_SETTINGS: {
             out.mode = 1;
             out.stackedForm = true;
-            out.headerTitle = "SMTP Settings";
-            out.rowLabels = {"Email", "Sender name", "SMTP Host", "Port", "Security", "Username", "Password"};
+            out.headerTitle = "Email Settings";
+            const std::string imapHost = core_.db_.getSetting("imap_host", "");
+            out.rowLabels = {"Email", "Sender name", "SMTP Host", "Port", "Security", "Username", "Password", "IMAP Host"};
             out.rowValues = {
                 cm_.smtpConfig.senderEmail.empty() ? "<Required>" : cm_.smtpConfig.senderEmail,
                 cm_.smtpConfig.senderName,
@@ -1404,7 +1562,8 @@ bool NokiaOsRuntime::renderContactsMsgScreen(NokiaUiScreenId sid, NokiaFbRenderS
                 std::to_string(cm_.smtpConfig.smtpPort),
                 NokiaMailService::securityLabel(cm_.smtpConfig.security),
                 cm_.smtpConfig.username.empty() ? "<Optional>" : cm_.smtpConfig.username,
-                cm_.smtpConfig.password.empty() ? "<None>" : "******"
+                cm_.smtpConfig.password.empty() ? "<None>" : "******",
+                imapHost.empty() ? "<auto imap.*>" : imapHost
             };
             return true;
         }

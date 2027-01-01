@@ -1,15 +1,13 @@
 #include "../nokia_platform_services.h"
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-
-/**
- * Embedded Linux platform service providers.
- * Completely independent of X11, Wayland, GTK, Qt, or any desktop environment.
- * Hardware integrators or desktop launchers may register custom providers via
- * nokia_linux_*_register_provider() without changing NokiaOsCore.
- */
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef struct LinuxClipboardMemState {
     char* data;
@@ -28,6 +26,49 @@ static NokiaShareOps g_custom_share = {NULL, NULL, NULL, NULL};
 
 static bool g_has_custom_a11y = false;
 static NokiaAccessibilityOps g_custom_a11y = {NULL, NULL, NULL, NULL, NULL, NULL};
+static pid_t g_tts_pid = (pid_t)-1;
+
+static bool linux_svc_has_tool(const char* name) {
+    static const char* const kDirs[4] = {"/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin"};
+    char path[128];
+    for (size_t i = 0u; i < 4u; ++i) {
+        size_t dl = strlen(kDirs[i]);
+        size_t nl = strlen(name);
+        if (dl + 1u + nl + 1u > sizeof(path)) continue;
+        memcpy(path, kDirs[i], dl);
+        path[dl] = '/';
+        memcpy(path + dl + 1u, name, nl + 1u);
+        if (access(path, X_OK) == 0) return true;
+    }
+    return false;
+}
+
+static pid_t linux_svc_spawn(const char* const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return (pid_t)-1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char* exec_argv[8];
+        size_t i = 0u;
+        while (i < 7u && argv[i] != NULL) {
+            size_t len = strlen(argv[i]) + 1u;
+            exec_argv[i] = (char*)malloc(len);
+            if (!exec_argv[i]) _exit(127);
+            memcpy(exec_argv[i], argv[i], len);
+            ++i;
+        }
+        exec_argv[i] = NULL;
+        execvp(exec_argv[0], exec_argv);
+        _exit(127);
+    }
+    return pid;
+}
 
 static NokiaServiceStatus mem_clip_write(void* user_data,
                                          const char* utf8_text,
@@ -119,50 +160,99 @@ static const NokiaClipboardOps g_default_mem_clip_ops = {
 
 static bool default_share_supported(void* user_data) {
     (void)user_data;
-    return false;
+    return linux_svc_has_tool("xdg-open");
 }
 
-static NokiaServiceStatus default_share_unsupported(void* user_data,
-                                                    const char* title_utf8,
-                                                    const char* payload_utf8) {
+static NokiaServiceStatus default_share_text(void* user_data,
+                                             const char* title_utf8,
+                                             const char* text_utf8) {
     (void)user_data;
     (void)title_utf8;
-    (void)payload_utf8;
-    return NOKIA_SVC_UNSUPPORTED;
+    if (text_utf8 == NULL || text_utf8[0] == '\0') return NOKIA_SVC_INVALID_ARG;
+    if (!linux_svc_has_tool("xdg-open")) return NOKIA_SVC_UNSUPPORTED;
+    char tmpl[] = "/tmp/nokia_share_XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return NOKIA_SVC_ERROR;
+    size_t len = strlen(text_utf8);
+    ssize_t w = write(fd, text_utf8, len);
+    close(fd);
+    if (w < 0) {
+        unlink(tmpl);
+        return NOKIA_SVC_ERROR;
+    }
+    const char* argv[] = {"xdg-open", tmpl, NULL};
+    pid_t pid = linux_svc_spawn(argv);
+    if (pid < 0) return NOKIA_SVC_ERROR;
+    return NOKIA_SVC_OK;
+}
+
+static NokiaServiceStatus default_share_url(void* user_data,
+                                            const char* title_utf8,
+                                            const char* url_utf8) {
+    (void)user_data;
+    (void)title_utf8;
+    if (url_utf8 == NULL || url_utf8[0] == '\0') return NOKIA_SVC_INVALID_ARG;
+    if (strncmp(url_utf8, "https://", 8) != 0 && strncmp(url_utf8, "http://", 7) != 0) {
+        return NOKIA_SVC_INVALID_ARG;
+    }
+    if (!linux_svc_has_tool("xdg-open")) return NOKIA_SVC_UNSUPPORTED;
+    const char* argv[] = {"xdg-open", url_utf8, NULL};
+    pid_t pid = linux_svc_spawn(argv);
+    if (pid < 0) return NOKIA_SVC_ERROR;
+    return NOKIA_SVC_OK;
 }
 
 static const NokiaShareOps g_default_share_ops = {
     NULL,
     default_share_supported,
-    default_share_unsupported,
-    default_share_unsupported
+    default_share_text,
+    default_share_url
 };
 
 static bool default_a11y_active(void* user_data) {
     (void)user_data;
-    return false;
+    return linux_svc_has_tool("espeak-ng") || linux_svc_has_tool("espeak");
 }
 
-static NokiaServiceStatus default_a11y_announce(void* user_data,
-                                                const char* text_utf8,
-                                                NokiaA11yPriority priority) {
-    (void)user_data;
-    (void)text_utf8;
-    (void)priority;
-    return NOKIA_SVC_UNSUPPORTED;
+static void default_a11y_stop_locked(void) {
+    if (g_tts_pid > 0) {
+        kill(g_tts_pid, SIGTERM);
+        int st = 0;
+        waitpid(g_tts_pid, &st, WNOHANG);
+        g_tts_pid = (pid_t)-1;
+    }
 }
 
 static NokiaServiceStatus default_a11y_speak(void* user_data,
                                              const char* text_utf8,
                                              bool interrupt_previous) {
     (void)user_data;
-    (void)text_utf8;
-    (void)interrupt_previous;
-    return NOKIA_SVC_UNSUPPORTED;
+    if (text_utf8 == NULL || text_utf8[0] == '\0') return NOKIA_SVC_INVALID_ARG;
+    const char* tool = linux_svc_has_tool("espeak-ng") ? "espeak-ng" :
+                       (linux_svc_has_tool("espeak") ? "espeak" : NULL);
+    if (tool == NULL) return NOKIA_SVC_UNSUPPORTED;
+    pthread_mutex_lock(&g_svc_mu);
+    if (interrupt_previous) {
+        default_a11y_stop_locked();
+    }
+    const char* argv[] = {tool, "--", text_utf8, NULL};
+    pid_t pid = linux_svc_spawn(argv);
+    if (pid > 0) g_tts_pid = pid;
+    pthread_mutex_unlock(&g_svc_mu);
+    return pid > 0 ? NOKIA_SVC_OK : NOKIA_SVC_ERROR;
+}
+
+static NokiaServiceStatus default_a11y_announce(void* user_data,
+                                                const char* text_utf8,
+                                                NokiaA11yPriority priority) {
+    return default_a11y_speak(user_data, text_utf8, priority == NOKIA_A11Y_ASSERTIVE);
 }
 
 static void default_a11y_stop(void* user_data) {
     (void)user_data;
+    pthread_mutex_lock(&g_svc_mu);
+    default_a11y_stop_locked();
+    pthread_mutex_unlock(&g_svc_mu);
 }
 
 static void default_a11y_cfg(void* user_data, const NokiaA11yConfig* config) {

@@ -25,6 +25,11 @@ object NokiaNativeBridge {
     const val HOST_ACT_PLAY_RINGTONE = 6
     const val HOST_ACT_STOP_RINGTONE = 7
     const val HOST_ACT_BROWSER_CMD = 8
+    const val HOST_ACT_SEND_USSD = 9
+    const val HOST_ACT_SEND_MMS = 10
+    const val HOST_ACT_SYNC_IMAP = 11
+    const val HOST_ACT_CHECK_UPDATE = 12
+    const val HOST_ACT_FETCH_RADIO_DIR = 13
 
     const val USB_MODE_NONE = 0
     const val USB_MODE_CHARGE_ONLY = 1
