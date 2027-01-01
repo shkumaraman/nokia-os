@@ -1,6 +1,6 @@
 # Nokia S40 OS — Roadmap
 
-Concrete remaining milestones for native in-process Linux drivers, carrier MMS, external Chromium backends, incoming SMS import, and physical hardware QA.
+Concrete remaining milestones for native in-process Linux drivers, carrier MMS, WPE WebKit Linux runtime verification, incoming SMS import, and physical hardware QA.
 
 ## Remaining
 
@@ -11,8 +11,8 @@ Concrete remaining milestones for native in-process Linux drivers, carrier MMS, 
    - Implement real MMS send/receive transport on Android (requires default-SMS-app role / carrier MMSC access) and Linux (requires carrier APN/MMSC configuration).
 3. **Incoming SMS Body Import & WEA Metadata Forwarding**:
    - Extend `MainActivity` `SMS_RECEIVED` / `SMS_CB_RECEIVED` receivers (currently alert/vibrate + SIM telemetry refresh) with a JNI pusher to persist incoming SMS/WEA payloads inside `NokiaDatabase` when permitted.
-4. **External Prebuilt Chromium / CEF Binary (`libnokia_chromium_content.so`)**:
-   - Compile `nokia_cef_wrapper.cpp` against an external prebuilt CEF distribution (`-DNOKIA_CEF_ROOT=/path/to/cef`) and verify live webpage rendering, manual `.jar`/`.jad` downloads, and DRM/Wayland surface presentation.
+4. **WPE WebKit Linux Runtime (`libnokia_wpe_webkit.so`)**:
+   - Compile `nokia_wpe_wrapper.cpp` via `scripts/fetch_and_build_wpe_linux.sh` (or `.github/workflows/linux-test.yml` `wpe-webkit-linux` job) against `libwpewebkit-2.0-dev` and verify live webpage rendering, manual `.jar`/`.jad` downloads, and Wayland/DRM SHM surface presentation.
 5. **Future Database Schema Evolutions (`NokiaDatabase::migrateSchemaUnlocked`)**:
    - Add ordered, additive `ALTER TABLE` steps for `v2+` schema bumps inside the existing `BEGIN IMMEDIATE` / `COMMIT` transaction block without ever dropping tables or losing user records.
 6. **Physical Device & Linux CI QA**:

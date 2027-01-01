@@ -176,6 +176,7 @@ public:
     bool cameraCapturePhoto(const char* outPath);
     bool cameraStartRecording(const char* outPath);
     bool cameraStopRecording();
+    bool cameraPauseRecording(bool paused);
     float cameraSetZoom(float zoomRatio);
     float cameraAdjustZoom(float delta);
     bool cameraSwitchLens(bool frontLens);

@@ -9,8 +9,7 @@ namespace nokia::browser {
 
 enum class EngineBackendKind : int32_t {
     UNBOUND = 0,
-    CHROMIUM_CONTENT_API = 1,
-    ANDROID_SYSTEM_CHROMIUM_FALLBACK = 2
+    WPE_WEBKIT = 1
 };
 
 enum class BrowserLoadState : int32_t {

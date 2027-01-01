@@ -8,35 +8,12 @@
 #include "NokiaFbIcons.hpp"
 #include "NokiaOsCore.hpp"
 #include "NokiaProfileService.hpp"
+#include "NokiaTelephonyService.hpp"
 #include "NokiaThemeService.hpp"
 
 namespace nokia {
 
 namespace {
-
-struct LangEntry {
-    const char* code;
-    const char* label;
-};
-
-constexpr LangEntry kLanguages[] = {
-    {"en", "English"},
-    {"hi", "Hindi"},
-    {"bn", "Bengali"},
-    {"te", "Telugu"},
-    {"mr", "Marathi"},
-    {"ta", "Tamil"},
-    {"ur", "Urdu"},
-    {"gu", "Gujarati"},
-    {"kn", "Kannada"},
-    {"ml", "Malayalam"},
-    {"or", "Odia"},
-    {"pa", "Punjabi"},
-    {"as", "Assamese"},
-    {"es", "Spanish"},
-    {"fr", "French"},
-    {"de", "German"}
-};
 
 const std::vector<std::string>& ringtoneOptions() {
     static const std::vector<std::string> kTones = {
@@ -92,7 +69,7 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
         return true;
     }
     if (route == "display_settings") {
-        core_.uiEngine_.pushScreen("display_settings", "Display", "Select", "Open", "Back", 14, 0);
+        core_.uiEngine_.pushScreen("display_settings", "Display", "Select", "Open", "Back", 8, 0);
         return true;
     }
     if (route == "theme_picker") {
@@ -118,11 +95,11 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
         return true;
     }
     if (route == "shortcuts_settings") {
-        core_.uiEngine_.pushScreen("shortcuts_settings", "Shortcuts", "Edit", "Change", "Back", 5, 0);
+        core_.uiEngine_.pushScreen("shortcuts_settings", "Shortcuts", "", "", "Back", 5, 0);
         return true;
     }
     if (route == "connectivity_settings") {
-        core_.uiEngine_.pushScreen("connectivity_settings", "Connectivity", "Select", "Open", "Back", 7, 0);
+        core_.uiEngine_.pushScreen("connectivity_settings", "Connectivity", "Select", "Open", "Back", 6, 0);
         return true;
     }
     if (route == "bluetooth_manager") {
@@ -164,11 +141,11 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
         return true;
     }
     if (route == "call_settings") {
-        core_.uiEngine_.pushScreen("call_settings", "Call settings", "Select", "Open", "Back", 5, 0);
+        core_.uiEngine_.pushScreen("call_settings", "Call settings", "Options", "Change", "Back", 8, 0);
         return true;
     }
     if (route == "call_divert_settings") {
-        core_.uiEngine_.pushScreen("call_divert_settings", "Call divert", "Options", "Toggle", "Back", 3, 0);
+        core_.uiEngine_.pushScreen("call_divert_settings", "Call divert", "Options", "Toggle", "Back", 5, 0);
         return true;
     }
     if (route == "call_barring_settings") {
@@ -180,23 +157,24 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
         return true;
     }
     if (route == "phone_settings") {
-        core_.uiEngine_.pushScreen("phone_settings", "Phone", "Select", "Open", "Back", 5, 0);
+        core_.uiEngine_.pushScreen("phone_settings", "Phone", "Select", "Open", "Back", 6, 0);
         return true;
     }
     if (route == "language_picker") {
+        const auto& langs = NokiaSettingsService::supportedLanguages();
         int32_t cur = 0;
         const std::string code = core_.settingsService_.state().languageCode;
-        for (size_t i = 0; i < sizeof(kLanguages) / sizeof(kLanguages[0]); ++i) {
-            if (code == kLanguages[i].code) {
+        for (size_t i = 0; i < langs.size(); ++i) {
+            if (code == langs[i].code) {
                 cur = static_cast<int32_t>(i);
                 break;
             }
         }
-        core_.uiEngine_.pushScreen("language_picker", "Language", "Apply", "Select", "Back", static_cast<int32_t>(sizeof(kLanguages) / sizeof(kLanguages[0])), cur);
+        core_.uiEngine_.pushScreen("language_picker", "Language", "Apply", "Select", "Back", static_cast<int32_t>(langs.size()), cur);
         return true;
     }
     if (route == "enhancements_settings") {
-        core_.uiEngine_.pushScreen("enhancements_settings", "Enhancements", "Options", "Select", "Back", 3, 0);
+        core_.uiEngine_.pushScreen("enhancements_settings", "Enhancements", "", "", "Back", 2, 0);
         return true;
     }
     if (route == "config_settings") {
@@ -204,11 +182,11 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
         return true;
     }
     if (route == "security_settings") {
-        core_.uiEngine_.pushScreen("security_settings", "Security", "Options", "Select", "Back", 4, 0);
+        core_.uiEngine_.pushScreen("security_settings", "Security", "Options", "Select", "Back", 3, 0);
         return true;
     }
     if (route == "access_codes_settings") {
-        core_.uiEngine_.pushScreen("access_codes_settings", "Access codes", "Edit", "Change", "Back", 3, 0);
+        core_.uiEngine_.pushScreen("access_codes_settings", "Access codes", "Edit", "Change", "Back", 1, 0);
         return true;
     }
     if (route == "boot_settings") {
@@ -230,20 +208,21 @@ bool NokiaOsRuntime::handleSettingsConnRoute(const std::string& route) {
     }
     if (route == "permission_manager") {
         const auto apps = core_.db_.listJ2meApps();
-        core_.uiEngine_.pushScreen("permission_manager", "Permissions", "History", "Open", "Back", static_cast<int32_t>(apps.size()), 0);
+        sc_.permHeaderTitle = (core_.uiEngine_.currentRoute() == "applications_home") ? "Java permissions" : "Applications";
+        core_.uiEngine_.pushScreen("permission_manager", sc_.permHeaderTitle, "History", apps.empty() ? "" : "Open", "Back", static_cast<int32_t>(apps.size()), 0);
         return true;
     }
     if (route == "app_permission_detail") {
-        core_.uiEngine_.pushScreen("app_permission_detail", sc_.selectedPermAppName, "Reset", "Cycle", "Back", 6, 0);
+        core_.uiEngine_.pushScreen("app_permission_detail", sc_.selectedPermAppName.empty() ? "Permissions" : sc_.selectedPermAppName, "Reset", "Cycle", "Back", 6, 0);
         return true;
     }
     if (route == "permission_history") {
         const auto logs = core_.db_.listPermissionLogs();
-        core_.uiEngine_.pushScreen("permission_history", "Perm. logs", "Clear", "", "Back", static_cast<int32_t>(logs.size()), 0);
+        core_.uiEngine_.pushScreen("permission_history", "Perm. logs", logs.empty() ? "" : "Clear", "", "Back", static_cast<int32_t>(logs.size()), 0);
         return true;
     }
     if (route == "software_update") {
-        core_.uiEngine_.pushScreen("software_update", "Device update", "Check", "Check", "Back", 3, 0);
+        core_.uiEngine_.pushScreen("software_update", "Device update", "Check", "Check", "Back", 4, 0);
         return true;
     }
     if (route == "memory_status") {
@@ -351,7 +330,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::DISPLAY_SETTINGS) {
-        const int32_t count = 14;
+        const int32_t count = 8;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
@@ -367,31 +346,20 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     showToast(nextGrid ? "Menu: Grid" : "Menu: List", nowMs);
                     break;
                 }
-                case 3:
-                case 6:
-                    showToast("Standby shortcuts active", nowMs);
-                    break;
-                case 4: {
+                case 3: {
                     sc_.standbyFontColor = (sc_.standbyFontColor == "black") ? "white" : "black";
                     core_.db_.setSetting("standby_font_color", sc_.standbyFontColor);
-                    showToast("Font: " + sc_.standbyFontColor, nowMs);
+                    showToast("Standby font: " + sc_.standbyFontColor, nowMs);
                     break;
                 }
-                case 5: {
-                    auto cfg = core_.accessibilityService_.config();
-                    cfg.text_scale = (cfg.text_scale >= 1.25f) ? 1.0f : 1.3f;
-                    core_.a11ySetConfig(cfg);
-                    showToast(cfg.text_scale > 1.1f ? "Font: Large" : "Font: Normal", nowMs);
-                    break;
-                }
-                case 7: {
+                case 4: {
                     displayBrightness_ = (displayBrightness_ >= 100) ? 40 : (displayBrightness_ + 15);
                     core_.setDisplayBrightness(static_cast<uint8_t>(displayBrightness_));
                     core_.db_.setSetting("brightness_pct", std::to_string(displayBrightness_));
                     showToast("Brightness: " + std::to_string(displayBrightness_) + "%", nowMs);
                     break;
                 }
-                case 8: {
+                case 5: {
                     static constexpr int32_t kTimeouts[] = {15, 30, 60, 120};
                     int next = 30;
                     for (int i = 0; i < 4; ++i) {
@@ -405,21 +373,16 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     showToast("Timeout: " + std::to_string(screenTimeoutSec_) + "s", nowMs);
                     break;
                 }
-                case 9:
-                case 10: {
+                case 6: {
                     alwaysOnClock_ = !alwaysOnClock_;
                     core_.db_.setSetting("always_on_clock", alwaysOnClock_ ? "1" : "0");
                     showToast(alwaysOnClock_ ? "Always-on clock: On" : "Always-on clock: Off", nowMs);
                     break;
                 }
-                case 11:
-                    showToast("Power saver automatic", nowMs);
-                    break;
-                case 12:
-                case 13: {
-                    const int32_t nextScale = (oaw_.j2meFrame.empty() ? 0 : 1);
-                    (void)nextScale;
-                    showToast("Scaling: Adaptive fit", nowMs);
+                case 7: {
+                    aodAnalogue_ = !aodAnalogue_;
+                    core_.db_.setSetting("aod_style", aodAnalogue_ ? "analogue" : "digital");
+                    showToast(aodAnalogue_ ? "AOD: Analogue" : "AOD: Digital", nowMs);
                     break;
                 }
                 default:
@@ -510,6 +473,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                 case 2:
                     st.autoTimeUpdate = !st.autoTimeUpdate;
                     core_.settingsService_.syncState(st);
+                    core_.db_.setSetting("auto_time_update", st.autoTimeUpdate ? "1" : "0");
                     break;
                 default:
                     showToast(formattedClock() + " " + formattedDate(), nowMs);
@@ -526,15 +490,11 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
             moveSel(count);
             return true;
         }
-        if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            showToast("Standby D-pad & softkeys active", nowMs);
-            return true;
-        }
         return true;
     }
 
     if (sid == NokiaUiScreenId::CONNECTIVITY_SETTINGS) {
-        const int32_t count = 7;
+        const int32_t count = 6;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
@@ -559,6 +519,9 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     flightMode_ = !flightMode_;
                     conn.flightMode = flightMode_;
                     if (flightMode_) {
+                        if (conn.bluetoothOn) (void)core_.btHwSetEnabled(false);
+                        if (conn.wifiEnabled) (void)core_.wifiHwSetEnabled(false);
+                        if (conn.hotspotOn) (void)core_.hotspotHwSetEnabled(false, conn.hotspotSsid, sc_.hotspotPassword, conn.hotspotSecurity);
                         conn.bluetoothOn = false;
                         conn.wifiEnabled = false;
                         conn.hotspotOn = false;
@@ -578,12 +541,21 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                             break;
                         }
                     }
-                    conn.usbMode = modes[next];
+                    const std::string& nextLabel = modes[next];
+                    NokiaUsbMode hwMode = NOKIA_USB_MODE_NONE;
+                    if (nextLabel == "Charging only") hwMode = NOKIA_USB_MODE_CHARGE_ONLY;
+                    else if (nextLabel == "Mass storage") hwMode = NOKIA_USB_MODE_MASS_STORAGE;
+                    else if (nextLabel == "Media transfer") hwMode = NOKIA_USB_MODE_PTP;
+                    if (core_.hal_.usb.set_mode != nullptr && !core_.hal_.usb.set_mode(core_.hal_.user_ctx, hwMode)) {
+                        showToast("USB mode change failed", nowMs);
+                        break;
+                    }
+                    conn.usbMode = nextLabel;
                     core_.connectivityService_.syncState(conn);
                     core_.db_.setSetting("usb_mode", conn.usbMode);
+                    showToast("USB: " + conn.usbMode, nowMs);
                     break;
                 }
-                case 6: navigateToRoute("location_settings"); break;
                 default: break;
             }
             return true;
@@ -610,7 +582,10 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                         return true;
                     }
                     const bool nextOn = !conn.bluetoothOn;
-                    (void)core_.btHwSetEnabled(nextOn);
+                    if (!core_.btHwSetEnabled(nextOn)) {
+                        showToast("Bluetooth unavailable", nowMs);
+                        break;
+                    }
                     conn.bluetoothOn = nextOn;
                     core_.connectivityService_.syncState(conn);
                     core_.db_.setSetting("bt_enabled", nextOn ? "1" : "0");
@@ -618,8 +593,12 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     break;
                 }
                 case 1: {
-                    conn.bluetoothVisible = !conn.bluetoothVisible;
-                    (void)core_.btHwSetDiscoverable(conn.bluetoothVisible, 120u);
+                    const bool nextVis = !conn.bluetoothVisible;
+                    if (!core_.btHwSetDiscoverable(nextVis, 120u)) {
+                        showToast("Visibility change failed", nowMs);
+                        break;
+                    }
+                    conn.bluetoothVisible = nextVis;
                     core_.connectivityService_.syncState(conn);
                     break;
                 }
@@ -709,7 +688,10 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                         return true;
                     }
                     const bool next = !conn.wifiEnabled;
-                    (void)core_.wifiHwSetEnabled(next);
+                    if (!core_.wifiHwSetEnabled(next)) {
+                        showToast("Wi-Fi unavailable", nowMs);
+                        break;
+                    }
                     conn.wifiEnabled = next;
                     core_.connectivityService_.syncState(conn);
                     core_.db_.setSetting("wifi_enabled", next ? "1" : "0");
@@ -778,7 +760,10 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                         return true;
                     }
                     const bool next = !conn.hotspotOn;
-                    (void)core_.hotspotHwSetEnabled(next, conn.hotspotSsid, sc_.hotspotPassword, conn.hotspotSecurity);
+                    if (!core_.hotspotHwSetEnabled(next, conn.hotspotSsid, sc_.hotspotPassword, conn.hotspotSecurity)) {
+                        showToast("Hotspot unavailable", nowMs);
+                        break;
+                    }
                     conn.hotspotOn = next;
                     core_.connectivityService_.syncState(conn);
                     showToast(next ? "Hotspot active" : "Hotspot stopped", nowMs);
@@ -806,6 +791,9 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                         core_.db_.setSetting("hotspot_pass", pw);
                         showToast("Password updated");
                     });
+                    break;
+                case 4:
+                    showToast("Clients: " + std::to_string(core_.hotspotClientCount()), nowMs);
                     break;
                 default:
                     break;
@@ -845,6 +833,9 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     }
                 }
                 showToast(conn.locationEnabled ? "GPS location on" : "GPS location off", nowMs);
+            } else if (idx == 1) {
+                const bool avail = core_.hal_.location.is_available != nullptr && core_.hal_.location.is_available(core_.hal_.user_ctx);
+                showToast(avail ? "GPS receiver ready" : "GPS unavailable", nowMs);
             } else if (idx == 2) {
                 if (core_.hal_.location.get_fix != nullptr) {
                     double lat = 0.0, lon = 0.0;
@@ -871,18 +862,74 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::CALL_SETTINGS) {
-        const int32_t count = 5;
+        const int32_t count = 8;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            switch (core_.uiEngine_.currentSelectedIndex()) {
+            if (code == NOKIA_KEY_SOFT_LEFT) {
+                openScreenOptions();
+                return true;
+            }
+            const int32_t idx = core_.uiEngine_.currentSelectedIndex();
+            switch (idx) {
                 case 0: navigateToRoute("call_divert_settings"); break;
                 case 1: navigateToRoute("call_barring_settings"); break;
-                case 2: showToast("Speed dial active", nowMs); break;
-                case 3: showToast("Anykey answer: Off", nowMs); break;
-                case 4: showToast("Summary after call: On", nowMs); break;
+                case 2: {
+                    const bool enable = !sc_.callWaiting;
+                    bool ok = true;
+                    if (core_.hal_.telephony.send_ussd != nullptr) {
+                        char resp[256]{};
+                        ok = core_.hal_.telephony.send_ussd(core_.hal_.user_ctx, resolvedCallSimSlot(), enable ? "*43#" : "#43#", resp, sizeof(resp));
+                    }
+                    if (ok) {
+                        sc_.callWaiting = enable;
+                        if (core_.db_.isOpen()) core_.db_.setSetting("call_waiting", sc_.callWaiting ? "1" : "0");
+                        showToast(sc_.callWaiting ? "Call waiting on" : "Call waiting off", nowMs);
+                    } else {
+                        showToast("Call waiting failed", nowMs);
+                    }
+                    break;
+                }
+                case 3:
+                    sc_.speedDialEnabled = !sc_.speedDialEnabled;
+                    if (core_.db_.isOpen()) core_.db_.setSetting("speed_dial_enabled", sc_.speedDialEnabled ? "1" : "0");
+                    showToast(sc_.speedDialEnabled ? "Speed dialling on" : "Speed dialling off", nowMs);
+                    break;
+                case 4:
+                    sc_.anykeyAnswer = !sc_.anykeyAnswer;
+                    if (core_.db_.isOpen()) core_.db_.setSetting("anykey_answer", sc_.anykeyAnswer ? "1" : "0");
+                    showToast(sc_.anykeyAnswer ? "Anykey answer on" : "Anykey answer off", nowMs);
+                    break;
+                case 5:
+                    sc_.summaryAfterCall = !sc_.summaryAfterCall;
+                    if (core_.db_.isOpen()) core_.db_.setSetting("summary_after_call", sc_.summaryAfterCall ? "1" : "0");
+                    showToast(sc_.summaryAfterCall ? "Call summary on" : "Call summary off", nowMs);
+                    break;
+                case 6:
+                    sc_.autoRedial = !sc_.autoRedial;
+                    if (core_.db_.isOpen()) core_.db_.setSetting("auto_redial", sc_.autoRedial ? "1" : "0");
+                    showToast(sc_.autoRedial ? "Auto redial on" : "Auto redial off", nowMs);
+                    break;
+                case 7: {
+                    std::string nextId = "Network";
+                    if (sc_.sendCallerId == "Network") nextId = "Yes";
+                    else if (sc_.sendCallerId == "Yes") nextId = "No";
+                    bool ok = true;
+                    if (nextId != "Network" && core_.hal_.telephony.send_ussd != nullptr) {
+                        char resp[256]{};
+                        ok = core_.hal_.telephony.send_ussd(core_.hal_.user_ctx, resolvedCallSimSlot(), nextId == "Yes" ? "*31#" : "#31#", resp, sizeof(resp));
+                    }
+                    if (ok) {
+                        sc_.sendCallerId = nextId;
+                        if (core_.db_.isOpen()) core_.db_.setSetting("send_caller_id", sc_.sendCallerId);
+                        showToast("Caller ID: " + sc_.sendCallerId, nowMs);
+                    } else {
+                        showToast("Caller ID change failed", nowMs);
+                    }
+                    break;
+                }
                 default: break;
             }
             return true;
@@ -891,28 +938,51 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::CALL_DIVERT_SETTINGS) {
-        const int32_t count = 3;
+        const int32_t count = 5;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
             const int32_t idx = core_.uiEngine_.currentSelectedIndex();
-            if (core_.hal_.telephony.set_call_divert == nullptr) {
-                showToast("Call divert unavailable", nowMs);
+            if (idx == 4) {
+                bool ok = true;
+                if (core_.hal_.telephony.set_call_divert != nullptr) {
+                    ok = core_.hal_.telephony.set_call_divert(core_.hal_.user_ctx, resolvedCallSimSlot(), 4, false, "");
+                }
+                if (ok) {
+                    sc_.divertAllCalls = false;
+                    sc_.divertWhenBusy = false;
+                    sc_.divertNoAnswer = false;
+                    sc_.divertUnreachable = false;
+                    if (core_.db_.isOpen()) {
+                        core_.db_.setSetting("divert_all", "0");
+                        core_.db_.setSetting("divert_busy", "0");
+                        core_.db_.setSetting("divert_no_answer", "0");
+                        core_.db_.setSetting("divert_unreachable", "0");
+                    }
+                    showToast("All diverts cancelled", nowMs);
+                } else {
+                    showToast("Divert cancel failed", nowMs);
+                }
                 return true;
             }
-            const bool enable = (idx == 0) ? !sc_.divertAllCalls : (idx == 1 ? !sc_.divertWhenBusy : false);
-            if (idx != 2 && enable && cm_.voiceMailboxNumber.empty()) {
+            bool* flag = (idx == 0) ? &sc_.divertAllCalls : (idx == 1 ? &sc_.divertWhenBusy : (idx == 2 ? &sc_.divertNoAnswer : &sc_.divertUnreachable));
+            const char* key = (idx == 0) ? "divert_all" : (idx == 1 ? "divert_busy" : (idx == 2 ? "divert_no_answer" : "divert_unreachable"));
+            const bool enable = !(*flag);
+            const std::string cleanMailbox = NokiaTelephonyService::normalizePhoneNumber(cm_.voiceMailboxNumber);
+            if (enable && cleanMailbox.empty()) {
                 showToast("Set voice mailbox number first", nowMs);
                 return true;
             }
-            const char* num = (idx == 2) ? "" : cm_.voiceMailboxNumber.c_str();
-            if (core_.hal_.telephony.set_call_divert(core_.hal_.user_ctx, 0, idx, enable, num)) {
-                if (idx == 0) sc_.divertAllCalls = enable;
-                else if (idx == 1) sc_.divertWhenBusy = enable;
-                else { sc_.divertAllCalls = false; sc_.divertWhenBusy = false; }
-                showToast("Divert updated", nowMs);
+            bool ok = true;
+            if (core_.hal_.telephony.set_call_divert != nullptr) {
+                ok = core_.hal_.telephony.set_call_divert(core_.hal_.user_ctx, resolvedCallSimSlot(), idx, enable, cleanMailbox.c_str());
+            }
+            if (ok) {
+                *flag = enable;
+                if (core_.db_.isOpen()) core_.db_.setSetting(key, enable ? "1" : "0");
+                showToast(enable ? "Divert activated" : "Divert cancelled", nowMs);
             } else {
                 showToast("Divert unsupported or failed", nowMs);
             }
@@ -934,15 +1004,18 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                 return true;
             }
             const bool enable = (idx == 0) ? !sc_.barOutgoing : (idx == 1 ? !sc_.barIncoming : !sc_.barInternational);
-            openTextInput(TextInputConfig{"Barring PIN", "", "4-digit PIN", NokiaInputService::kTypePassword, 8, false, true, ""}, [this, idx, enable](const std::string& pin) {
-                if (pin.size() < 4u) {
-                    showToast("Invalid PIN");
+            openTextInput(TextInputConfig{"Barring PIN", "", "4-digit PIN", NokiaInputService::kTypePassword, 4, false, false, ""}, [this, idx, enable](const std::string& pin) {
+                const bool allDigits = (pin.size() == 4u) && std::all_of(pin.begin(), pin.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+                if (!allDigits) {
+                    showToast("Enter 4-digit PIN");
                     return;
                 }
-                if (core_.hal_.telephony.set_call_barring(core_.hal_.user_ctx, 0, idx, enable, pin.c_str())) {
+                if (core_.hal_.telephony.set_call_barring(core_.hal_.user_ctx, resolvedCallSimSlot(), idx, enable, pin.c_str())) {
+                    const char* dbKey = (idx == 0) ? "bar_outgoing" : (idx == 1 ? "bar_incoming" : "bar_international");
                     if (idx == 0) sc_.barOutgoing = enable;
                     else if (idx == 1) sc_.barIncoming = enable;
                     else sc_.barInternational = enable;
+                    if (core_.db_.isOpen()) core_.db_.setSetting(dbKey, enable ? "1" : "0");
                     showToast("Call barring updated");
                 } else {
                     showToast("Barring unsupported or failed");
@@ -987,13 +1060,14 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                 default: break;
             }
             core_.settingsService_.syncState(st);
+            activeCallSimSlot_ = resolvedCallSimSlot() + 1;
             return true;
         }
         return true;
     }
 
     if (sid == NokiaUiScreenId::PHONE_SETTINGS) {
-        const int32_t count = 5;
+        const int32_t count = 6;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
@@ -1001,14 +1075,28 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
             switch (core_.uiEngine_.currentSelectedIndex()) {
                 case 0: navigateToRoute("language_picker"); break;
-                case 1:
+                case 1: {
+                    static constexpr int32_t kGuardTimes[] = {0, 15, 30, 60, 120};
+                    int32_t next = 0;
+                    for (int i = 0; i < 5; ++i) {
+                        if (kGuardTimes[i] == autoKeyguardSec_) {
+                            next = kGuardTimes[(i + 1) % 5];
+                            break;
+                        }
+                    }
+                    autoKeyguardSec_ = next;
+                    core_.db_.setSetting("auto_keyguard_sec", std::to_string(autoKeyguardSec_));
+                    showToast(autoKeyguardSec_ == 0 ? "Auto keyguard: Off" : ("Auto keyguard: " + std::to_string(autoKeyguardSec_) + "s"), nowMs);
+                    break;
+                }
+                case 2:
                     setKeypadLocked(true);
                     popToStandbyAndSync();
                     showToast("Keypad locked", nowMs);
                     break;
-                case 2: navigateToRoute("boot_settings"); break;
-                case 3: navigateToRoute("software_update"); break;
-                case 4: navigateToRoute("device_info"); break;
+                case 3: navigateToRoute("boot_settings"); break;
+                case 4: navigateToRoute("software_update"); break;
+                case 5: navigateToRoute("device_info"); break;
                 default: break;
             }
             return true;
@@ -1017,18 +1105,19 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::LANGUAGE_PICKER) {
-        constexpr int32_t kCount = static_cast<int32_t>(sizeof(kLanguages) / sizeof(kLanguages[0]));
+        const auto& langs = NokiaSettingsService::supportedLanguages();
+        const int32_t count = static_cast<int32_t>(langs.size());
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
-            moveSel(kCount);
+            moveSel(count);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, kCount - 1);
+            const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
             auto st = core_.settingsService_.state();
-            st.languageCode = kLanguages[idx].code;
+            st.languageCode = langs[static_cast<size_t>(idx)].code;
             core_.settingsService_.syncState(st);
             core_.db_.setSetting("language_code", st.languageCode);
-            showToast(std::string("Language: ") + kLanguages[idx].label, nowMs);
+            showToast(std::string("Language: ") + langs[static_cast<size_t>(idx)].label, nowMs);
             popBackAndSync();
             return true;
         }
@@ -1036,15 +1125,19 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::ENHANCEMENTS_SETTINGS) {
-        const int32_t count = 3;
+        const int32_t count = 2;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            const bool plugged = (core_.hal_.radio.is_headset_plugged != nullptr) &&
-                                 core_.hal_.radio.is_headset_plugged(core_.hal_.user_ctx);
-            showToast(plugged ? "Wired headset connected" : "No accessory connected", nowMs);
+            if (core_.uiEngine_.currentSelectedIndex() == 0) {
+                const bool plugged = (core_.hal_.radio.is_headset_plugged != nullptr) &&
+                                     core_.hal_.radio.is_headset_plugged(core_.hal_.user_ctx);
+                showToast(plugged ? "Wired headset connected" : "No headset connected", nowMs);
+            } else {
+                showToast(core_.isCharging() ? "Charger connected" : "Charger not connected", nowMs);
+            }
             return true;
         }
         return true;
@@ -1111,7 +1204,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::SECURITY_SETTINGS) {
-        const int32_t count = 4;
+        const int32_t count = 3;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
@@ -1122,12 +1215,20 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                     sc_.simPinEnabled = !sc_.simPinEnabled;
                     core_.db_.setSetting("sim_pin_enabled", sc_.simPinEnabled ? "1" : "0");
                     break;
-                case 1:
-                    sc_.phoneLockEnabled = !sc_.phoneLockEnabled;
-                    core_.db_.setSetting("phone_lock_enabled", sc_.phoneLockEnabled ? "1" : "0");
+                case 1: {
+                    const bool target = !sc_.phoneLockEnabled;
+                    openTextInput(TextInputConfig{"Enter security code", "", "Default: 1234", NokiaInputService::kTypePassword, 8, false, false, ""}, [this, target](const std::string& entered) {
+                        if (entered != sc_.accessPin) {
+                            showToast("Wrong security code");
+                            return;
+                        }
+                        sc_.phoneLockEnabled = target;
+                        core_.db_.setSetting("phone_lock_enabled", target ? "1" : "0");
+                        showToast(target ? "Phone lock: On" : "Phone lock: Off");
+                    });
                     break;
+                }
                 case 2: navigateToRoute("access_codes_settings"); break;
-                case 3: showToast("Security level: Phone", nowMs); break;
                 default: break;
             }
             return true;
@@ -1136,17 +1237,23 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
     }
 
     if (sid == NokiaUiScreenId::ACCESS_CODES_SETTINGS) {
-        const int32_t count = 3;
+        const int32_t count = 1;
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
             moveSel(count);
             return true;
         }
         if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_SOFT_LEFT) {
-            openTextInput(TextInputConfig{"New security code", sc_.accessPin, "4-8 digits", NokiaInputService::kTypePassword, 8, false, false, ""}, [this](const std::string& v) {
-                if (v.size() < 4u) { showToast("Min 4 digits"); return; }
-                sc_.accessPin = v;
-                core_.db_.setSetting("access_pin", v);
-                showToast("Code changed");
+            openTextInput(TextInputConfig{"Current security code", "", "Default: 1234", NokiaInputService::kTypePassword, 8, false, false, ""}, [this](const std::string& cur) {
+                if (cur != sc_.accessPin) {
+                    showToast("Wrong security code");
+                    return;
+                }
+                openTextInput(TextInputConfig{"New security code", "", "4-8 digits", NokiaInputService::kTypePassword, 8, false, false, ""}, [this](const std::string& v) {
+                    if (v.size() < 4u) { showToast("Min 4 digits"); return; }
+                    sc_.accessPin = v;
+                    core_.db_.setSetting("access_pin", v);
+                    showToast("Code changed");
+                });
             });
             return true;
         }
@@ -1279,12 +1386,14 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
             return true;
         }
         if (code == NOKIA_KEY_SOFT_LEFT) {
+            if (sc_.selectedPermAppId.empty()) return true;
             core_.db_.resetPermissionsForApp(sc_.selectedPermAppId);
             core_.permClearSessionForApp(sc_.selectedPermAppId);
             showToast("Permissions reset", nowMs);
             return true;
         }
         if (code == NOKIA_KEY_SELECT) {
+            if (sc_.selectedPermAppId.empty()) return true;
             const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
             const std::string permName = kPermNames[idx];
             std::string cur = "PROMPT";
@@ -1446,6 +1555,23 @@ bool NokiaOsRuntime::openSettingsConnOptions(NokiaUiScreenId sid) {
         });
         return true;
     }
+    if (sid == NokiaUiScreenId::CALL_SETTINGS) {
+        const int32_t sel = core_.uiEngine_.currentSelectedIndex();
+        if (sel == 3) {
+            openContextOptions({sc_.speedDialEnabled ? "Turn off" : "Turn on", "Assign keys (2-9)"}, [this](int32_t opt) {
+                if (opt == 0) {
+                    sc_.speedDialEnabled = !sc_.speedDialEnabled;
+                    if (core_.db_.isOpen()) core_.db_.setSetting("speed_dial_enabled", sc_.speedDialEnabled ? "1" : "0");
+                    showToast(sc_.speedDialEnabled ? "Speed dialling on" : "Speed dialling off");
+                } else {
+                    navigateToRoute("speed_dial");
+                }
+            });
+            return true;
+        }
+        handleSettingsConnKey(sid, NOKIA_KEY_SELECT, false, lastTickMs_);
+        return true;
+    }
     if (sid == NokiaUiScreenId::BLUETOOTH_MANAGER || sid == NokiaUiScreenId::WIFI_MANAGER ||
         sid == NokiaUiScreenId::WIFI_HOTSPOT || sid == NokiaUiScreenId::TONE_PICKER ||
         sid == NokiaUiScreenId::DATE_TIME_SETTINGS || sid == NokiaUiScreenId::CONFIG_SETTINGS ||
@@ -1461,10 +1587,43 @@ bool NokiaOsRuntime::openSettingsConnOptions(NokiaUiScreenId sid) {
 
 bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRenderState& out) const {
     if (sid == NokiaUiScreenId::PROFILES_LIST ||
-        sid == NokiaUiScreenId::SETTINGS_HOME ||
-        sid == NokiaUiScreenId::DISPLAY_SETTINGS) {
-        // Rendered cleanly by NokiaFramebufferRenderer static icon/label tables when out.mode == 0
+        sid == NokiaUiScreenId::SETTINGS_HOME) {
         return false;
+    }
+
+    if (sid == NokiaUiScreenId::DISPLAY_SETTINGS) {
+        const auto& presets = NokiaThemeService::presets();
+        const std::string activeThemeId = core_.themeService_.activeThemeId();
+        const std::string activeWallId = core_.themeService_.activeWallpaperId();
+        std::string themeLabel = activeThemeId;
+        std::string wallLabel = "Custom";
+        for (const auto& p : presets) {
+            if (p.id == activeThemeId) themeLabel = p.displayName;
+            if (p.matchingWallpaperId == activeWallId) wallLabel = p.displayName;
+        }
+        out.mode = 1;
+        out.headerTitle = "Display";
+        out.rowLabels = {
+            "Wallpaper",
+            "Theme",
+            "Menu view",
+            "Standby font",
+            "Brightness",
+            "Screen timeout",
+            "Always-on clock",
+            "AOD style"
+        };
+        out.rowValues = {
+            wallLabel,
+            themeLabel,
+            core_.uiEngine_.isMainMenuGridMode() ? "Grid" : "List",
+            sc_.standbyFontColor == "black" ? "Black" : "White",
+            std::to_string(displayBrightness_) + "%",
+            std::to_string(screenTimeoutSec_) + "s",
+            alwaysOnClock_ ? "On" : "Off",
+            aodAnalogue_ ? "Analogue" : "Digital"
+        };
+        return true;
     }
 
     if (sid == NokiaUiScreenId::TONES_SETTINGS || sid == NokiaUiScreenId::PROFILE_EDIT) {
@@ -1542,15 +1701,14 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
         out.mode = 1;
         out.headerTitle = "Connectivity";
         out.showChevrons = true;
-        out.rowLabels = {"Bluetooth", "Wi-Fi", "Wi-Fi hotspot", "Mobile data", "Flight mode", "USB mode", "Location"};
+        out.rowLabels = {"Bluetooth", "Wi-Fi", "Wi-Fi hotspot", "Mobile data", "Flight mode", "USB mode"};
         out.rowValues = {
             c.bluetoothOn ? "On" : "Off",
             c.wifiEnabled ? (c.wifiConnected ? "Connected" : "On") : "Off",
             c.hotspotOn ? "Active" : "Off",
             c.mobileDataEnabled ? "On" : "Off",
             c.flightMode ? "On" : "Off",
-            c.usbMode,
-            c.locationEnabled ? "On" : "Off"
+            c.usbMode
         };
         return true;
     }
@@ -1647,17 +1805,51 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
     if (sid == NokiaUiScreenId::CALL_SETTINGS) {
         out.mode = 1;
         out.headerTitle = "Call settings";
-        out.showChevrons = true;
-        out.rowLabels = {"Call divert", "Call barring", "Speed dialling", "Anykey answer", "Summary after call"};
-        out.rowValues = {"", "", "On", "Off", "On"};
+        out.showChevrons = false;
+        out.rowLabels = {
+            "Call divert",
+            "Call barring",
+            "Call waiting",
+            "Speed dialling",
+            "Anykey answer",
+            "Summary after call",
+            "Auto redial",
+            "Send my caller ID"
+        };
+        out.rowValues = {
+            ">",
+            ">",
+            sc_.callWaiting ? "On" : "Off",
+            sc_.speedDialEnabled ? "On" : "Off",
+            sc_.anykeyAnswer ? "On" : "Off",
+            sc_.summaryAfterCall ? "On" : "Off",
+            sc_.autoRedial ? "On" : "Off",
+            sc_.sendCallerId
+        };
+        const int32_t sel = core_.uiEngine_.currentSelectedIndex();
+        out.softLeft = (sel <= 1) ? "Open" : ((sel == 3) ? "Options" : "Change");
+        out.softCenter = (sel <= 1) ? "Open" : "Change";
+        out.softRight = "Back";
         return true;
     }
 
     if (sid == NokiaUiScreenId::CALL_DIVERT_SETTINGS) {
         out.mode = 1;
         out.headerTitle = "Call divert";
-        out.rowLabels = {"Divert all voice calls", "Divert if busy", "Cancel all diverts"};
-        out.rowValues = {sc_.divertAllCalls ? "On" : "Off", sc_.divertWhenBusy ? "On" : "Off", "Reset"};
+        out.rowLabels = {
+            "All voice calls",
+            "If busy",
+            "If not answered",
+            "If unreachable",
+            "Cancel all diverts"
+        };
+        out.rowValues = {
+            sc_.divertAllCalls ? "On" : "Off",
+            sc_.divertWhenBusy ? "On" : "Off",
+            sc_.divertNoAnswer ? "On" : "Off",
+            sc_.divertUnreachable ? "On" : "Off",
+            "Reset"
+        };
         return true;
     }
 
@@ -1682,21 +1874,29 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
         out.mode = 1;
         out.headerTitle = "Phone";
         out.showChevrons = true;
-        out.rowLabels = {"Language", "Automatic keyguard", "Boot options", "Software update", "Device details"};
-        out.rowValues = {NokiaSettingsService::languageLabel(core_.settingsService_.state().languageCode), keypadLocked_ ? "Locked" : "Unlocked", sc_.bootModePref == 1 ? "Fast" : "Normal", "v1.0", ""};
+        out.rowLabels = {"Language", "Auto keyguard", "Lock keypad", "Boot options", "Software update", "Device details"};
+        out.rowValues = {
+            NokiaSettingsService::languageLabel(core_.settingsService_.state().languageCode),
+            autoKeyguardSec_ == 0 ? "Off" : (std::to_string(autoKeyguardSec_) + "s"),
+            keypadLocked_ ? "Locked" : "Unlocked",
+            sc_.bootModePref == 1 ? "Fast" : "Normal",
+            "v1.0",
+            ""
+        };
         return true;
     }
 
     if (sid == NokiaUiScreenId::LANGUAGE_PICKER) {
+        const auto& langs = NokiaSettingsService::supportedLanguages();
         const std::string cur = core_.settingsService_.state().languageCode;
         out.mode = 1;
         out.headerTitle = "Language";
         out.showRadioDots = true;
         out.activeRowIndex = 0;
-        for (size_t i = 0; i < sizeof(kLanguages) / sizeof(kLanguages[0]); ++i) {
-            out.rowLabels.push_back(kLanguages[i].label);
-            out.rowValues.push_back(kLanguages[i].code);
-            if (cur == kLanguages[i].code) out.activeRowIndex = static_cast<int32_t>(i);
+        for (size_t i = 0; i < langs.size(); ++i) {
+            out.rowLabels.push_back(langs[i].label);
+            out.rowValues.push_back(langs[i].code);
+            if (cur == langs[i].code) out.activeRowIndex = static_cast<int32_t>(i);
         }
         return true;
     }
@@ -1706,8 +1906,8 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
                              core_.hal_.radio.is_headset_plugged(core_.hal_.user_ctx);
         out.mode = 1;
         out.headerTitle = "Enhancements";
-        out.rowLabels = {"Headset", "Hearing aid mode", "Charger"};
-        out.rowValues = {plugged ? "Connected" : "None", "Off", core_.isCharging() ? "Charging" : "Not connected"};
+        out.rowLabels = {"Headset", "Charger"};
+        out.rowValues = {plugged ? "Connected" : "None", core_.isCharging() ? "Charging" : "Not connected"};
         return true;
     }
 
@@ -1723,16 +1923,16 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
     if (sid == NokiaUiScreenId::SECURITY_SETTINGS) {
         out.mode = 1;
         out.headerTitle = "Security";
-        out.rowLabels = {"PIN code request", "Phone lock", "Change access codes", "Security level"};
-        out.rowValues = {sc_.simPinEnabled ? "On" : "Off", sc_.phoneLockEnabled ? "On" : "Off", "PIN/Code", "Phone"};
+        out.rowLabels = {"PIN code request", "Phone lock", "Change access codes"};
+        out.rowValues = {sc_.simPinEnabled ? "On" : "Off", sc_.phoneLockEnabled ? "On" : "Off", "Security code"};
         return true;
     }
 
     if (sid == NokiaUiScreenId::ACCESS_CODES_SETTINGS) {
         out.mode = 1;
         out.headerTitle = "Access codes";
-        out.rowLabels = {"Security code", "PIN code", "PIN2 code"};
-        out.rowValues = {std::string(sc_.accessPin.size(), '*'), "****", "****"};
+        out.rowLabels = {"Security code"};
+        out.rowValues = {std::string(sc_.accessPin.size(), '*')};
         return true;
     }
 
@@ -1796,13 +1996,21 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
 
     if (sid == NokiaUiScreenId::PERMISSION_MANAGER) {
         const auto apps = core_.db_.listJ2meApps();
-        out.mode = 1;
-        out.headerTitle = "Permissions";
-        out.showChevrons = true;
-        for (const auto& a : apps) {
-            out.rowLabels.push_back(a.name);
-            out.rowValues.push_back(a.vendor);
-            out.rowIcons.push_back(static_cast<int32_t>(a.category == "Games" ? NokiaRowIcon::APP_GAME : NokiaRowIcon::APP_JAVA));
+        out.headerTitle = sc_.permHeaderTitle.empty() ? "Applications" : sc_.permHeaderTitle;
+        out.softLeft = "History";
+        out.softCenter = apps.empty() ? "" : "Open";
+        out.softRight = "Back";
+        if (apps.empty()) {
+            out.mode = 2;
+            out.bodyText = "No applications installed.";
+        } else {
+            out.mode = 1;
+            out.showChevrons = true;
+            for (const auto& a : apps) {
+                out.rowLabels.push_back(a.name);
+                out.rowValues.push_back(a.vendor);
+                out.rowIcons.push_back(static_cast<int32_t>(a.category == "Games" ? NokiaRowIcon::APP_GAME : NokiaRowIcon::APP_JAVA));
+            }
         }
         return true;
     }
@@ -1812,7 +2020,7 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
         static constexpr const char* kPermLabels[6] = {"Network access", "User data / files", "Camera", "Microphone", "Location", "Messaging"};
         const auto recs = core_.db_.listPermissionRecords();
         out.mode = 1;
-        out.headerTitle = sc_.selectedPermAppName;
+        out.headerTitle = sc_.selectedPermAppName.empty() ? "Permissions" : sc_.selectedPermAppName;
         for (int i = 0; i < 6; ++i) {
             std::string dec = "PROMPT";
             for (const auto& r : recs) {
@@ -1830,6 +2038,9 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
     if (sid == NokiaUiScreenId::PERMISSION_HISTORY) {
         const auto logs = core_.db_.listPermissionLogs();
         out.headerTitle = "Perm. logs";
+        out.softLeft = logs.empty() ? "" : "Clear";
+        out.softCenter = "";
+        out.softRight = "Back";
         if (logs.empty()) {
             out.mode = 2;
             out.bodyText = "No permission audit logs recorded.";
@@ -1865,8 +2076,12 @@ bool NokiaOsRuntime::renderSettingsConnScreen(NokiaUiScreenId sid, NokiaFbRender
             core_.db_.isOpen() ? "Active" : "Closed"
         };
         if (ph.totalBytes > 0) {
-            const int32_t pct = static_cast<int32_t>(std::clamp<uint64_t>(100ULL - (ph.freeBytes * 100ULL) / ph.totalBytes, 0ULL, 100ULL));
-            out.rowBarPercents = {pct, pct, sd.mounted ? 35 : 0, 15};
+            const int32_t usedPct = static_cast<int32_t>(std::clamp<uint64_t>(100ULL - (ph.freeBytes * 100ULL) / ph.totalBytes, 0ULL, 100ULL));
+            const int32_t freePct = 100 - usedPct;
+            const int32_t sdUsedPct = (sd.mounted && sd.totalBytes > 0)
+                ? static_cast<int32_t>(std::clamp<uint64_t>(100ULL - (sd.freeBytes * 100ULL) / sd.totalBytes, 0ULL, 100ULL))
+                : 0;
+            out.rowBarPercents = {freePct, usedPct, sdUsedPct, 0};
         }
         return true;
     }

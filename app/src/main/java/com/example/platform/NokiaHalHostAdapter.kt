@@ -120,6 +120,7 @@ sealed interface HostSurfaceCommand {
     data class CapturePhoto(val outPath: String) : HostSurfaceCommand
     data class StartRecording(val outPath: String) : HostSurfaceCommand
     data object StopRecording : HostSurfaceCommand
+    data class PauseRecording(val paused: Boolean) : HostSurfaceCommand
     data class VideoOpen(val path: String) : HostSurfaceCommand
     data object VideoPlay : HostSurfaceCommand
     data object VideoPause : HostSurfaceCommand
@@ -418,7 +419,7 @@ class NokiaHalHostAdapter(
                                 recPeakAmp.set(((peak * 100) / 32767).coerceIn(0, 100))
                             } else if (recPaused.get()) {
                                 recPeakAmp.set(0)
-                                delay(40L)
+                                if (read <= 0) delay(40L)
                             }
                         }
                         fos.flush()
@@ -614,10 +615,17 @@ class NokiaHalHostAdapter(
             _commands.tryEmit(HostSurfaceCommand.VideoOpen(path))
             return true
         }
+        audioProgressJob?.cancel()
+        synchronized(playerLock) {
+            runCatching { audioEqualizer?.release() }
+            audioEqualizer = null
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            mediaPlayer = null
+        }
         val cleanPath = path.removePrefix("file://")
         val f = File(cleanPath)
         if (!f.exists() || f.length() == 0L) return false
-        audioProgressJob?.cancel()
         return runCatching {
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -631,23 +639,31 @@ class NokiaHalHostAdapter(
                 val v = if (audioMuted) 0f else (audioVolumePercent / 100f)
                 setVolume(v, v)
                 setOnCompletionListener {
-                    NokiaNativeBridge.updateHostSurfaceStatus(
-                        NokiaNativeBridge.MEDIA_STOPPED,
-                        0L,
-                        runCatching { duration.toLong() }.getOrDefault(0L),
-                        ""
-                    )
+                    audioProgressJob?.cancel()
+                    val durMs = runCatching { duration.toLong() }.getOrDefault(0L)
+                    scope.launch {
+                        NokiaNativeBridge.updateHostSurfaceStatus(
+                            NokiaNativeBridge.MEDIA_STOPPED,
+                            0L,
+                            durMs,
+                            ""
+                        )
+                    }
                 }
                 setOnErrorListener { _, what, extra ->
-                    NokiaNativeBridge.updateHostSurfaceStatus(
-                        NokiaNativeBridge.MEDIA_ERROR,
-                        0L,
-                        0L,
-                        "Playback error ($what/$extra)"
-                    )
+                    audioProgressJob?.cancel()
+                    scope.launch {
+                        NokiaNativeBridge.updateHostSurfaceStatus(
+                            NokiaNativeBridge.MEDIA_ERROR,
+                            0L,
+                            0L,
+                            "Playback error ($what/$extra)"
+                        )
+                    }
                     true
                 }
             }
+            val durMs = runCatching { mp.duration.toLong().coerceAtLeast(0L) }.getOrDefault(0L)
             synchronized(playerLock) {
                 runCatching { audioEqualizer?.release() }
                 audioEqualizer = null
@@ -655,12 +671,19 @@ class NokiaHalHostAdapter(
                 mediaPlayer = mp
                 if (eqPresetIndex != 0) applyEqualizerLocked(mp)
             }
-            NokiaNativeBridge.updateHostSurfaceStatus(
-                NokiaNativeBridge.MEDIA_PAUSED,
-                0L,
-                mp.duration.toLong().coerceAtLeast(0L),
-                ""
-            )
+            scope.launch {
+                val stillPaused = synchronized(playerLock) {
+                    mediaPlayer === mp && !runCatching { mp.isPlaying }.getOrDefault(false)
+                }
+                if (stillPaused) {
+                    NokiaNativeBridge.updateHostSurfaceStatus(
+                        NokiaNativeBridge.MEDIA_PAUSED,
+                        0L,
+                        durMs,
+                        ""
+                    )
+                }
+            }
             true
         }.getOrDefault(false)
     }
@@ -687,19 +710,32 @@ class NokiaHalHostAdapter(
             return true
         }
         audioProgressJob?.cancel()
-        return synchronized(playerLock) {
+        val pausedInfo = synchronized(playerLock) {
             runCatching {
-                val mp = mediaPlayer ?: return@synchronized false
+                val mp = mediaPlayer ?: return@synchronized null
                 if (mp.isPlaying) mp.pause()
+                Triple(
+                    mp,
+                    mp.currentPosition.toLong().coerceAtLeast(0L),
+                    mp.duration.toLong().coerceAtLeast(0L)
+                )
+            }.getOrNull()
+        } ?: return false
+        scope.launch {
+            val (mp, posMs, durMs) = pausedInfo
+            val stillPaused = synchronized(playerLock) {
+                mediaPlayer === mp && !runCatching { mp.isPlaying }.getOrDefault(false)
+            }
+            if (stillPaused) {
                 NokiaNativeBridge.updateHostSurfaceStatus(
                     NokiaNativeBridge.MEDIA_PAUSED,
-                    mp.currentPosition.toLong().coerceAtLeast(0L),
-                    mp.duration.toLong().coerceAtLeast(0L),
+                    posMs,
+                    durMs,
                     ""
                 )
-                true
-            }.getOrDefault(false)
+            }
         }
+        return true
     }
 
     fun onMediaStop() {
@@ -708,7 +744,9 @@ class NokiaHalHostAdapter(
             return
         }
         onAudioStop()
-        NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_STOPPED, 0L, 0L, "")
+        scope.launch {
+            NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_STOPPED, 0L, 0L, "")
+        }
     }
 
     fun onMediaSeek(posMs: Long): Boolean {
@@ -751,7 +789,7 @@ class NokiaHalHostAdapter(
                         mp.currentPosition.toLong().coerceAtLeast(0L) to mp.duration.toLong().coerceAtLeast(0L)
                     } else null
                 }
-                if (snapshot == null) break
+                if (snapshot == null || !isActive) break
                 NokiaNativeBridge.updateHostSurfaceStatus(
                     NokiaNativeBridge.MEDIA_PLAYING,
                     snapshot.first,
@@ -767,6 +805,7 @@ class NokiaHalHostAdapter(
         val clean = url.trim()
         if (!clean.startsWith("https://", ignoreCase = true)) return false
         audioProgressJob?.cancel()
+        activeMediaKind = 0
         scope.launch {
             runCatching {
                 val mp = MediaPlayer().apply {
@@ -785,6 +824,9 @@ class NokiaHalHostAdapter(
                     prepareAsync()
                 }
                 synchronized(playerLock) {
+                    runCatching { audioEqualizer?.release() }
+                    audioEqualizer = null
+                    runCatching { mediaPlayer?.stop() }
                     runCatching { mediaPlayer?.release() }
                     mediaPlayer = mp
                 }
@@ -864,6 +906,12 @@ class NokiaHalHostAdapter(
 
     fun onCamStopRec(): Boolean {
         _commands.tryEmit(HostSurfaceCommand.StopRecording)
+        return true
+    }
+
+    @Suppress("unused")
+    fun onCamPauseRec(paused: Boolean): Boolean {
+        _commands.tryEmit(HostSurfaceCommand.PauseRecording(paused))
         return true
     }
 
@@ -1471,7 +1519,7 @@ class NokiaHalHostAdapter(
                 true
             }.getOrDefault(false)
             if (!ok) return ""
-            runCatching { latch.await(8L, TimeUnit.SECONDS) }
+            runCatching { latch.await(4500L, TimeUnit.MILLISECONDS) }
             return result.get()
         } finally {
             runCatching { ht.quitSafely() }
@@ -1483,12 +1531,14 @@ class NokiaHalHostAdapter(
     }
 
     fun onTelSetCallDivert(simSlot: Int, mode: Int, enabled: Boolean, target: String): Boolean {
-        if (mode == 2) {
+        if (mode == 4) {
             return onTelSendUssd(simSlot, "##002#").isNotEmpty()
         }
         val code = when (mode) {
             0 -> "21"
             1 -> "67"
+            2 -> "61"
+            3 -> "62"
             else -> return false
         }
         val mmi = if (enabled) {
@@ -1806,16 +1856,34 @@ class NokiaHalHostAdapter(
 
     private fun playRingtone(name: String, kind: String) {
         stopRingtone()
+        val trimmed = name.trim()
+        if (trimmed.equals("Off", ignoreCase = true) || trimmed.equals("Silent", ignoreCase = true)) {
+            return
+        }
         val resId = when {
-            name == "Alablaster" -> R.raw.rt_alablaster
-            name == "Blue Ice" -> R.raw.rt_blue_ice
-            name == "Desk Phone" || name == "Retro Beep" -> R.raw.rt_desk_phone
-            name == "Destiny" -> R.raw.rt_destiny
-            name == "Espionage" -> R.raw.rt_espionage
-            name == "Everlasting" -> R.raw.rt_everlasting
-            name == "Mars" -> R.raw.rt_mars
-            name == "Message Alert" || name == "Message 1" || kind == "msg" || kind == "sms" -> R.raw.rt_message_1
+            trimmed.equals("Alablaster", ignoreCase = true) || trimmed.equals("Chime", ignoreCase = true) -> R.raw.rt_alablaster
+            trimmed.equals("Blue Ice", ignoreCase = true) || trimmed.equals("Whisper", ignoreCase = true) -> R.raw.rt_blue_ice
+            trimmed.equals("Desk Phone", ignoreCase = true) ||
+                trimmed.equals("Retro Beep", ignoreCase = true) ||
+                trimmed.equals("Beep", ignoreCase = true) ||
+                trimmed.equals("Beeps", ignoreCase = true) -> R.raw.rt_desk_phone
+            trimmed.equals("Destiny", ignoreCase = true) -> R.raw.rt_destiny
+            trimmed.equals("Espionage", ignoreCase = true) -> R.raw.rt_espionage
+            trimmed.equals("Everlasting", ignoreCase = true) || trimmed.equals("Ascending", ignoreCase = true) -> R.raw.rt_everlasting
+            trimmed.equals("Mars", ignoreCase = true) -> R.raw.rt_mars
+            trimmed.equals("Message Alert", ignoreCase = true) ||
+                trimmed.equals("Message 1", ignoreCase = true) ||
+                kind == "msg" || kind == "sms" -> R.raw.rt_message_1
+            trimmed.equals("Nokia Tune", ignoreCase = true) ||
+                trimmed.equals("Nokia Tune Classic", ignoreCase = true) ||
+                trimmed.isEmpty() -> R.raw.rt_nokia_tune
             else -> R.raw.rt_nokia_tune
+        }
+        val usage = when (kind) {
+            "alarm" -> AudioAttributes.USAGE_ALARM
+            "ring" -> AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+            "msg", "sms" -> AudioAttributes.USAGE_NOTIFICATION
+            else -> AudioAttributes.USAGE_MEDIA
         }
         scope.launch {
             runCatching {
@@ -1823,7 +1891,7 @@ class NokiaHalHostAdapter(
                 val mp = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(if (kind == "alarm") AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA)
+                            .setUsage(usage)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )

@@ -17,7 +17,7 @@ local.properties
 .env
 debug.keystore
 .android-preview/
-.cef_prebuilt/
-build-linux-cef/
+.wpe_prebuilt/
+build-linux-wpe/
 build-os/
 

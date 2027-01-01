@@ -1,26 +1,66 @@
 #include "linux_browser_host.hpp"
 
-#include "../../browser/backends/chromium/ChromiumContentEngine.hpp"
-#include "../../browser/backends/chromium/ChromiumMemoryPolicy.hpp"
+#include "../../browser/backends/wpe/WpeWebKitEngine.hpp"
 #include "../../core/NokiaOsCore.hpp"
-#include "../common/ChromiumDynamicLoader.hpp"
+#include "../common/WpeDynamicLoader.hpp"
+
+#include <algorithm>
 
 namespace nokia::linux_host {
 
+namespace {
+
+nokia::browser::BrowserMemoryPolicy defaultMemoryPolicyForRamMb(int32_t ramMb) noexcept {
+    nokia::browser::BrowserMemoryPolicy p;
+    p.targetSystemRamMb = std::max<int32_t>(256, ramMb);
+    if (ramMb <= 512) {
+        p.maxActiveRenderers = 1;
+        p.maxCachedTabs = 1;
+        p.v8HeapLimitMb = 96;
+        p.decodedImageCacheMb = 16;
+        p.diskCacheMb = 24;
+        p.bfCacheEntries = 0;
+        p.purgeInactiveRenderers = true;
+    } else if (ramMb <= 1024) {
+        p.maxActiveRenderers = 2;
+        p.maxCachedTabs = 2;
+        p.v8HeapLimitMb = 160;
+        p.decodedImageCacheMb = 32;
+        p.diskCacheMb = 48;
+        p.bfCacheEntries = 0;
+        p.purgeInactiveRenderers = true;
+    } else {
+        p.maxActiveRenderers = 3;
+        p.maxCachedTabs = 3;
+        p.v8HeapLimitMb = 256;
+        p.decodedImageCacheMb = 64;
+        p.diskCacheMb = 96;
+        p.bfCacheEntries = 1;
+        p.purgeInactiveRenderers = false;
+    }
+    return p;
+}
+
+} // namespace
+
 struct LinuxBrowserHost::Impl {
     nokia::NokiaOsCore osCore;
-    nokia::platform::ChromiumDynamicLoader chromiumLoader;
+    nokia::platform::WpeDynamicLoader wpeLoader;
+    std::string backendName = "wpe_webkit";
+    std::string loadStatus = "WPE WebKit backend not initialized";
     nokia::browser::NokiaBrowserController browser;
     bool started = false;
 
+    std::unique_ptr<nokia::browser::IBrowserEngine> createEngine() {
+        auto wpe = std::make_unique<nokia::browser::WpeWebKitEngine>();
+        wpeLoader.loadAndAttach(*wpe);
+        loadStatus = wpeLoader.lastStatus();
+        return wpe;
+    }
+
     Impl()
         : osCore(nokia_hal_create_platform_device()),
-          chromiumLoader(),
-          browser([this] {
-              auto engine = std::make_unique<nokia::browser::ChromiumContentEngine>();
-              chromiumLoader.loadAndAttach(*engine);
-              return engine;
-          }()) {}
+          browser(createEngine()) {}
 };
 
 LinuxBrowserHost::LinuxBrowserHost() : impl_(std::make_unique<Impl>()) {}
@@ -38,7 +78,7 @@ bool LinuxBrowserHost::start(int32_t targetRamMb, const std::string& initialUrl,
         heightPx = vp.physicalH;
         scale = static_cast<float>(vp.densityDpi) / 160.0f;
     }
-    auto mem = nokia::browser::ChromiumMemoryPolicy::defaultForRamMb(targetRamMb);
+    const auto mem = defaultMemoryPolicyForRamMb(targetRamMb);
     nokia::browser::BrowserSecurityPolicy sec;
     nokia::browser::BrowserSettingsConfig cfg;
     cfg.lowRam512MbMode = (targetRamMb <= 512);
@@ -142,12 +182,16 @@ nokia::browser::BrowserCursorKind LinuxBrowserHost::cursorKind(
     return nokia::browser::NokiaBrowserController::resolveCursorKind(isLoading, isEditable, isInteractive);
 }
 
-bool LinuxBrowserHost::isChromiumReady() const noexcept {
-    return impl_->browser.isNativeChromiumLoaded();
+bool LinuxBrowserHost::isEngineReady() const noexcept {
+    return impl_->browser.isNativeEngineLoaded();
 }
 
-const std::string& LinuxBrowserHost::chromiumLoadStatus() const noexcept {
-    return impl_->chromiumLoader.lastStatus();
+const std::string& LinuxBrowserHost::activeBackendName() const noexcept {
+    return impl_->backendName;
+}
+
+const std::string& LinuxBrowserHost::engineLoadStatus() const noexcept {
+    return impl_->loadStatus;
 }
 
 } // namespace nokia::linux_host

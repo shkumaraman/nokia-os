@@ -43,8 +43,9 @@ public:
         bool isEditable,
         bool isInteractive
     ) const noexcept;
-    [[nodiscard]] bool isChromiumReady() const noexcept;
-    [[nodiscard]] const std::string& chromiumLoadStatus() const noexcept;
+    [[nodiscard]] bool isEngineReady() const noexcept;
+    [[nodiscard]] const std::string& activeBackendName() const noexcept;
+    [[nodiscard]] const std::string& engineLoadStatus() const noexcept;
 
 private:
     struct Impl;

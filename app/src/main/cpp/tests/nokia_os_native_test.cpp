@@ -50,6 +50,7 @@ struct VirtualDisplayState {
     bool camOpen = false;
     bool camFront = false;
     bool camRec = false;
+    bool camRecPaused = false;
     float camZoom = 1.0f;
     NokiaCameraFilter camFilter = NOKIA_CAM_FILTER_NORMAL;
     NokiaCameraWhiteBalance camWb = NOKIA_CAM_WB_AUTO;
@@ -108,6 +109,7 @@ void vcamClose(void* ctx) {
     auto* st = static_cast<VirtualDisplayState*>(ctx);
     st->camOpen = false;
     st->camRec = false;
+    st->camRecPaused = false;
 }
 bool vcamCapture(void* ctx, const char* path) {
     auto* st = static_cast<VirtualDisplayState*>(ctx);
@@ -119,12 +121,20 @@ bool vcamStartRec(void* ctx, const char* path) {
     auto* st = static_cast<VirtualDisplayState*>(ctx);
     if (!st->camOpen || !path || !path[0]) return false;
     st->camRec = true;
+    st->camRecPaused = false;
     return true;
 }
 bool vcamStopRec(void* ctx) {
     auto* st = static_cast<VirtualDisplayState*>(ctx);
     if (st->camRec) st->camVideos++;
     st->camRec = false;
+    st->camRecPaused = false;
+    return true;
+}
+bool vcamPauseRec(void* ctx, bool paused) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!st->camOpen || !st->camRec) return false;
+    st->camRecPaused = paused;
     return true;
 }
 void vcamZoom(void* ctx, float z) { static_cast<VirtualDisplayState*>(ctx)->camZoom = z; }
@@ -241,6 +251,7 @@ NokiaHalDevice makeVirtualHal(VirtualDisplayState& state, bool withCamera = fals
         dev.camera.capture_photo = vcamCapture;
         dev.camera.start_recording = vcamStartRec;
         dev.camera.stop_recording = vcamStopRec;
+        dev.camera.pause_recording = vcamPauseRec;
         dev.camera.set_zoom = vcamZoom;
         dev.camera.switch_lens = vcamSwitch;
         dev.camera.set_filter = vcamFilter;
@@ -455,9 +466,13 @@ int main() {
     assert(camCore.cameraSetMode(NOKIA_CAMERA_VIDEO));
     assert(camCore.handleCameraKey(NOKIA_KEY_SELECT) == nokia::CameraKeyAction::TRIGGER_VIDEO_TOGGLE);
     assert(camCore.cameraStartRecording("/tmp/nokia_vid.mp4"));
-    assert(camCore.cameraState().recording && camHw.camRec);
+    assert(camCore.cameraState().recording && !camCore.cameraState().recordingPaused && camHw.camRec);
+    assert(camCore.cameraPauseRecording(true));
+    assert(camCore.cameraState().recordingPaused && camHw.camRecPaused);
+    assert(camCore.cameraPauseRecording(false));
+    assert(!camCore.cameraState().recordingPaused && !camHw.camRecPaused);
     assert(camCore.cameraStopRecording());
-    assert(!camCore.cameraState().recording && camCore.cameraState().videosRecorded == 1U && camHw.camVideos == 1);
+    assert(!camCore.cameraState().recording && !camCore.cameraState().recordingPaused && camCore.cameraState().videosRecorded == 1U && camHw.camVideos == 1);
     camCore.cameraClose();
     assert(!camCore.cameraState().isOpen && !camHw.camOpen);
 
@@ -2437,6 +2452,167 @@ int main() {
             assert(errState.dialogMessage.find("mismatch") != std::string::npos);
             badCore.shutdownCleanly();
             std::filesystem::remove(badDb, badEc);
+        }
+
+        // 6h. Reset / Confirm dialog softkeys, camera HUD flush viewfinder, video/voice recorder pause & cleanup
+        {
+            // Info-only dialog -> Left empty, Center "OK", Right "Cancel"
+            appCore.osRuntime().showImeiDialog();
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            assert(appCore.uiSoftkeys().left.empty());
+            assert(appCore.uiSoftkeys().center == "OK");
+            assert(appCore.uiSoftkeys().right == "Cancel");
+            // SOFT_LEFT must not dismiss or confirm
+            appCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 10600ULL);
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            appCore.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 10610ULL);
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::NONE);
+
+            // Reset factory confirm dialog -> Left empty, Center "Yes", Right "Cancel"
+            appCore.osRuntime().navigateToRoute("restore_factory");
+            appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10620ULL);
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            assert(appCore.uiSoftkeys().left.empty());
+            assert(appCore.uiSoftkeys().center == "Yes");
+            assert(appCore.uiSoftkeys().right == "Cancel");
+            // Left softkey must be ignored
+            appCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 10630ULL);
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            // Center SELECT confirms and dismisses
+            appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10640ULL);
+            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::NONE);
+            appCore.osRuntime().popToStandbyAndSync();
+
+            // Camera HUD at 480x600: transparent viewfinder reaches right down to softY (532) with zero bottom bar
+            auto camHal = makeVirtualHal(probe.hw, true, true);
+            const std::filesystem::path recRoot = std::filesystem::temp_directory_path() / "nokia_rec_test_root";
+            std::error_code recEc;
+            std::filesystem::remove_all(recRoot, recEc);
+            std::filesystem::create_directories(recRoot / "Recordings", recEc);
+            std::filesystem::create_directories(recRoot / "Videos", recEc);
+            std::filesystem::create_directories(recRoot / "Images", recEc);
+
+            struct RecMockState {
+                std::string activeWavPath;
+                bool active = false;
+                bool paused = false;
+                bool radioPausedMusic = false;
+            };
+            static RecMockState recMock;
+            recMock = RecMockState{};
+            camHal.audio.rec_start = [](void*, const char* outPath) -> bool {
+                if (!outPath) return false;
+                recMock.activeWavPath = outPath;
+                recMock.active = true;
+                recMock.paused = false;
+                std::FILE* fp = std::fopen(outPath, "wb");
+                if (!fp) return false;
+                std::string dummy(128, 'A');
+                std::fwrite(dummy.data(), 1, dummy.size(), fp);
+                std::fclose(fp);
+                return true;
+            };
+            camHal.audio.rec_pause = [](void*, bool paused) -> bool {
+                if (!recMock.active) return false;
+                recMock.paused = paused;
+                return true;
+            };
+            camHal.audio.rec_stop = [](void*) -> bool {
+                recMock.active = false;
+                recMock.paused = false;
+                return true;
+            };
+            camHal.audio.media_open = [](void*, const char*, NokiaMediaKind) -> bool { return true; };
+            camHal.audio.media_play = [](void*) -> bool { return true; };
+            camHal.audio.media_pause = [](void*) -> bool { recMock.radioPausedMusic = true; return true; };
+
+            nokia::NokiaOsCore camMediaCore(camHal);
+            camMediaCore.setStorageRoots(recRoot.string(), "", false);
+            camMediaCore.initialize(480, 600, 240);
+
+            camMediaCore.osRuntime().navigateToRoute("camera");
+            assert(camMediaCore.osRenderFramebuffer(fb480.data(), 480, 480, 600));
+            // Pixel directly above softkey bar (y = 530, x = 240) must remain transparent (alpha == 0)
+            const uint32_t aboveSoftPx = fb480[static_cast<size_t>(530) * 480u + 240u];
+            assert(((aboveSoftPx >> 24) & 0xFFu) == 0u);
+
+            // Video Recorder: pause/resume swaps Left Softkey Pause <-> Resume, DB row added ONLY after stop
+            camMediaCore.osRuntime().navigateToRoute("video_recorder");
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 11000ULL);
+            assert(camMediaCore.cameraState().recording);
+            assert(!camMediaCore.cameraState().recordingPaused);
+            assert(camMediaCore.db().listFiles("Videos").empty());
+            {
+                nokia::NokiaFbRenderState recSt;
+                camMediaCore.osRuntime().buildRenderState(recSt, 480, 600);
+                assert(recSt.softLeft == "Pause");
+                assert(recSt.softCenter == "Stop");
+            }
+            camMediaCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 11100ULL);
+            assert(camMediaCore.cameraState().recordingPaused);
+            {
+                nokia::NokiaFbRenderState recSt;
+                camMediaCore.osRuntime().buildRenderState(recSt, 480, 600);
+                assert(recSt.softLeft == "Resume");
+            }
+            camMediaCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 11200ULL);
+            assert(!camMediaCore.cameraState().recordingPaused);
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 11300ULL);
+            assert(!camMediaCore.cameraState().recording);
+            assert(camMediaCore.db().listFiles("Videos").size() == 1);
+
+            // Voice Recorder: Pause -> Resume -> Back cleans up abandoned WAV file and restores softkeys
+            camMediaCore.osRuntime().navigateToRoute("voice_recorder");
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 12000ULL);
+            assert(recMock.active && !recMock.paused);
+            const std::string abortedWav = recMock.activeWavPath;
+            assert(!abortedWav.empty() && std::filesystem::exists(abortedWav));
+            {
+                nokia::NokiaFbRenderState vrSt;
+                camMediaCore.osRuntime().buildRenderState(vrSt, 480, 600);
+                assert(vrSt.softLeft == "Pause");
+                assert(vrSt.softCenter == "Stop");
+                assert(vrSt.softRight == "Discard");
+            }
+            camMediaCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 12100ULL);
+            assert(recMock.paused);
+            {
+                nokia::NokiaFbRenderState vrSt;
+                camMediaCore.osRuntime().buildRenderState(vrSt, 480, 600);
+                assert(vrSt.softLeft == "Resume");
+            }
+            // Exit screen while paused -> stops recorder & removes partial WAV
+            camMediaCore.osRuntime().popBackAndSync();
+            assert(!recMock.active);
+            assert(!std::filesystem::exists(abortedWav));
+
+            // Next recording stopped normally restores softkeys & saves DB entry
+            camMediaCore.osRuntime().navigateToRoute("voice_recorder");
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 12500ULL);
+            const std::string savedWav = recMock.activeWavPath;
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 12800ULL);
+            assert(!recMock.active);
+            assert(std::filesystem::exists(savedWav));
+            assert(camMediaCore.db().listFiles("Recordings").size() == 1);
+            {
+                nokia::NokiaFbRenderState vrSt;
+                camMediaCore.osRuntime().buildRenderState(vrSt, 480, 600);
+                assert(vrSt.softLeft == "Options");
+                assert(vrSt.softCenter == "Record");
+                assert(vrSt.softRight == "Back");
+            }
+
+            // Starting Radio pauses active Music Player
+            assert(camMediaCore.musicOpen(1, savedWav, "clip.wav", 0));
+            assert(camMediaCore.musicPlay());
+            assert(camMediaCore.musicState().playState == NOKIA_MEDIA_PLAYING);
+            camMediaCore.osRuntime().navigateToRoute("fm_radio");
+            camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 13000ULL);
+            assert(recMock.radioPausedMusic);
+            assert(camMediaCore.musicState().playState == NOKIA_MEDIA_PAUSED);
+
+            camMediaCore.shutdownCleanly();
+            std::filesystem::remove_all(recRoot, recEc);
         }
 
         appCore.shutdownCleanly();

@@ -16,7 +16,7 @@ namespace nokia::browser {
 
 /**
  * Host observer receiving asynchronous navigation, frame, DOM focus/hover,
- * editable field, selection, and download events from Chromium / engine backends.
+ * editable field, selection, and download events from engine backends.
  */
 class IBrowserHostObserver {
 public:
@@ -56,8 +56,8 @@ public:
 
 /**
  * Abstract Browser Engine Interface.
- * Decouples Nokia Browser UI/Controller from Chromium Content API internals
- * and keeps zero Chromium symbols inside NokiaOsCore.
+ * Decouples Nokia Browser UI/Controller from WPE WebKit internals
+ * and keeps zero browser-engine symbols inside NokiaOsCore.
  */
 class IBrowserEngine {
 public:
@@ -65,7 +65,7 @@ public:
 
     [[nodiscard]] virtual EngineBackendKind backendKind() const noexcept = 0;
     [[nodiscard]] virtual std::string engineVersionString() const = 0;
-    [[nodiscard]] virtual bool isNativeChromiumReady() const noexcept = 0;
+    [[nodiscard]] virtual bool isNativeEngineReady() const noexcept = 0;
 
     virtual void setHostObserver(IBrowserHostObserver* /* observer */) {}
 
@@ -185,7 +185,7 @@ public:
     [[nodiscard]] BrowserSettingsConfig currentSettings() const;
     [[nodiscard]] BrowserMemoryPolicy currentMemoryPolicy() const;
     [[nodiscard]] BrowserSecurityPolicy currentSecurityPolicy() const;
-    [[nodiscard]] bool isNativeChromiumLoaded() const;
+    [[nodiscard]] bool isNativeEngineLoaded() const;
     [[nodiscard]] std::string engineSummary() const;
 
     // OS compositor surface, offscreen RGBA frame blit, direct input & data clear

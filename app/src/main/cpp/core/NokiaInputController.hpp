@@ -99,6 +99,7 @@ private:
     [[nodiscard]] int32_t resolvedCaseModeForCaret() const;
 
     bool open_ = false;
+    bool closedAsCancelled_ = false;
     TextInputConfig cfg_{};
     std::function<void(const std::string&)> onCommit_{};
     NokiaTextEditor editor_{""};

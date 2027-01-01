@@ -37,6 +37,7 @@ public:
     void onKey(NokiaKeyCode code, bool isLongPress, int32_t repeatCount, bool isRelease, uint64_t nowMs);
     void tick(uint64_t nowMs);
     bool renderFramebuffer(uint32_t* rgbaPixels, int32_t stridePx, int32_t width, int32_t height);
+    void buildRenderState(NokiaFbRenderState& out, int32_t width, int32_t height) const;
 
     // Modals & Helpers for C++ screens
     void openTextInput(const TextInputConfig& cfg, std::function<void(const std::string&)> onCommit);
@@ -54,6 +55,8 @@ public:
 
     [[nodiscard]] bool isKeypadLocked() const noexcept { return keypadLocked_; }
     void setKeypadLocked(bool locked);
+    [[nodiscard]] bool isPhoneLocked() const noexcept { return phoneLocked_; }
+    void setPhoneLocked(bool locked);
 
     [[nodiscard]] NokiaHostSurfaceMode activeSurfaceMode() const noexcept { return surfaceMode_; }
     [[nodiscard]] const std::string& activeSurfaceArg() const noexcept { return surfaceArg_; }
@@ -128,6 +131,7 @@ private:
         std::string toneTarget = "ringtone";
         std::string selectedPermAppId = "snake_classic";
         std::string selectedPermAppName = "Snake Classic";
+        std::string permHeaderTitle = "Applications";
         std::string selectedBtAddr;
         std::string selectedWifiSsid;
         std::string standbyFontColor = "white";
@@ -137,6 +141,14 @@ private:
         int32_t bootModePref = 0; // 0=Normal, 1=Fast
         bool divertAllCalls = false;
         bool divertWhenBusy = false;
+        bool divertNoAnswer = false;
+        bool divertUnreachable = false;
+        bool callWaiting = true;
+        bool speedDialEnabled = true;
+        bool anykeyAnswer = false;
+        bool summaryAfterCall = true;
+        bool autoRedial = false;
+        std::string sendCallerId = "Network";
         bool barOutgoing = false;
         bool barIncoming = false;
         bool barInternational = false;
@@ -176,6 +188,9 @@ private:
         int32_t cameraCountdownSec = 0;
         uint64_t cameraNextBeepMs = 0;
         uint64_t cameraRecStartMs = 0;
+        uint64_t cameraRecAccumMs = 0;
+        std::string cameraRecActivePath;
+        std::string cameraRecActiveName;
 
         bool videoHudVisible = true;
         uint64_t videoHudHideAtMs = 0;
@@ -225,6 +240,32 @@ private:
         uint64_t swLastTickMs = 0;
         std::vector<std::string> swLaps;
 
+        // Alarm editor state (0=list, 1=set_time, 2=settings, 3=repeat)
+        int32_t alarmViewMode = 0;
+        int32_t alarmListSel = 0;
+        int32_t alarmSettingsSel = 0;
+        int64_t alarmEditId = 0;
+        int32_t alarmEditHour24 = 6;
+        int32_t alarmEditMin = 30;
+        int32_t alarmOrigHour24 = 6;
+        int32_t alarmOrigMin = 30;
+        bool alarmTimeFromSettings = false;
+        int32_t alarmEditSeg = 0;       // 0=Hour, 1=Minute, 2=AM/PM
+        std::string alarmEditDigitBuf;
+        int32_t alarmEditRepeatMask = 0x3E; // Mon-Fri default
+        int32_t alarmRepeatDraftMask = 0x3E;
+        int32_t alarmRepeatRowSel = 2;  // 0=Once, 1=Daily, 2=Custom days
+        int32_t alarmRepeatDayIdx = 1;  // 0=Sun .. 6=Sat
+        std::string alarmEditSound = "Beep";
+        int32_t alarmEditVol = 3;       // 1..5
+        int32_t alarmEditSnoozeMin = 5; // 0=Off, 5, 10, 15
+        bool alarmEditEnabled = true;
+        bool alarmEditVibrate = true;
+        std::string alarmEditLabel = "Alarm";
+
+        // World clock selected city index
+        int32_t worldClockIndex = 0;
+
         std::string appCategory = "Games";
         std::string activeAppId;
         std::string activeAppName = "Snake Classic";
@@ -262,6 +303,7 @@ private:
     void handlePowerOptionsKey(NokiaKeyCode code, uint64_t nowMs);
     void handleConfirmDialogKey(NokiaKeyCode code);
     void handleKeyguardKey(NokiaKeyCode code, bool isLongPress, uint64_t nowMs);
+    void handlePhoneLockKey(NokiaKeyCode code, bool isLongPress, uint64_t nowMs);
     void handleAlarmRingingKey(NokiaKeyCode code, uint64_t nowMs);
     void handleDialerKey(NokiaKeyCode code, bool isLongPress, uint64_t nowMs);
     void handleActiveCallKey(NokiaKeyCode code, uint64_t nowMs);
@@ -273,10 +315,12 @@ private:
     void endActiveCall(uint64_t nowMs);
     void checkDueAlarms(uint64_t nowMs);
 
-    void buildRenderState(NokiaFbRenderState& out, int32_t width, int32_t height) const;
+    void ensureWallpaperPixels(int32_t width, int32_t height) const;
     void applyScreenFbData(NokiaFbRenderState& out, int32_t width, int32_t height) const;
     void emitFeedbackForKey(NokiaKeyCode code);
     void syncProfileEffects();
+    [[nodiscard]] int32_t resolvedCallSimSlot() const;
+    [[nodiscard]] int32_t resolvedSmsSimSlot() const;
 
     // Modular domain dispatchers (Contacts/Msg, Settings/Conn, Media/Files, Organiser/Apps/Web)
     bool handleContactsMsgRoute(const std::string& route);
@@ -294,6 +338,7 @@ private:
     bool openMediaFilesOptions(NokiaUiScreenId sid);
     bool renderMediaFilesScreen(NokiaUiScreenId sid, NokiaFbRenderState& out) const;
     void tickMediaFiles(uint64_t nowMs);
+    void finalizeStoppedVideoClip(uint64_t nowMs);
     void loadGalleryOrFmEntryDetail(const std::string& name, const std::string& relPath, const std::string& absPath, bool isDir, uint64_t sizeBytes, int64_t dbId);
 
     bool handleOrgAppsWebRoute(const std::string& route);
@@ -310,6 +355,9 @@ private:
     uint64_t bootStartMs_ = 0;
     uint64_t lastActivityMs_ = 0;
     bool keypadLocked_ = false;
+    bool phoneLocked_ = false;
+    std::string phoneLockBuf_;
+    std::string phoneLockError_;
     bool unlockArmed_ = false;
     uint64_t unlockArmUntilMs_ = 0;
     std::string keyguardEmergencyBuf_;
@@ -342,11 +390,21 @@ private:
     bool callSpeaker_ = false;
     int32_t activeCallSimSlot_ = 1;
 
-    // Alarm ringing state
+    // Alarm ringing & snooze state
     bool alarmRinging_ = false;
     std::string ringingAlarmLabel_;
     std::string ringingAlarmTime_;
+    std::string ringingAlarmWeekday_;
+    int32_t ringingAlarmSnoozeMin_ = 5;
+    std::string ringingAlarmRingtone_ = "Beep";
+    bool ringingAlarmVibrate_ = true;
     std::string lastTriggeredHm_;
+    bool snoozeActive_ = false;
+    int64_t snoozeTargetEpochMin_ = 0;
+    std::string snoozeLabel_;
+    int32_t snoozeMin_ = 5;
+    std::string snoozeRingtone_ = "Beep";
+    bool snoozeVibrate_ = true;
 
     // Active Hardware Surface Mode (driven via HAL host ops)
     NokiaHostSurfaceMode surfaceMode_ = NOKIA_HOST_SURFACE_NONE;
@@ -358,8 +416,16 @@ private:
     std::string activeProfileId_ = "general";
     bool flightMode_ = false;
     int32_t screenTimeoutSec_ = 30;
-    bool alwaysOnClock_ = true;
+    int32_t autoKeyguardSec_ = 0;
+    bool alwaysOnClock_ = false;
+    bool aodAnalogue_ = false;
     int32_t displayBrightness_ = 85;
+
+    // Cached active wallpaper buffer (decoded custom file or procedural preset artwork)
+    mutable std::string cachedWallpaperId_;
+    mutable int32_t cachedWallpaperW_ = 0;
+    mutable int32_t cachedWallpaperH_ = 0;
+    mutable std::vector<uint32_t> cachedWallpaperPixels_;
 
     // Domain controller states
     ContactsMsgState cm_{};

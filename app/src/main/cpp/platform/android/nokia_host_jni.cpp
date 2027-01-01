@@ -58,6 +58,7 @@ struct HostMethodIds {
     jmethodID onCamCapturePhoto = nullptr;
     jmethodID onCamStartRec = nullptr;
     jmethodID onCamStopRec = nullptr;
+    jmethodID onCamPauseRec = nullptr;
     jmethodID onCamZoom = nullptr;
     jmethodID onCamSwitchLens = nullptr;
     jmethodID onCamFilter = nullptr;
@@ -428,6 +429,14 @@ bool cbCamStopRec(void*) {
     HostCallScope sc;
     if (!sc.valid() || !sc.mids().onCamStopRec) return true;
     const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onCamStopRec);
+    sc.clearEx();
+    return ok == JNI_TRUE;
+}
+
+bool cbCamPauseRec(void*, bool paused) {
+    HostCallScope sc;
+    if (!sc.valid() || !sc.mids().onCamPauseRec) return true;
+    const jboolean ok = sc.env()->CallBooleanMethod(sc.adapter(), sc.mids().onCamPauseRec, paused ? JNI_TRUE : JNI_FALSE);
     sc.clearEx();
     return ok == JNI_TRUE;
 }
@@ -1032,6 +1041,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
         gMids.onCamCapturePhoto = findOptMethod(env, cls, "onCamCapturePhoto", "(Ljava/lang/String;)Z");
         gMids.onCamStartRec = findOptMethod(env, cls, "onCamStartRec", "(Ljava/lang/String;)Z");
         gMids.onCamStopRec = findOptMethod(env, cls, "onCamStopRec", "()Z");
+        gMids.onCamPauseRec = findOptMethod(env, cls, "onCamPauseRec", "(Z)Z");
         gMids.onCamZoom = findOptMethod(env, cls, "onCamZoom", "(F)V");
         gMids.onCamSwitchLens = findOptMethod(env, cls, "onCamSwitchLens", "(Z)Z");
         gMids.onCamFilter = findOptMethod(env, cls, "onCamFilter", "(I)V");
@@ -1113,6 +1123,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeOsRegisterHostAdapter(
     cb.on_cam_capture_photo = cbCamCapturePhoto;
     cb.on_cam_start_rec = cbCamStartRec;
     cb.on_cam_stop_rec = cbCamStopRec;
+    cb.on_cam_pause_rec = cbCamPauseRec;
     cb.on_cam_zoom = cbCamZoom;
     cb.on_cam_switch_lens = cbCamSwitchLens;
     cb.on_cam_filter = cbCamFilter;

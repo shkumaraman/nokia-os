@@ -88,7 +88,17 @@ std::string NokiaThemeService::resolveThemeId(const std::string& rawId) {
 }
 
 std::string NokiaThemeService::resolveWallpaperId(const std::string& rawId) {
-    const std::string norm = normalizeId(rawId);
+    // Preserve custom image file paths (from host file picker or Gallery "Set as wallpaper")
+    size_t start = 0;
+    while (start < rawId.size() && std::isspace(static_cast<unsigned char>(rawId[start]))) ++start;
+    size_t end = rawId.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(rawId[end - 1]))) --end;
+    const std::string trimmed = rawId.substr(start, end - start);
+    if (trimmed.find('/') != std::string::npos || trimmed.find('\\') != std::string::npos) {
+        return trimmed;
+    }
+
+    const std::string norm = normalizeId(trimmed);
     if (norm == "sunset_amber") return "warm_amber";
     if (norm == "midnight_red" || norm == "midnight_slate") return "xpress_red";
     if (norm == "cozy_doll" || norm == "green_valley" || norm == "sakura_art" || norm == "ocean_aurora") {

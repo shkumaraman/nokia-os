@@ -117,6 +117,7 @@ enum class NokiaUiScreenId : int32_t {
     BLUETOOTH_SEARCH = 104,
     WIFI_MANAGER = 105,
     WIFI_NETWORKS = 106,
+    WORLD_CLOCK = 107,
     OTHER = 1000
 };
 
@@ -264,7 +265,7 @@ public:
     [[nodiscard]] static std::string profileIdForIndex(int32_t index);
     [[nodiscard]] static int32_t mediaHomeItemCount() noexcept { return 6; }
     [[nodiscard]] static std::string mediaHomeRouteForIndex(int32_t index);
-    [[nodiscard]] static int32_t organiserHomeItemCount() noexcept { return 5; }
+    [[nodiscard]] static int32_t organiserHomeItemCount() noexcept { return 6; }
     [[nodiscard]] static std::string organiserHomeRouteForIndex(int32_t index);
     [[nodiscard]] static int32_t webHomeItemCount() noexcept { return 8; }
     [[nodiscard]] static std::string webHomeRouteForIndex(int32_t index);

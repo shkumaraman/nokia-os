@@ -121,7 +121,7 @@ fun NokiaScreenHost(
                         .fillMaxSize()
                         .padding(
                             top = fbHeight * (168f / 600f),
-                            bottom = fbHeight * (124f / 600f)
+                            bottom = fbHeight * (68f / 600f)
                         )
                 )
             }
@@ -194,6 +194,26 @@ private fun CameraHardwareLayer(
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCaptureRef by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var pendingRecordPath by remember { mutableStateOf<String?>(null) }
+
+    @SuppressLint("MissingPermission")
+    fun beginRecording(vc: VideoCapture<Recorder>, outPath: String) {
+        runCatching { activeRecording?.stop() }
+        val f = File(outPath).apply { parentFile?.mkdirs() }
+        val out = FileOutputOptions.Builder(f).build()
+        val pending = vc.output.prepareRecording(context, out).let { prep ->
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasMic) prep.withAudioEnabled() else prep
+        }
+        var startedRec: Recording? = null
+        startedRec = pending.start(mainExecutor) { ev ->
+            if (ev is VideoRecordEvent.Finalize && activeRecording === startedRec) {
+                activeRecording = null
+            }
+        }
+        activeRecording = startedRec
+    }
 
     DisposableEffect(lifecycleOwner, isVideo, frontLens) {
         var disposed = false
@@ -226,6 +246,11 @@ private fun CameraHardwareLayer(
                     cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
                     imageCaptureRef = null
                     videoCaptureRef = vc
+                    val queued = pendingRecordPath
+                    if (!queued.isNullOrBlank()) {
+                        pendingRecordPath = null
+                        beginRecording(vc, queued)
+                    }
                 } else {
                     val ic = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -239,6 +264,7 @@ private fun CameraHardwareLayer(
         future?.addListener(bindRunnable, mainExecutor)
         onDispose {
             disposed = true
+            pendingRecordPath = null
             runCatching { activeRecording?.stop() }
             activeRecording = null
             cameraRef = null
@@ -257,21 +283,26 @@ private fun CameraHardwareLayer(
             if (cam.cameraInfo.hasFlashUnit() && !frontLens) {
                 runCatching { cam.cameraControl.enableTorch(params.flashEnabled) }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val cm = ColorMatrix()
-                when (params.filterIdx) {
-                    1 -> cm.setSaturation(0f) // Mono
-                    2 -> cm.setScale(1.1f, 0.95f, 0.72f, 1f) // Sepia
-                    3 -> cm.setScale(-1f, -1f, -1f, 1f)
-                }
-                if (params.filterIdx == 0) {
-                    previewView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-                } else {
-                    previewView.setLayerType(
-                        android.view.View.LAYER_TYPE_HARDWARE,
-                        Paint().apply { colorFilter = ColorMatrixColorFilter(cm) }
+            val cm = ColorMatrix()
+            when (params.filterIdx) {
+                1 -> cm.setSaturation(0f) // Mono
+                2 -> cm.setScale(1.1f, 0.95f, 0.72f, 1f) // Sepia
+                3 -> cm.set(
+                    floatArrayOf(
+                        -1f, 0f, 0f, 0f, 255f,
+                        0f, -1f, 0f, 0f, 255f,
+                        0f, 0f, -1f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
                     )
-                }
+                ) // Negative
+            }
+            if (params.filterIdx == 0) {
+                previewView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+            } else {
+                previewView.setLayerType(
+                    android.view.View.LAYER_TYPE_HARDWARE,
+                    Paint().apply { colorFilter = ColorMatrixColorFilter(cm) }
+                )
             }
         }
     }
@@ -289,19 +320,23 @@ private fun CameraHardwareLayer(
                     })
                 }
                 is HostSurfaceCommand.StartRecording -> {
-                    val vc = videoCaptureRef ?: return@collect
-                    runCatching { activeRecording?.stop() }
-                    val f = File(cmd.outPath).apply { parentFile?.mkdirs() }
-                    val out = FileOutputOptions.Builder(f).build()
-                    activeRecording = vc.output.prepareRecording(context, out).start(mainExecutor) { ev ->
-                        if (ev is VideoRecordEvent.Finalize) {
-                            activeRecording = null
-                        }
+                    val vc = videoCaptureRef
+                    if (vc == null) {
+                        pendingRecordPath = cmd.outPath
+                    } else {
+                        pendingRecordPath = null
+                        beginRecording(vc, cmd.outPath)
                     }
                 }
                 is HostSurfaceCommand.StopRecording -> {
+                    pendingRecordPath = null
                     runCatching { activeRecording?.stop() }
                     activeRecording = null
+                }
+                is HostSurfaceCommand.PauseRecording -> {
+                    runCatching {
+                        if (cmd.paused) activeRecording?.pause() else activeRecording?.resume()
+                    }
                 }
                 else -> Unit
             }
@@ -325,6 +360,8 @@ private fun VideoHardwareLayer(
     var playerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var activePath by remember(initialPath) { mutableStateOf(initialPath) }
     var openSeq by remember { mutableIntStateOf(0) }
+    var volumeFraction by remember { mutableStateOf(0.8f) }
+    var isMuted by remember { mutableStateOf(false) }
 
     fun prepareAndPlay(path: String, surface: Surface) {
         val clean = path.removePrefix("file://")
@@ -340,6 +377,8 @@ private fun VideoHardwareLayer(
                 setSurface(surface)
                 setDataSource(clean)
                 setOnPreparedListener { ready ->
+                    val v = if (isMuted) 0f else volumeFraction
+                    runCatching { ready.setVolume(v, v) }
                     ready.start()
                     NokiaNativeBridge.updateHostSurfaceStatus(
                         NokiaNativeBridge.MEDIA_PLAYING,
@@ -399,7 +438,17 @@ private fun VideoHardwareLayer(
                     openSeq++
                 }
                 is HostSurfaceCommand.VideoPlay -> {
-                    runCatching { mp?.start() }
+                    runCatching {
+                        if (mp != null) {
+                            mp.start()
+                            NokiaNativeBridge.updateHostSurfaceStatus(
+                                NokiaNativeBridge.MEDIA_PLAYING,
+                                mp.currentPosition.toLong().coerceAtLeast(0L),
+                                mp.duration.toLong().coerceAtLeast(0L),
+                                ""
+                            )
+                        }
+                    }
                 }
                 is HostSurfaceCommand.VideoPause -> {
                     runCatching {
@@ -427,11 +476,13 @@ private fun VideoHardwareLayer(
                     }
                 }
                 is HostSurfaceCommand.VideoVolume -> {
-                    val v = cmd.percent.coerceIn(0, 100) / 100f
+                    volumeFraction = cmd.percent.coerceIn(0, 100) / 100f
+                    val v = if (isMuted) 0f else volumeFraction
                     runCatching { mp?.setVolume(v, v) }
                 }
                 is HostSurfaceCommand.VideoMuted -> {
-                    val v = if (cmd.muted) 0f else 0.8f
+                    isMuted = cmd.muted
+                    val v = if (isMuted) 0f else volumeFraction
                     runCatching { mp?.setVolume(v, v) }
                 }
                 else -> Unit

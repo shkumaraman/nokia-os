@@ -70,7 +70,7 @@ void NokiaSettingsService::syncState(const NokiaSettingsState& state) {
     state_.configApnUser = truncateUtf8(trimCopy(state.configApnUser), 64);
     state_.configApnAuth = normalizeApnAuth(state.configApnAuth);
     state_.configPreferredBrowser = trimCopy(state.configPreferredBrowser).empty()
-        ? "Nokia Chromium"
+        ? "Nokia WPE WebKit"
         : truncateUtf8(trimCopy(state.configPreferredBrowser), 32);
     state_.configTlsRequired = state.configTlsRequired;
     state_.configActive = state.configActive;
@@ -119,6 +119,18 @@ constexpr LangEntry kSupportedLanguages[] = {
 };
 
 } // namespace
+
+const std::vector<NokiaLanguageOption>& NokiaSettingsService::supportedLanguages() {
+    static const std::vector<NokiaLanguageOption> kList = [] {
+        std::vector<NokiaLanguageOption> out;
+        out.reserve(sizeof(kSupportedLanguages) / sizeof(kSupportedLanguages[0]));
+        for (const auto& entry : kSupportedLanguages) {
+            out.push_back(NokiaLanguageOption{entry.code, entry.label, entry.isRtl});
+        }
+        return out;
+    }();
+    return kList;
+}
 
 std::string NokiaSettingsService::normalizeLanguageCode(const std::string& rawCode) {
     const std::string low = toLowerCopy(trimCopy(rawCode));

@@ -37,6 +37,7 @@ typedef struct AndroidHalState {
     bool camera_open;
     bool camera_front;
     bool camera_recording;
+    bool camera_rec_paused;
     float camera_zoom;
     NokiaCameraFilter camera_filter;
     NokiaCameraWhiteBalance camera_wb;
@@ -76,7 +77,7 @@ static AndroidHalState g_android_hal = {
     512, 640, 240, 100, 75, 100, false, NOKIA_HW_POWER_ACTIVE, false,
     false, false, NOKIA_USB_MODE_NONE,
     NOKIA_MEDIA_NONE, NOKIA_MEDIA_IDLE, 0ULL, 0ULL, 80, false,
-    false, false, false, 1.0f,
+    false, false, false, false, 1.0f,
     NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
     NOKIA_MAIL_MODE_SMTP, false,
     98300, true, false,
@@ -757,6 +758,7 @@ static bool android_cam_open(void* ctx, bool front_lens) {
     pthread_mutex_lock(&g_android_mu);
     g_android_hal.camera_open = true;
     g_android_hal.camera_front = front_lens;
+    g_android_hal.camera_rec_paused = false;
     bool (*fn)(void*, bool) = g_android_hal.callbacks.on_cam_open;
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
@@ -768,6 +770,7 @@ static void android_cam_close(void* ctx) {
     pthread_mutex_lock(&g_android_mu);
     g_android_hal.camera_open = false;
     g_android_hal.camera_recording = false;
+    g_android_hal.camera_rec_paused = false;
     void (*fn)(void*) = g_android_hal.callbacks.on_cam_close;
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
@@ -795,6 +798,7 @@ static bool android_cam_start_rec(void* ctx, const char* out_path) {
         return false;
     }
     g_android_hal.camera_recording = true;
+    g_android_hal.camera_rec_paused = false;
     bool (*fn)(void*, const char*) = g_android_hal.callbacks.on_cam_start_rec;
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
@@ -805,10 +809,32 @@ static bool android_cam_stop_rec(void* ctx) {
     (void)ctx;
     pthread_mutex_lock(&g_android_mu);
     g_android_hal.camera_recording = false;
+    g_android_hal.camera_rec_paused = false;
     bool (*fn)(void*) = g_android_hal.callbacks.on_cam_stop_rec;
     void* hctx = g_android_hal.callbacks.host_ctx;
     pthread_mutex_unlock(&g_android_mu);
     return fn ? fn(hctx) : true;
+}
+
+static bool android_cam_pause_rec(void* ctx, bool paused) {
+    (void)ctx;
+    pthread_mutex_lock(&g_android_mu);
+    if (!g_android_hal.camera_open || !g_android_hal.camera_recording) {
+        pthread_mutex_unlock(&g_android_mu);
+        return false;
+    }
+    bool (*fn)(void*, bool) = g_android_hal.callbacks.on_cam_pause_rec;
+    void* hctx = g_android_hal.callbacks.host_ctx;
+    pthread_mutex_unlock(&g_android_mu);
+    const bool ok = fn ? fn(hctx, paused) : true;
+    if (ok) {
+        pthread_mutex_lock(&g_android_mu);
+        if (g_android_hal.camera_open && g_android_hal.camera_recording) {
+            g_android_hal.camera_rec_paused = paused;
+        }
+        pthread_mutex_unlock(&g_android_mu);
+    }
+    return ok;
 }
 
 static void android_cam_zoom(void* ctx, float zoom_ratio) {
@@ -1546,6 +1572,7 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.camera.capture_photo = android_cam_photo;
     dev.camera.start_recording = android_cam_start_rec;
     dev.camera.stop_recording = android_cam_stop_rec;
+    dev.camera.pause_recording = android_cam_pause_rec;
     dev.camera.set_zoom = android_cam_zoom;
     dev.camera.switch_lens = android_cam_switch;
     dev.camera.set_filter = android_cam_filter;

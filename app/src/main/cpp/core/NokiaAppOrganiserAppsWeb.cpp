@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -68,6 +69,121 @@ std::string formatSwMs(uint64_t ms) {
                   static_cast<unsigned long long>(sec),
                   static_cast<unsigned long long>(tenths));
     return std::string(buf);
+}
+
+std::string formatAlarmTime12h(int32_t h24, int32_t m) {
+    const int32_t hh = ((h24 % 24) + 24) % 24;
+    const int32_t mm = std::clamp(m, 0, 59);
+    const bool pm = (hh >= 12);
+    int32_t h12 = hh % 12;
+    if (h12 == 0) h12 = 12;
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%02d:%02d %s", h12, mm, pm ? "PM" : "AM");
+    return std::string(buf);
+}
+
+std::string formatAlarmTimeHm24(int32_t h24, int32_t m) {
+    char buf[8]{};
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", ((h24 % 24) + 24) % 24, std::clamp(m, 0, 59));
+    return std::string(buf);
+}
+
+void parseAlarmTimeHm24(const std::string& hm, int32_t& outH, int32_t& outM) {
+    outH = 6;
+    outM = 30;
+    const size_t colon = hm.find(':');
+    if (colon == std::string::npos) return;
+    try {
+        outH = std::clamp(std::stoi(hm.substr(0, colon)), 0, 23);
+        outM = std::clamp(std::stoi(hm.substr(colon + 1)), 0, 59);
+    } catch (...) {}
+}
+
+std::string alarmRepeatLabel(int32_t mask, bool repeatDaily) {
+    if (repeatDaily || mask == 0x7F) return "Daily";
+    if (mask == 0) return "Once";
+    if (mask == 0x3E) return "Mon-Fri";
+    if (mask == 0x41) return "Sat, Sun";
+    static constexpr const char* kDays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    std::string out;
+    for (int32_t i = 0; i < 7; ++i) {
+        if ((mask & (1 << i)) != 0) {
+            if (!out.empty()) out += ", ";
+            out += kDays[i];
+        }
+    }
+    return out.empty() ? "Once" : out;
+}
+
+int32_t nextAlarmRepeatMask(int32_t cur) {
+    if (cur == 0) return 0x7F;     // Once -> Daily
+    if (cur == 0x7F) return 0x3E;  // Daily -> Mon-Fri
+    if (cur == 0x3E) return 0x41;  // Mon-Fri -> Sat, Sun
+    return 0;                      // Sat, Sun -> Once
+}
+
+std::string nextAlarmSound(const std::string& cur) {
+    static constexpr const char* kSounds[5] = {"Beep", "Nokia Tune", "Chime", "Ascending", "Beeps"};
+    for (int32_t i = 0; i < 5; ++i) {
+        if (cur == kSounds[i]) return kSounds[(i + 1) % 5];
+    }
+    return kSounds[0];
+}
+
+int32_t nextAlarmSnoozeMin(int32_t cur) {
+    if (cur == 5) return 10;
+    if (cur == 10) return 15;
+    if (cur == 15) return 0;
+    return 5;
+}
+
+struct WorldCityEntry {
+    const char* name;
+    int32_t offsetMin;
+    int32_t mapXPermille; // 0..1000 equirectangular lon
+    int32_t mapYPermille; // 0..1000 equirectangular lat
+    const char* utcLabel;
+};
+
+static constexpr WorldCityEntry kWorldCities[10] = {
+    {"New Delhi",     330,  714, 341, "UTC+5:30"},
+    {"London",          0,  499, 214, "UTC+0"},
+    {"New York",     -300,  294, 274, "UTC-5"},
+    {"San Francisco",-480,  160, 290, "UTC-8"},
+    {"Paris",          60,  506, 229, "UTC+1"},
+    {"Cairo",         120,  587, 333, "UTC+2"},
+    {"Dubai",         240,  654, 360, "UTC+4"},
+    {"Singapore",     480,  788, 492, "UTC+8"},
+    {"Tokyo",         540,  888, 302, "UTC+9"},
+    {"Sydney",        600,  920, 688, "UTC+10"}
+};
+static constexpr int32_t kWorldCityCount = 10;
+
+std::string formatWorldCityTime(int64_t epochMs, int32_t offsetMin, std::string& outDayDiff) {
+    if (epochMs <= 0) {
+        outDayDiff = "Today";
+        return "12:00 PM";
+    }
+    const time_t rawSec = static_cast<time_t>(epochMs / 1000ULL);
+    std::tm localTm{};
+#if defined(_WIN32)
+    localtime_s(&localTm, &rawSec);
+#else
+    localtime_r(&rawSec, &localTm);
+#endif
+    const time_t citySec = rawSec + static_cast<time_t>(offsetMin * 60);
+    std::tm cityTm{};
+#if defined(_WIN32)
+    gmtime_s(&cityTm, &citySec);
+#else
+    gmtime_r(&citySec, &cityTm);
+#endif
+    const int32_t localDayKey = localTm.tm_year * 400 + localTm.tm_yday;
+    const int32_t cityDayKey = cityTm.tm_year * 400 + cityTm.tm_yday;
+    if (cityDayKey > localDayKey) outDayDiff = "Tomorrow";
+    else if (cityDayKey < localDayKey) outDayDiff = "Yesterday";
+    else outDayDiff = "Today";
+    return formatAlarmTime12h(cityTm.tm_hour, cityTm.tm_min);
 }
 
 int32_t classifyJ2meGameKind(const DbJ2meApp& app) {
@@ -724,8 +840,17 @@ void NokiaOsRuntime::tickOrgAppsWeb(uint64_t nowMs) {
 
 bool NokiaOsRuntime::handleOrgAppsWebRoute(const std::string& route) {
     if (route == "alarm_clock") {
+        oaw_.alarmViewMode = 0;
+        oaw_.alarmEditDigitBuf.clear();
         const auto alarms = core_.db_.listAlarms();
-        core_.uiEngine_.pushScreen("alarm_clock", "Alarms", "Options", "Toggle", "Back", static_cast<int32_t>(alarms.size()) + 1, 0);
+        const int32_t cnt = static_cast<int32_t>(alarms.size()) + 1;
+        oaw_.alarmListSel = std::clamp(oaw_.alarmListSel, 0, cnt - 1);
+        core_.uiEngine_.pushScreen("alarm_clock", "Alarms", "Options", alarms.empty() ? "Add" : "Edit", "Back", cnt, oaw_.alarmListSel);
+        return true;
+    }
+    if (route == "world_clock") {
+        oaw_.worldClockIndex = std::clamp(oaw_.worldClockIndex, 0, kWorldCityCount - 1);
+        core_.uiEngine_.pushScreen("world_clock", "World clock", "Options", "Next", "Back", kWorldCityCount, oaw_.worldClockIndex);
         return true;
     }
     if (route == "calendar_month") {
@@ -740,7 +865,7 @@ bool NokiaOsRuntime::handleOrgAppsWebRoute(const std::string& route) {
     }
     if (route == "notes_list") {
         const auto notes = core_.db_.listNotes();
-        core_.uiEngine_.pushScreen("notes_list", "Notes", "Options", "Open", "Back", static_cast<int32_t>(notes.size()), 0);
+        core_.uiEngine_.pushScreen("notes_list", "Notes", "Options", notes.empty() ? "New" : "Open", "Back", static_cast<int32_t>(notes.size()), 0);
         return true;
     }
     if (route == "note_edit") {
@@ -752,11 +877,12 @@ bool NokiaOsRuntime::handleOrgAppsWebRoute(const std::string& route) {
         return true;
     }
     if (route == "countdown_timer") {
-        core_.uiEngine_.pushScreen("countdown_timer", "Timer", "Set", oaw_.timerRunning ? "Pause" : "Start", "Back", 0, 0);
+        const bool canReset = !oaw_.timerRunning && (oaw_.timerRemainMs < static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL);
+        core_.uiEngine_.pushScreen("countdown_timer", "Timer", "Set", oaw_.timerRunning ? "Pause" : "Start", canReset ? "Reset" : "Back", 0, 0);
         return true;
     }
     if (route == "stopwatch") {
-        core_.uiEngine_.pushScreen("stopwatch", "Stopwatch", "Lap", oaw_.swRunning ? "Stop" : "Start", "Back", static_cast<int32_t>(oaw_.swLaps.size()), 0);
+        core_.uiEngine_.pushScreen("stopwatch", "Stopwatch", "Lap", oaw_.swRunning ? "Stop" : "Start", (!oaw_.swRunning && oaw_.swElapsedMs > 0) ? "Reset" : "Back", static_cast<int32_t>(oaw_.swLaps.size()), 0);
         return true;
     }
     if (route == "applications_home") {
@@ -860,29 +986,325 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
         if (code == NOKIA_KEY_DOWN) (void)core_.uiEngine_.moveSelection(1, count, true);
     };
 
-    if (sid == NokiaUiScreenId::ALARM_CLOCK) {
+    if (sid == NokiaUiScreenId::WORLD_CLOCK) {
         if (code == NOKIA_KEY_SOFT_RIGHT) { popBackAndSync(); return true; }
-        const auto alarms = core_.db_.listAlarms();
-        const int32_t count = static_cast<int32_t>(alarms.size()) + 1;
-        if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) { moveSel(count); return true; }
         if (code == NOKIA_KEY_SOFT_LEFT) { openScreenOptions(); return true; }
-        if (code == NOKIA_KEY_SELECT) {
-            const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
-            if (idx == static_cast<int32_t>(alarms.size())) {
-                openTextInput(TextInputConfig{"Alarm time (HH:MM)", "07:00", "HH:MM", NokiaInputService::kTypeTime, 5, false, false, ""}, [this](const std::string& hm) {
-                    if (hm.size() < 4u) return;
-                    DbAlarm a;
-                    a.label = "Alarm";
-                    a.timeHm = hm;
-                    a.isEnabled = true;
-                    core_.db_.saveAlarm(a);
-                    showToast("Alarm set for " + hm);
-                });
-            } else {
-                DbAlarm a = alarms[static_cast<size_t>(idx)];
-                a.isEnabled = !a.isEnabled;
-                core_.db_.saveAlarm(a);
-                showToast(a.isEnabled ? ("Alarm " + a.timeHm + " ON") : "Alarm OFF", nowMs);
+        if (code == NOKIA_KEY_LEFT || code == NOKIA_KEY_UP) {
+            oaw_.worldClockIndex = (oaw_.worldClockIndex - 1 + kWorldCityCount) % kWorldCityCount;
+            core_.uiEngine_.setSelectedIndex(oaw_.worldClockIndex);
+            return true;
+        }
+        if (code == NOKIA_KEY_RIGHT || code == NOKIA_KEY_DOWN || code == NOKIA_KEY_SELECT) {
+            oaw_.worldClockIndex = (oaw_.worldClockIndex + 1) % kWorldCityCount;
+            core_.uiEngine_.setSelectedIndex(oaw_.worldClockIndex);
+            return true;
+        }
+        return true;
+    }
+
+    if (sid == NokiaUiScreenId::ALARM_CLOCK) {
+        auto loadAlarmIntoEditor = [&](const DbAlarm& a) {
+            oaw_.alarmEditId = a.id;
+            parseAlarmTimeHm24(a.timeHm, oaw_.alarmEditHour24, oaw_.alarmEditMin);
+            oaw_.alarmEditRepeatMask = a.repeatDaily ? 0x7F : a.repeatDaysMask;
+            oaw_.alarmEditSound = a.ringtone.empty() ? "Beep" : a.ringtone;
+            oaw_.alarmEditEnabled = a.isEnabled;
+            oaw_.alarmEditVibrate = a.vibrate;
+            oaw_.alarmEditLabel = a.label.empty() ? "Alarm" : a.label;
+            int32_t vol = 3;
+            int32_t snz = 5;
+            if (core_.db_.isOpen()) {
+                try { vol = std::clamp(std::stoi(core_.db_.getSetting("alarm_vol_" + std::to_string(a.id), "3")), 1, 5); } catch (...) {}
+                try { snz = std::stoi(core_.db_.getSetting("alarm_snooze_" + std::to_string(a.id), "5")); } catch (...) {}
+            }
+            if (snz != 0 && snz != 5 && snz != 10 && snz != 15) snz = 5;
+            oaw_.alarmEditVol = vol;
+            oaw_.alarmEditSnoozeMin = snz;
+            oaw_.alarmEditSeg = 0;
+            oaw_.alarmEditDigitBuf.clear();
+            oaw_.alarmSettingsSel = 0;
+        };
+
+        auto startNewAlarm = [&]() {
+            oaw_.alarmEditId = 0;
+            oaw_.alarmEditHour24 = 6;
+            oaw_.alarmEditMin = 30;
+            oaw_.alarmEditRepeatMask = 0x3E;
+            oaw_.alarmEditSound = "Beep";
+            oaw_.alarmEditVol = 3;
+            oaw_.alarmEditSnoozeMin = 5;
+            oaw_.alarmEditEnabled = true;
+            oaw_.alarmEditVibrate = true;
+            oaw_.alarmEditLabel = "Alarm";
+            oaw_.alarmEditSeg = 0;
+            oaw_.alarmEditDigitBuf.clear();
+            oaw_.alarmSettingsSel = 0;
+            oaw_.alarmTimeFromSettings = false;
+            oaw_.alarmViewMode = 1; // Set time
+        };
+
+        if (oaw_.alarmViewMode == 0) {
+            if (code == NOKIA_KEY_SOFT_RIGHT) { popBackAndSync(); return true; }
+            const auto alarms = core_.db_.listAlarms();
+            const int32_t count = static_cast<int32_t>(alarms.size()) + 1;
+            oaw_.alarmListSel = std::clamp(oaw_.alarmListSel, 0, count - 1);
+            if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
+                moveSel(count);
+                oaw_.alarmListSel = core_.uiEngine_.currentSelectedIndex();
+                return true;
+            }
+            if (code == NOKIA_KEY_SOFT_LEFT) { openScreenOptions(); return true; }
+            if (code == NOKIA_KEY_SELECT) {
+                const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
+                oaw_.alarmListSel = idx;
+                if (idx == static_cast<int32_t>(alarms.size())) {
+                    startNewAlarm();
+                } else {
+                    loadAlarmIntoEditor(alarms[static_cast<size_t>(idx)]);
+                    oaw_.alarmViewMode = 2; // Alarm settings
+                }
+                return true;
+            }
+            return true;
+        }
+
+        if (oaw_.alarmViewMode == 1) {
+            // Set time screen: Back | Next | Clear
+            if (code == NOKIA_KEY_SOFT_LEFT) {
+                oaw_.alarmEditDigitBuf.clear();
+                if (oaw_.alarmTimeFromSettings) {
+                    oaw_.alarmEditHour24 = oaw_.alarmOrigHour24;
+                    oaw_.alarmEditMin = oaw_.alarmOrigMin;
+                    oaw_.alarmTimeFromSettings = false;
+                    oaw_.alarmViewMode = 2;
+                } else {
+                    oaw_.alarmViewMode = 0;
+                }
+                return true;
+            }
+            if (code == NOKIA_KEY_SOFT_RIGHT) {
+                // Clear
+                if (!oaw_.alarmEditDigitBuf.empty()) {
+                    oaw_.alarmEditDigitBuf.pop_back();
+                } else if (oaw_.alarmEditSeg == 0) {
+                    oaw_.alarmEditHour24 = (oaw_.alarmEditHour24 >= 12) ? 12 : 0;
+                } else if (oaw_.alarmEditSeg == 1) {
+                    oaw_.alarmEditMin = 0;
+                } else {
+                    oaw_.alarmEditHour24 %= 12;
+                }
+                return true;
+            }
+            if (code == NOKIA_KEY_LEFT) {
+                oaw_.alarmEditDigitBuf.clear();
+                oaw_.alarmEditSeg = (oaw_.alarmEditSeg + 2) % 3;
+                return true;
+            }
+            if (code == NOKIA_KEY_RIGHT) {
+                oaw_.alarmEditDigitBuf.clear();
+                oaw_.alarmEditSeg = (oaw_.alarmEditSeg + 1) % 3;
+                return true;
+            }
+            if (code == NOKIA_KEY_SELECT) {
+                oaw_.alarmEditDigitBuf.clear();
+                if (oaw_.alarmEditSeg < 2) {
+                    ++oaw_.alarmEditSeg;
+                } else {
+                    oaw_.alarmTimeFromSettings = false;
+                    oaw_.alarmViewMode = 2; // Go to Alarm settings
+                }
+                return true;
+            }
+            if (code == NOKIA_KEY_UP || code == NOKIA_KEY_DOWN) {
+                oaw_.alarmEditDigitBuf.clear();
+                const int32_t dir = (code == NOKIA_KEY_UP) ? 1 : -1;
+                if (oaw_.alarmEditSeg == 0) {
+                    const bool pm = (oaw_.alarmEditHour24 >= 12);
+                    int32_t h12 = oaw_.alarmEditHour24 % 12;
+                    h12 = (h12 + dir + 12) % 12;
+                    oaw_.alarmEditHour24 = (pm ? 12 : 0) + h12;
+                } else if (oaw_.alarmEditSeg == 1) {
+                    oaw_.alarmEditMin = (oaw_.alarmEditMin + dir + 60) % 60;
+                } else {
+                    oaw_.alarmEditHour24 = (oaw_.alarmEditHour24 + 12) % 24;
+                }
+                return true;
+            }
+            if (!isLongPress && code >= NOKIA_KEY_NUM_0 && code <= NOKIA_KEY_NUM_9) {
+                const int32_t d = static_cast<int32_t>(code - NOKIA_KEY_NUM_0);
+                if (oaw_.alarmEditSeg == 2) {
+                    oaw_.alarmEditHour24 = (d % 2 == 0) ? (oaw_.alarmEditHour24 % 12) : (12 + (oaw_.alarmEditHour24 % 12));
+                    return true;
+                }
+                oaw_.alarmEditDigitBuf.push_back(static_cast<char>('0' + d));
+                if (oaw_.alarmEditSeg == 0) {
+                    const bool pm = (oaw_.alarmEditHour24 >= 12);
+                    if (oaw_.alarmEditDigitBuf.size() == 1u) {
+                        const int32_t h12 = (d == 0) ? 0 : d;
+                        oaw_.alarmEditHour24 = (pm ? 12 : 0) + (h12 % 12);
+                    } else {
+                        const int32_t val = std::atoi(oaw_.alarmEditDigitBuf.c_str());
+                        if (val >= 1 && val <= 12) {
+                            oaw_.alarmEditHour24 = (pm ? 12 : 0) + (val % 12);
+                        } else if (val >= 13 && val <= 23) {
+                            oaw_.alarmEditHour24 = val;
+                        } else if (val == 0) {
+                            oaw_.alarmEditHour24 = pm ? 12 : 0;
+                        } else {
+                            oaw_.alarmEditHour24 = (pm ? 12 : 0) + (d % 12);
+                        }
+                        oaw_.alarmEditDigitBuf.clear();
+                        oaw_.alarmEditSeg = 1;
+                    }
+                } else {
+                    if (oaw_.alarmEditDigitBuf.size() == 1u) {
+                        if (d <= 5) {
+                            oaw_.alarmEditMin = d * 10;
+                        } else {
+                            oaw_.alarmEditMin = d;
+                            oaw_.alarmEditDigitBuf.clear();
+                            oaw_.alarmEditSeg = 2;
+                        }
+                    } else {
+                        int32_t val = std::clamp(std::atoi(oaw_.alarmEditDigitBuf.c_str()), 0, 59);
+                        oaw_.alarmEditMin = val;
+                        oaw_.alarmEditDigitBuf.clear();
+                        oaw_.alarmEditSeg = 2;
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
+
+        if (oaw_.alarmViewMode == 3) {
+            // Repeat sub-screen: Save (LEFT) | Select/Toggle (CENTER) | Back (RIGHT)
+            if (code == NOKIA_KEY_SOFT_LEFT) {
+                oaw_.alarmEditRepeatMask = (oaw_.alarmRepeatDraftMask & 0x7F);
+                oaw_.alarmViewMode = 2;
+                return true;
+            }
+            if (code == NOKIA_KEY_SOFT_RIGHT) {
+                oaw_.alarmViewMode = 2;
+                return true;
+            }
+            if (code == NOKIA_KEY_UP) {
+                oaw_.alarmRepeatRowSel = (oaw_.alarmRepeatRowSel + 2) % 3;
+                return true;
+            }
+            if (code == NOKIA_KEY_DOWN) {
+                oaw_.alarmRepeatRowSel = (oaw_.alarmRepeatRowSel + 1) % 3;
+                return true;
+            }
+            if (code == NOKIA_KEY_LEFT) {
+                if (oaw_.alarmRepeatRowSel == 2) {
+                    oaw_.alarmRepeatDayIdx = (oaw_.alarmRepeatDayIdx + 6) % 7;
+                }
+                return true;
+            }
+            if (code == NOKIA_KEY_RIGHT) {
+                if (oaw_.alarmRepeatRowSel == 2) {
+                    oaw_.alarmRepeatDayIdx = (oaw_.alarmRepeatDayIdx + 1) % 7;
+                }
+                return true;
+            }
+            if (!isLongPress && code >= NOKIA_KEY_NUM_1 && code <= NOKIA_KEY_NUM_7) {
+                const int32_t d = static_cast<int32_t>(code - NOKIA_KEY_NUM_1);
+                oaw_.alarmRepeatRowSel = 2;
+                oaw_.alarmRepeatDayIdx = d;
+                oaw_.alarmRepeatDraftMask ^= (1 << d);
+                return true;
+            }
+            if (code == NOKIA_KEY_SELECT) {
+                if (oaw_.alarmRepeatRowSel == 0) {
+                    oaw_.alarmRepeatDraftMask = 0; // Once
+                } else if (oaw_.alarmRepeatRowSel == 1) {
+                    oaw_.alarmRepeatDraftMask = 0x7F; // Daily
+                } else {
+                    oaw_.alarmRepeatDraftMask ^= (1 << std::clamp(oaw_.alarmRepeatDayIdx, 0, 6));
+                }
+                return true;
+            }
+            return true;
+        }
+
+        // Alarm settings screen: Save (LEFT) | Open/Change (CENTER) | Cancel (RIGHT)
+        if (code == NOKIA_KEY_SOFT_LEFT) {
+            DbAlarm a;
+            a.id = oaw_.alarmEditId;
+            a.label = oaw_.alarmEditLabel.empty() ? "Alarm" : oaw_.alarmEditLabel;
+            a.timeHm = formatAlarmTimeHm24(oaw_.alarmEditHour24, oaw_.alarmEditMin);
+            a.isEnabled = true;
+            a.repeatDaily = (oaw_.alarmEditRepeatMask == 0x7F);
+            a.repeatDaysMask = oaw_.alarmEditRepeatMask;
+            a.ringtone = oaw_.alarmEditSound.empty() ? "Beep" : oaw_.alarmEditSound;
+            a.vibrate = oaw_.alarmEditVibrate;
+            const int64_t savedId = core_.db_.saveAlarm(a);
+            if (savedId > 0 && core_.db_.isOpen()) {
+                core_.db_.setSetting("alarm_vol_" + std::to_string(savedId), std::to_string(std::clamp(oaw_.alarmEditVol, 1, 5)));
+                core_.db_.setSetting("alarm_snooze_" + std::to_string(savedId), std::to_string(oaw_.alarmEditSnoozeMin));
+            }
+            oaw_.alarmViewMode = 0;
+            const int32_t newCnt = static_cast<int32_t>(core_.db_.listAlarms().size()) + 1;
+            oaw_.alarmListSel = std::clamp(oaw_.alarmListSel, 0, newCnt - 1);
+            core_.uiEngine_.setItemCount(newCnt);
+            core_.uiEngine_.setSelectedIndex(oaw_.alarmListSel);
+            showToast("Alarm saved " + formatAlarmTime12h(oaw_.alarmEditHour24, oaw_.alarmEditMin), nowMs);
+            return true;
+        }
+        if (code == NOKIA_KEY_SOFT_RIGHT) {
+            oaw_.alarmViewMode = 0;
+            return true;
+        }
+        if (code == NOKIA_KEY_UP) {
+            oaw_.alarmSettingsSel = (oaw_.alarmSettingsSel + 5) % 6;
+            return true;
+        }
+        if (code == NOKIA_KEY_DOWN) {
+            oaw_.alarmSettingsSel = (oaw_.alarmSettingsSel + 1) % 6;
+            return true;
+        }
+        if (code == NOKIA_KEY_SELECT || code == NOKIA_KEY_LEFT || code == NOKIA_KEY_RIGHT) {
+            const int32_t dir = (code == NOKIA_KEY_LEFT) ? -1 : 1;
+            switch (oaw_.alarmSettingsSel) {
+                case 0:
+                    if (code == NOKIA_KEY_SELECT) {
+                        oaw_.alarmOrigHour24 = oaw_.alarmEditHour24;
+                        oaw_.alarmOrigMin = oaw_.alarmEditMin;
+                        oaw_.alarmTimeFromSettings = true;
+                        oaw_.alarmEditSeg = 0;
+                        oaw_.alarmEditDigitBuf.clear();
+                        oaw_.alarmViewMode = 1;
+                    }
+                    break;
+                case 1:
+                    if (code == NOKIA_KEY_SELECT) {
+                        oaw_.alarmRepeatDraftMask = (oaw_.alarmEditRepeatMask & 0x7F);
+                        oaw_.alarmRepeatRowSel = (oaw_.alarmRepeatDraftMask == 0) ? 0 : (oaw_.alarmRepeatDraftMask == 0x7F ? 1 : 2);
+                        oaw_.alarmRepeatDayIdx = 1;
+                        oaw_.alarmViewMode = 3;
+                    } else {
+                        oaw_.alarmEditRepeatMask = nextAlarmRepeatMask(oaw_.alarmEditRepeatMask);
+                    }
+                    break;
+                case 2:
+                    oaw_.alarmEditSound = nextAlarmSound(oaw_.alarmEditSound);
+                    break;
+                case 3:
+                    if (code == NOKIA_KEY_SELECT) {
+                        oaw_.alarmEditVol = (oaw_.alarmEditVol % 5) + 1;
+                    } else {
+                        oaw_.alarmEditVol = std::clamp(oaw_.alarmEditVol + dir, 1, 5);
+                    }
+                    break;
+                case 4:
+                    oaw_.alarmEditSnoozeMin = nextAlarmSnoozeMin(oaw_.alarmEditSnoozeMin);
+                    break;
+                case 5:
+                    oaw_.alarmEditVibrate = !oaw_.alarmEditVibrate;
+                    if (oaw_.alarmEditVibrate) core_.vibrate(60u);
+                    break;
+                default: break;
             }
             return true;
         }
@@ -1002,15 +1424,19 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             if (oaw_.noteFocusField == 0) {
                 openTextInput(TextInputConfig{"Note title", oaw_.editingNoteTitle, "Title", NokiaInputService::kTypeText, 64, false, false, ""}, [this](const std::string& t) {
                     oaw_.editingNoteTitle = t;
-                    DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
-                    oaw_.editingNoteId = core_.db_.saveNote(n);
+                    if (oaw_.editingNoteId > 0 || !oaw_.editingNoteTitle.empty() || !oaw_.editingNoteBody.empty()) {
+                        DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
+                        oaw_.editingNoteId = core_.db_.saveNote(n);
+                    }
                 });
             } else {
                 openTextInput(TextInputConfig{"Note", oaw_.editingNoteBody, "Write note...", NokiaInputService::kTypeText, 512, true, true, ""}, [this](const std::string& b) {
                     oaw_.editingNoteBody = b;
-                    DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
-                    oaw_.editingNoteId = core_.db_.saveNote(n);
-                    showToast("Note saved");
+                    if (oaw_.editingNoteId > 0 || !oaw_.editingNoteTitle.empty() || !oaw_.editingNoteBody.empty()) {
+                        DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
+                        oaw_.editingNoteId = core_.db_.saveNote(n);
+                        showToast("Note saved");
+                    }
                 });
             }
             return true;
@@ -1086,7 +1512,17 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
     }
 
     if (sid == NokiaUiScreenId::COUNTDOWN_TIMER) {
-        if (code == NOKIA_KEY_SOFT_RIGHT) { popBackAndSync(); return true; }
+        if (code == NOKIA_KEY_SOFT_RIGHT) {
+            const bool canReset = !oaw_.timerRunning && (oaw_.timerRemainMs < static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL);
+            if (canReset) {
+                oaw_.timerRemainMs = static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL;
+                oaw_.timerDone = false;
+                showToast("Timer reset", nowMs);
+            } else {
+                popBackAndSync();
+            }
+            return true;
+        }
         if (code == NOKIA_KEY_SOFT_LEFT) {
             openTextInput(TextInputConfig{"Minutes", std::to_string(std::max(1, oaw_.timerInitialSec / 60)), "Minutes", NokiaInputService::kTypeNumber, 4, false, false, ""}, [this](const std::string& m) {
                 int mins = 5;
@@ -1349,30 +1785,73 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
 }
 
 bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
+    if (sid == NokiaUiScreenId::WORLD_CLOCK) {
+        openContextOptions({"Next city", "Previous city"}, [this](int32_t opt) {
+            if (opt == 0) oaw_.worldClockIndex = (oaw_.worldClockIndex + 1) % kWorldCityCount;
+            else oaw_.worldClockIndex = (oaw_.worldClockIndex - 1 + kWorldCityCount) % kWorldCityCount;
+            core_.uiEngine_.setSelectedIndex(oaw_.worldClockIndex);
+        });
+        return true;
+    }
     if (sid == NokiaUiScreenId::ALARM_CLOCK) {
-        openContextOptions({"Add alarm", "Toggle on/off", "Delete alarm"}, [this](int32_t opt) {
-            const auto alarms = core_.db_.listAlarms();
+        if (oaw_.alarmViewMode != 0) return true;
+        const auto alarms = core_.db_.listAlarms();
+        const int32_t sel = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(alarms.size()));
+        if (sel >= static_cast<int32_t>(alarms.size())) {
+            openContextOptions({"New alarm"}, [this](int32_t) {
+                oaw_.alarmEditId = 0;
+                oaw_.alarmEditHour24 = 6;
+                oaw_.alarmEditMin = 30;
+                oaw_.alarmEditRepeatMask = 0x3E;
+                oaw_.alarmEditSound = "Beep";
+                oaw_.alarmEditVol = 3;
+                oaw_.alarmEditSnoozeMin = 5;
+                oaw_.alarmEditEnabled = true;
+                oaw_.alarmEditVibrate = true;
+                oaw_.alarmEditLabel = "Alarm";
+                oaw_.alarmEditSeg = 0;
+                oaw_.alarmEditDigitBuf.clear();
+                oaw_.alarmSettingsSel = 0;
+                oaw_.alarmTimeFromSettings = false;
+                oaw_.alarmViewMode = 1;
+            });
+            return true;
+        }
+        const auto target = alarms[static_cast<size_t>(sel)];
+        openContextOptions({target.isEnabled ? "Turn off" : "Turn on", "Edit", "Delete"}, [this, target](int32_t opt) {
             if (opt == 0) {
-                openTextInput(TextInputConfig{"Alarm time (HH:MM)", "07:00", "HH:MM", NokiaInputService::kTypeTime, 5, false, false, ""}, [this](const std::string& hm) {
-                    if (hm.size() < 4u) return;
-                    DbAlarm a;
-                    a.label = "Alarm";
-                    a.timeHm = hm;
-                    a.isEnabled = true;
-                    core_.db_.saveAlarm(a);
-                });
-            } else if (!alarms.empty()) {
-                const int32_t sel = core_.uiEngine_.currentSelectedIndex();
-                if (sel >= 0 && sel < static_cast<int32_t>(alarms.size())) {
-                    if (opt == 1) {
-                        auto a = alarms[static_cast<size_t>(sel)];
-                        a.isEnabled = !a.isEnabled;
-                        core_.db_.saveAlarm(a);
-                    } else {
-                        core_.db_.deleteAlarm(alarms[static_cast<size_t>(sel)].id);
-                        showToast("Alarm deleted");
-                    }
+                DbAlarm copy = target;
+                copy.isEnabled = !copy.isEnabled;
+                core_.db_.saveAlarm(copy);
+                showToast(copy.isEnabled ? "Alarm on" : "Alarm off");
+            } else if (opt == 1) {
+                oaw_.alarmEditId = target.id;
+                parseAlarmTimeHm24(target.timeHm, oaw_.alarmEditHour24, oaw_.alarmEditMin);
+                oaw_.alarmEditRepeatMask = target.repeatDaily ? 0x7F : target.repeatDaysMask;
+                oaw_.alarmEditSound = target.ringtone.empty() ? "Beep" : target.ringtone;
+                oaw_.alarmEditEnabled = target.isEnabled;
+                oaw_.alarmEditVibrate = target.vibrate;
+                oaw_.alarmEditLabel = target.label.empty() ? "Alarm" : target.label;
+                int32_t vol = 3;
+                int32_t snz = 5;
+                if (core_.db_.isOpen()) {
+                    try { vol = std::clamp(std::stoi(core_.db_.getSetting("alarm_vol_" + std::to_string(target.id), "3")), 1, 5); } catch (...) {}
+                    try { snz = std::stoi(core_.db_.getSetting("alarm_snooze_" + std::to_string(target.id), "5")); } catch (...) {}
                 }
+                oaw_.alarmEditVol = vol;
+                oaw_.alarmEditSnoozeMin = (snz == 0 || snz == 5 || snz == 10 || snz == 15) ? snz : 5;
+                oaw_.alarmEditSeg = 0;
+                oaw_.alarmEditDigitBuf.clear();
+                oaw_.alarmSettingsSel = 0;
+                oaw_.alarmTimeFromSettings = false;
+                oaw_.alarmViewMode = 2;
+            } else {
+                core_.db_.deleteAlarm(target.id);
+                const int32_t newCnt = static_cast<int32_t>(core_.db_.listAlarms().size()) + 1;
+                oaw_.alarmListSel = std::clamp(oaw_.alarmListSel, 0, newCnt - 1);
+                core_.uiEngine_.setItemCount(newCnt);
+                core_.uiEngine_.setSelectedIndex(oaw_.alarmListSel);
+                showToast("Alarm deleted");
             }
         });
         return true;
@@ -1415,7 +1894,11 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
         return true;
     }
     if (sid == NokiaUiScreenId::NOTES_LIST) {
-        openContextOptions({"New note", "Open", "Delete"}, [this](int32_t opt) {
+        const bool isEmpty = core_.db_.listNotes().empty();
+        const std::vector<std::string> opts = isEmpty
+            ? std::vector<std::string>{"New note"}
+            : std::vector<std::string>{"New note", "Open", "Delete"};
+        openContextOptions(opts, [this](int32_t opt) {
             const auto notes = core_.db_.listNotes();
             if (opt == 0) {
                 oaw_.editingNoteId = 0;
@@ -1424,11 +1907,15 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
                 oaw_.noteFocusField = 1;
                 navigateToRoute("note_edit");
             } else if (!notes.empty()) {
-                const auto& n = notes[static_cast<size_t>(std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(notes.size()) - 1))];
+                const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(notes.size()) - 1);
+                const auto& n = notes[static_cast<size_t>(idx)];
                 if (opt == 1) {
                     handleOrgAppsWebKey(NokiaUiScreenId::NOTES_LIST, NOKIA_KEY_SELECT, false, lastTickMs_);
                 } else {
                     core_.db_.deleteNote(n.id);
+                    const int32_t remaining = std::max(0, static_cast<int32_t>(notes.size()) - 1);
+                    core_.uiEngine_.setItemCount(remaining);
+                    core_.uiEngine_.setSelectedIndex(remaining == 0 ? 0 : std::min(idx, remaining - 1));
                     showToast("Note deleted");
                 }
             }
@@ -1444,9 +1931,13 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
                 oaw_.noteFocusField = 1;
                 handleOrgAppsWebKey(NokiaUiScreenId::NOTE_EDIT, NOKIA_KEY_SELECT, false, lastTickMs_);
             } else {
-                DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
-                oaw_.editingNoteId = core_.db_.saveNote(n);
-                showToast("Saved");
+                if (oaw_.editingNoteId > 0 || !oaw_.editingNoteTitle.empty() || !oaw_.editingNoteBody.empty()) {
+                    DbNote n{oaw_.editingNoteId, oaw_.editingNoteTitle, oaw_.editingNoteBody, static_cast<int64_t>(lastTickMs_)};
+                    oaw_.editingNoteId = core_.db_.saveNote(n);
+                    showToast("Saved");
+                } else {
+                    showToast("Nothing saved");
+                }
                 popBackAndSync();
             }
         });
@@ -1553,16 +2044,109 @@ bool NokiaOsRuntime::renderOrgAppsWebScreen(NokiaUiScreenId sid, NokiaFbRenderSt
         return false; // Static mode 0 in NokiaFramebufferRenderer
     }
 
-    if (sid == NokiaUiScreenId::ALARM_CLOCK) {
-        const auto alarms = core_.db_.listAlarms();
-        out.mode = 1;
-        out.headerTitle = "Alarms";
-        for (const auto& a : alarms) {
-            out.rowLabels.push_back(a.timeHm + " " + a.label);
-            out.rowValues.push_back(a.isEnabled ? "On" : "Off");
+    if (sid == NokiaUiScreenId::WORLD_CLOCK) {
+        out.mode = 3;
+        out.heroDarkSurface = false;
+        out.headerTitle = "World clock";
+        out.heroStatus = "WORLD_CLOCK";
+        const int32_t idx = std::clamp(oaw_.worldClockIndex, 0, kWorldCityCount - 1);
+        const int64_t epochMs = (core_.hal_.timer.epoch_ms != nullptr)
+            ? static_cast<int64_t>(core_.hal_.timer.epoch_ms(core_.hal_.user_ctx))
+            : 0;
+        std::string dayDiff;
+        const std::string localTime = formatWorldCityTime(epochMs, kWorldCities[idx].offsetMin, dayDiff);
+        out.heroValue = localTime;
+        out.heroSub = kWorldCities[idx].name;
+        out.bodyText = dayDiff + "  " + kWorldCities[idx].utcLabel;
+        out.selectedIndex = idx;
+        out.activeRowIndex = kWorldCityCount;
+        for (int32_t i = 0; i < kWorldCityCount; ++i) {
+            out.rowLabels.push_back(kWorldCities[i].name);
+            out.rowValues.push_back(std::to_string(kWorldCities[i].mapXPermille) + "," + std::to_string(kWorldCities[i].mapYPermille));
         }
-        out.rowLabels.push_back("+ New alarm");
-        out.rowValues.push_back("Add");
+        out.softLeft = "Options";
+        out.softCenter = "Next";
+        out.softRight = "Back";
+        return true;
+    }
+
+    if (sid == NokiaUiScreenId::ALARM_CLOCK) {
+        out.mode = 3;
+        out.heroDarkSurface = false;
+        if (oaw_.alarmViewMode == 0) {
+            const auto alarms = core_.db_.listAlarms();
+            out.headerTitle = "Alarms";
+            out.heroStatus = "ALARM_LIST";
+            for (const auto& a : alarms) {
+                int32_t hh = 6, mm = 30;
+                parseAlarmTimeHm24(a.timeHm, hh, mm);
+                out.rowLabels.push_back(formatAlarmTime12h(hh, mm));
+                const std::string rep = alarmRepeatLabel(a.repeatDaysMask, a.repeatDaily);
+                const std::string snd = a.ringtone.empty() ? "Beep" : a.ringtone;
+                out.rowSubtitles.push_back(rep + ", " + snd);
+                out.rowValues.push_back(a.isEnabled ? "On" : "Off");
+            }
+            out.rowLabels.push_back("+ New alarm");
+            out.rowSubtitles.push_back("");
+            out.rowValues.push_back("");
+            const int32_t sel = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(alarms.size()));
+            out.selectedIndex = sel;
+            out.softLeft = "Options";
+            out.softCenter = (sel == static_cast<int32_t>(alarms.size())) ? "Add" : "Edit";
+            out.softRight = "Back";
+            return true;
+        }
+        if (oaw_.alarmViewMode == 1) {
+            const bool pm = (oaw_.alarmEditHour24 >= 12);
+            int32_t h12 = oaw_.alarmEditHour24 % 12;
+            if (h12 == 0) h12 = 12;
+            char hbuf[8]{};
+            char mbuf[8]{};
+            std::snprintf(hbuf, sizeof(hbuf), "%02d", h12);
+            std::snprintf(mbuf, sizeof(mbuf), "%02d", std::clamp(oaw_.alarmEditMin, 0, 59));
+            out.headerTitle = "Set time";
+            out.heroStatus = "ALARM_SET_TIME";
+            out.heroValue = hbuf;
+            out.heroSub = mbuf;
+            out.bodyText = pm ? "PM" : "AM";
+            out.selectedIndex = std::clamp(oaw_.alarmEditSeg, 0, 2);
+            out.softLeft = "Back";
+            out.softCenter = (oaw_.alarmEditSeg == 2) ? "Done" : "Next";
+            out.softRight = "Clear";
+            return true;
+        }
+        if (oaw_.alarmViewMode == 3) {
+            // Repeat sub-screen: Save (LEFT) | Select/Toggle (CENTER) | Back (RIGHT)
+            out.headerTitle = "Repeat";
+            out.heroStatus = "ALARM_REPEAT";
+            out.heroBars = (oaw_.alarmRepeatDraftMask & 0x7F);
+            out.heroProgress = std::clamp(oaw_.alarmRepeatDayIdx, 0, 6);
+            out.selectedIndex = std::clamp(oaw_.alarmRepeatRowSel, 0, 2);
+            out.heroSub = alarmRepeatLabel(oaw_.alarmRepeatDraftMask, oaw_.alarmRepeatDraftMask == 0x7F);
+            out.softLeft = "Save";
+            out.softCenter = (oaw_.alarmRepeatRowSel == 2) ? "Toggle" : "Select";
+            out.softRight = "Back";
+            return true;
+        }
+        // alarmViewMode == 2: Alarm settings
+        out.headerTitle = "Alarm settings";
+        out.heroStatus = "ALARM_SETTINGS";
+        const std::string snzStr = (oaw_.alarmEditSnoozeMin <= 0) ? "Off" : (std::to_string(oaw_.alarmEditSnoozeMin) + " min");
+        out.rowLabels = {"Time", "Repeat", "Sound", "Volume", "Snooze", "Vibration"};
+        out.rowSubtitles = {
+            formatAlarmTime12h(oaw_.alarmEditHour24, oaw_.alarmEditMin),
+            alarmRepeatLabel(oaw_.alarmEditRepeatMask, oaw_.alarmEditRepeatMask == 0x7F),
+            oaw_.alarmEditSound.empty() ? "Beep" : oaw_.alarmEditSound,
+            "",
+            "",
+            ""
+        };
+        out.rowValues = {"", "", "", std::to_string(std::clamp(oaw_.alarmEditVol, 1, 5)), snzStr, oaw_.alarmEditVibrate ? "On" : "Off"};
+        out.heroBars = std::clamp(oaw_.alarmEditVol, 1, 5);
+        out.selectedIndex = std::clamp(oaw_.alarmSettingsSel, 0, 5);
+        out.softLeft = "Save";
+        out.softCenter = (out.selectedIndex == 0 || out.selectedIndex == 1) ? "Open" : "Change";
+        out.softRight = "Cancel";
         return true;
     }
 
@@ -1611,11 +2195,18 @@ bool NokiaOsRuntime::renderOrgAppsWebScreen(NokiaUiScreenId sid, NokiaFbRenderSt
     if (sid == NokiaUiScreenId::NOTES_LIST) {
         const auto notes = core_.db_.listNotes();
         out.headerTitle = "Notes";
+        out.softLeft = "Options";
+        out.softRight = "Back";
         if (notes.empty()) {
-            out.mode = 2;
-            out.bodyText = "No notes saved.\nPress Select to write a note.";
+            out.mode = 3;
+            out.heroDarkSurface = false;
+            out.heroStatus = "NOTES_EMPTY";
+            out.heroValue = "No notes";
+            out.heroSub = "Create new one";
+            out.softCenter = "New";
         } else {
             out.mode = 1;
+            out.softCenter = "Open";
             for (const auto& n : notes) {
                 out.rowLabels.push_back(n.title.empty() ? "Untitled" : n.title);
                 out.rowValues.push_back(std::to_string(n.body.size()) + " ch");
@@ -1655,9 +2246,10 @@ bool NokiaOsRuntime::renderOrgAppsWebScreen(NokiaUiScreenId sid, NokiaFbRenderSt
         const int64_t initMs = static_cast<int64_t>(std::max(1, oaw_.timerInitialSec)) * 1000LL;
         out.heroProgress = static_cast<int32_t>(std::clamp<int64_t>((oaw_.timerRemainMs * 100LL) / initMs, 0LL, 100LL));
         out.heroSub = "Up/Down +/-1 min";
+        const bool canReset = !oaw_.timerRunning && (oaw_.timerRemainMs < static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL);
         out.softLeft = "Set";
         out.softCenter = oaw_.timerRunning ? "Pause" : "Start";
-        out.softRight = "Back";
+        out.softRight = canReset ? "Reset" : "Back";
         return true;
     }
 

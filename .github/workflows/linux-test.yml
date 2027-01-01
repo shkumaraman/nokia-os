@@ -62,30 +62,47 @@ jobs:
       - name: Run CTest suite
         run: ctest --test-dir build-linux-mesa --output-on-failure
 
-  chromium-cef-linux:
-    name: Prebuilt CEF + libnokia_chromium_content.so
+  wpe-webkit-linux:
+    name: WPE WebKit + libnokia_wpe_webkit.so + CTest
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools
+      - name: Install build tools and WPE WebKit headers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ curl python3 xz-utils libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || \
+            cmake ninja-build g++ pkg-config \
+            libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev || \
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ curl python3 xz-utils libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+            cmake ninja-build g++ pkg-config \
+            libwpewebkit-1.1-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev
 
-      - name: Fetch prebuilt Linux CEF and build libnokia_chromium_content.so
-        run: bash scripts/fetch_and_build_cef_linux.sh /tmp/cef_prebuilt build-linux-cef
+      - name: Configure Linux WPE WebKit build
+        run: >
+          cmake -S app/src/main/cpp -B build-linux-wpe -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DNOKIA_ENABLE_WPE=ON
+          -DBUILD_TESTING=ON
 
-      - name: Upload libnokia_chromium_content.so
+      - name: Verify WPE WebKit backend was enabled
+        run: grep -q "NOKIA_HAS_WPE_WEBKIT" build-linux-wpe/build.ninja
+
+      - name: Build WPE WebKit plugin, Linux host, and native tests
+        run: cmake --build build-linux-wpe --parallel
+
+      - name: Run CTest suite
+        run: ctest --test-dir build-linux-wpe --output-on-failure
+
+      - name: Upload libnokia_wpe_webkit.so and Linux binaries
         uses: actions/upload-artifact@v4
         with:
-          name: nokia-chromium-cef-linux64
+          name: nokia-wpe-webkit-linux64
           path: |
-            build-linux-cef/libnokia_chromium_content.so
-            build-linux-cef/libnokia_os_linux.so
+            build-linux-wpe/libnokia_wpe_webkit.so
+            build-linux-wpe/libnokia_os_linux.so
+            build-linux-wpe/nokia_os_runner
           if-no-files-found: error
+

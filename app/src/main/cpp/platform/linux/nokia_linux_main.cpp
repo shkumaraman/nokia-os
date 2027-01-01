@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
         core.uiPushScreen("image_editor", "Edit photo", "Options", "Select", "Back", 0, 0);
     }
 
-    const bool isNormalBoot = (resolvedMode == nokia::NokiaBootMode::NORMAL || resolvedMode == nokia::NokiaBootMode::FAST);
+    const bool isNormalBoot = (resolvedMode == nokia::NokiaBootMode::NORMAL || resolvedMode == nokia::NokiaBootMode::FAST_BOOT);
     uint64_t nowMs = monotonicNowMs(hal);
     core.osTick(nowMs);
 
@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
         }
 
         bool presented = false;
-        if (surface == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW && browserHost.isStarted() && browserHost.isChromiumReady()) {
+        if (surface == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW && browserHost.isStarted() && browserHost.isEngineReady()) {
             const int32_t strideBytes = width * 4;
             presented = browserHost.copyFrameRgba(
                 reinterpret_cast<uint8_t*>(framebuffer.data()),

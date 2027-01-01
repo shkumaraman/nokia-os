@@ -737,9 +737,9 @@ BrowserSecurityPolicy NokiaBrowserController::currentSecurityPolicy() const {
     return securityPolicy_;
 }
 
-bool NokiaBrowserController::isNativeChromiumLoaded() const {
+bool NokiaBrowserController::isNativeEngineLoaded() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return engine_ ? engine_->isNativeChromiumReady() : false;
+    return engine_ ? engine_->isNativeEngineReady() : false;
 }
 
 std::string NokiaBrowserController::engineSummary() const {

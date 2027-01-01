@@ -701,6 +701,11 @@ bool NokiaOsCore::cameraStopRecording() {
     return cameraService_.stopRecording(hal_);
 }
 
+bool NokiaOsCore::cameraPauseRecording(bool paused) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cameraService_.pauseRecording(hal_, paused);
+}
+
 float NokiaOsCore::cameraSetZoom(float zoomRatio) {
     std::lock_guard<std::mutex> lock(mutex_);
     return cameraService_.setZoom(hal_, zoomRatio);

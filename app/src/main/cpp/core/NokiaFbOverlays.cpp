@@ -956,26 +956,27 @@ void renderCameraHudStage(
     const bool hi = (ctx.w >= 400);
     const int32_t stageH = std::max(40, botY - topY);
     const int32_t hudTopH = hi ? 48 : 22;
-    const int32_t hudBotH = hi ? 56 : 24;
     const int32_t viewY = topY + hudTopH;
-    const int32_t viewH = std::max(24, stageH - hudTopH - hudBotH);
+    const int32_t viewH = std::max(24, stageH - hudTopH);
 
-    // Top translucent camera badge strip + transparent viewfinder cutout + bottom status bar
+    // Top translucent camera badge strip + full transparent viewfinder down to softkey bar
     cv.fillRect(0, topY, ctx.w, hudTopH, 0xFF0A0E16u);
     cv.clearTransparentRect(0, viewY, ctx.w, viewH);
-    cv.fillRect(0, viewY + viewH, ctx.w, botY - (viewY + viewH), 0xFF0A0E16u);
 
     const bool isRec = (state.bodyText.find("REC=1") != std::string::npos);
+    const bool isPaused = isRec && (state.bodyText.find("PAUSED=1") != std::string::npos);
     const bool isGrid = (state.bodyText.find("GRID=1") != std::string::npos);
     const bool isFront = (state.bodyText.find("LENS=Front") != std::string::npos);
     const int32_t sc = hi ? 2 : 1;
 
     // Top badges: lens + zoom + filter
-    const std::string leftBadge = isRec ? ("REC " + state.heroValue) : (isFront ? "Front" : "Rear");
+    const std::string leftBadge = isRec ? ((isPaused ? "PAUSED " : "REC ") + state.heroValue) : (isFront ? "Front" : "Rear");
+    const uint32_t recDotCol = isPaused ? 0xFFF59E0Bu : 0xFFEF4444u;
+    const uint32_t recTxtCol = isPaused ? 0xFFFDE68Au : 0xFFFF8A80u;
     if (isRec) {
-        cv.drawCircleAA(static_cast<float>(hi ? 20 : 10), static_cast<float>(topY + hudTopH / 2), hi ? 7.0f : 3.0f, 0xFFEF4444u);
+        cv.drawCircleAA(static_cast<float>(hi ? 20 : 10), static_cast<float>(topY + hudTopH / 2), hi ? 7.0f : 3.0f, recDotCol);
     }
-    cv.drawText(isRec ? (hi ? 34 : 16) : (hi ? 14 : 6), topY + (hudTopH - 7 * sc) / 2, leftBadge, isRec ? 0xFFFF8A80u : 0xFFFFFFFFu, sc);
+    cv.drawText(isRec ? (hi ? 34 : 16) : (hi ? 14 : 6), topY + (hudTopH - 7 * sc) / 2, leftBadge, isRec ? recTxtCol : 0xFFFFFFFFu, sc);
     if (!state.heroSub.empty()) {
         cv.drawRightText(ctx.w - (hi ? 14 : 6), topY + (hudTopH - 7 * sc) / 2, state.heroSub, 0xFFCBD5E1u, sc);
     }
@@ -988,7 +989,7 @@ void renderCameraHudStage(
     const int32_t vy0 = viewY + pad;
     const int32_t vx1 = ctx.w - pad;
     const int32_t vy1 = viewY + viewH - pad;
-    const uint32_t retCol = isRec ? 0xFFEF4444u : 0xFFFFFFFFu;
+    const uint32_t retCol = isRec ? recDotCol : 0xFFFFFFFFu;
     cv.drawSegmentAA(static_cast<float>(vx0), static_cast<float>(vy0), static_cast<float>(vx0 + arm), static_cast<float>(vy0), lw, retCol);
     cv.drawSegmentAA(static_cast<float>(vx0), static_cast<float>(vy0), static_cast<float>(vx0), static_cast<float>(vy0 + arm), lw, retCol);
     cv.drawSegmentAA(static_cast<float>(vx1), static_cast<float>(vy0), static_cast<float>(vx1 - arm), static_cast<float>(vy0), lw, retCol);
@@ -1006,13 +1007,11 @@ void renderCameraHudStage(
         cv.fillRect(0, viewY + (viewH * 2) / 3, ctx.w, 1, gCol);
     }
 
-    // Bottom camera quick hints / zoom + timer countdown
+    // Self-timer countdown overlay
     if (state.heroProgress > 0) {
         const int32_t tSc = hi ? 8 : 3;
         cv.drawCenteredText(ctx.w / 2, viewY + viewH / 2 - (7 * tSc) / 2, std::to_string(state.heroProgress), 0xFFFFFFFFu, tSc);
     }
-    const std::string botInfo = state.heroValue.empty() ? "Up/Dn:Zoom  *:Filter  #:Lens" : state.heroValue;
-    cv.drawCenteredText(ctx.w / 2, viewY + viewH + (hudBotH - 7 * sc) / 2, isRec ? "Select: Stop  *: Pause" : botInfo, 0xFFE2E8F0u, sc);
 }
 
 void renderPhotoViewerStage(
@@ -1107,7 +1106,7 @@ void renderBrowserHudStage(
         cv.fillRect(0, stageTop - (hi ? 3 : 1), pw, hi ? 3 : 1, ctx.accentArgb);
     }
 
-    // Transparent cutout so underlying Chromium / WebView host renders cleanly below address bar
+    // Transparent cutout so underlying WPE WebKit / WebView host renders cleanly below address bar
     cv.clearTransparentRect(0, stageTop, ctx.w, stageH);
 }
 

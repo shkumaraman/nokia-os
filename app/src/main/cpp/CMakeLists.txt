@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(nokia_s40_os LANGUAGES C CXX)
 
-option(NOKIA_CHROMIUM_ROOT "Path to prebuilt Chromium Content API SDK root" "")
-option(NOKIA_CEF_ROOT "Path to prebuilt CEF C API binary distribution (Linux/OS)" "")
+option(NOKIA_ENABLE_WPE "Enable WPE WebKit browser backend on Linux" ON)
 
 # Shared strict warning baseline without forcing -Werror on downstream BSPs
 add_library(nokia_compiler_warnings INTERFACE)
@@ -45,7 +44,7 @@ set_target_properties(nokia_sqlite3 PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-# 2. Pure C++20 Main OS Core + Adaptive Display Engine (completely Android-independent & Chromium-free)
+# 2. Pure C++20 Main OS Core + Adaptive Display Engine (completely Android-independent & engine-free)
 add_library(nokia_os_core STATIC
     core/NokiaDisplayEngine.cpp
     core/NokiaOsCore.cpp
@@ -125,29 +124,24 @@ target_link_libraries(nokia_browser_core
     PRIVATE nokia_compiler_warnings
 )
 
-# 4. Chromium Content API Backend (isolated behind IBrowserEngine)
-add_library(nokia_browser_chromium STATIC
-    browser/backends/chromium/ChromiumMemoryPolicy.cpp
-    browser/backends/chromium/ChromiumContentEngine.cpp
+# 4. WPE WebKit Backend (isolated behind IBrowserEngine)
+add_library(nokia_browser_wpe STATIC
+    browser/backends/wpe/WpeWebKitEngine.cpp
 )
-target_include_directories(nokia_browser_chromium PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/chromium
+target_include_directories(nokia_browser_wpe PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/wpe
     ${CMAKE_CURRENT_SOURCE_DIR}/browser/include
 )
-target_compile_features(nokia_browser_chromium PUBLIC cxx_std_20)
-set_target_properties(nokia_browser_chromium PROPERTIES
+target_compile_features(nokia_browser_wpe PUBLIC cxx_std_20)
+set_target_properties(nokia_browser_wpe PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON
 )
-target_link_libraries(nokia_browser_chromium
+target_link_libraries(nokia_browser_wpe
     PUBLIC nokia_browser_core
     PRIVATE nokia_compiler_warnings
 )
-if(NOKIA_CHROMIUM_ROOT AND EXISTS "${NOKIA_CHROMIUM_ROOT}/include/content/public/browser/web_contents.h")
-    target_compile_definitions(nokia_browser_chromium PUBLIC NOKIA_HAS_CHROMIUM_CONTENT=1)
-    target_include_directories(nokia_browser_chromium PUBLIC "${NOKIA_CHROMIUM_ROOT}/include")
-endif()
 
 if(NOT ANDROID)
     add_library(nokia_hal_linux STATIC
@@ -191,7 +185,7 @@ if(NOT ANDROID)
             nokia_hal
             nokia_hal_linux
             nokia_browser_core
-            nokia_browser_chromium
+            nokia_browser_wpe
             nokia_compiler_warnings
             ${CMAKE_DL_LIBS}
     )
@@ -217,7 +211,7 @@ if(NOT ANDROID)
             nokia_hal
             nokia_hal_linux
             nokia_browser_core
-            nokia_browser_chromium
+            nokia_browser_wpe
             nokia_compiler_warnings
             ${CMAKE_DL_LIBS}
     )
@@ -227,39 +221,60 @@ if(NOT ANDROID)
         target_link_libraries(nokia_os_runner PRIVATE ${linux-egl-lib} ${linux-gles3-lib})
     endif()
 
-    if(NOKIA_CEF_ROOT AND EXISTS "${NOKIA_CEF_ROOT}/include/cef_app.h")
-        add_library(nokia_chromium_content SHARED
-            browser/backends/chromium/wrappers/nokia_cef_wrapper.cpp
-        )
-        target_compile_definitions(nokia_chromium_content PRIVATE NOKIA_HAS_CEF=1)
-        target_compile_features(nokia_chromium_content PRIVATE cxx_std_20)
-        set_target_properties(nokia_chromium_content PROPERTIES
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
-        target_include_directories(nokia_chromium_content PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/chromium
-            ${CMAKE_CURRENT_SOURCE_DIR}/hal
-            ${NOKIA_CEF_ROOT}
-        )
-        find_library(cef-lib cef PATHS "${NOKIA_CEF_ROOT}/Release" "${NOKIA_CEF_ROOT}/Debug" "${NOKIA_CEF_ROOT}/lib")
-        find_library(cef-wrapper-lib cef_dll_wrapper PATHS
-            "${NOKIA_CEF_ROOT}/build/libcef_dll"
-            "${NOKIA_CEF_ROOT}/build/libcef_dll_wrapper"
-            "${NOKIA_CEF_ROOT}/Release"
-            "${NOKIA_CEF_ROOT}/lib"
-        )
-        target_link_libraries(nokia_chromium_content PRIVATE nokia_hal nokia_compiler_warnings)
-        if(cef-wrapper-lib)
-            target_link_libraries(nokia_chromium_content PRIVATE ${cef-wrapper-lib})
+    if(NOKIA_ENABLE_WPE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(WPE_WEBKIT_2_0 QUIET IMPORTED_TARGET wpe-webkit-2.0)
+            if(WPE_WEBKIT_2_0_FOUND)
+                set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_2_0)
+                set(NOKIA_WPE_IS_API_2_0 ON)
+            else()
+                pkg_check_modules(WPE_WEBKIT_1_1 QUIET IMPORTED_TARGET wpe-webkit-1.1)
+                if(WPE_WEBKIT_1_1_FOUND)
+                    set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_1_1)
+                else()
+                    pkg_check_modules(WPE_WEBKIT_1_0 QUIET IMPORTED_TARGET wpe-webkit-1.0)
+                    if(WPE_WEBKIT_1_0_FOUND)
+                        set(NOKIA_WPE_WEBKIT_PKG PkgConfig::WPE_WEBKIT_1_0)
+                    endif()
+                endif()
+            endif()
+            pkg_check_modules(WPE_FDO QUIET IMPORTED_TARGET wpebackend-fdo-1.0)
+            pkg_check_modules(WPE_CORE QUIET IMPORTED_TARGET wpe-1.0)
+            pkg_check_modules(WPE_WL QUIET IMPORTED_TARGET wayland-server)
+            pkg_check_modules(WPE_GLIB QUIET IMPORTED_TARGET glib-2.0)
+
+            if(NOKIA_WPE_WEBKIT_PKG AND WPE_FDO_FOUND AND WPE_CORE_FOUND AND WPE_WL_FOUND AND WPE_GLIB_FOUND)
+                add_library(nokia_wpe_webkit SHARED
+                    browser/backends/wpe/wrappers/nokia_wpe_wrapper.cpp
+                )
+                target_compile_definitions(nokia_wpe_webkit PRIVATE NOKIA_HAS_WPE_WEBKIT=1)
+                if(NOKIA_WPE_IS_API_2_0)
+                    target_compile_definitions(nokia_wpe_webkit PRIVATE NOKIA_WPE_API_2_0=1)
+                endif()
+                target_compile_features(nokia_wpe_webkit PRIVATE cxx_std_20)
+                set_target_properties(nokia_wpe_webkit PROPERTIES
+                    CXX_STANDARD_REQUIRED ON
+                    CXX_EXTENSIONS OFF
+                    BUILD_RPATH "$ORIGIN"
+                    INSTALL_RPATH "$ORIGIN"
+                )
+                target_include_directories(nokia_wpe_webkit PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/browser/backends/wpe
+                    ${CMAKE_CURRENT_SOURCE_DIR}/hal
+                )
+                target_link_libraries(nokia_wpe_webkit PRIVATE
+                    nokia_hal
+                    nokia_compiler_warnings
+                    ${NOKIA_WPE_WEBKIT_PKG}
+                    PkgConfig::WPE_FDO
+                    PkgConfig::WPE_CORE
+                    PkgConfig::WPE_WL
+                    PkgConfig::WPE_GLIB
+                    Threads::Threads
+                )
+            endif()
         endif()
-        if(cef-lib)
-            target_link_libraries(nokia_chromium_content PRIVATE ${cef-lib})
-        endif()
-        set_target_properties(nokia_chromium_content PROPERTIES
-            BUILD_RPATH "$ORIGIN"
-            INSTALL_RPATH "$ORIGIN"
-        )
     endif()
 
     include(CTest)
@@ -293,7 +308,7 @@ if(NOT ANDROID)
         target_link_libraries(nokia_browser_native_test
             PRIVATE
                 nokia_browser_core
-                nokia_browser_chromium
+                nokia_browser_wpe
                 nokia_hal
                 nokia_compiler_warnings
         )

@@ -210,6 +210,7 @@ typedef struct NokiaHalCameraOps {
     bool (*capture_photo)(void* ctx, const char* out_path);
     bool (*start_recording)(void* ctx, const char* out_path);
     bool (*stop_recording)(void* ctx);
+    bool (*pause_recording)(void* ctx, bool paused);
     void (*set_zoom)(void* ctx, float zoom_ratio);
     bool (*switch_lens)(void* ctx, bool front_lens);
     void (*set_filter)(void* ctx, NokiaCameraFilter filter);

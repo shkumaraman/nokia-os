@@ -203,7 +203,7 @@ bool NokiaOsRuntime::handleContactsMsgRoute(const std::string& route) {
         return true;
     }
     if (route == "email_settings") {
-        core_.uiEngine_.pushScreen("email_settings", "SMTP Settings", "Options", "Edit", "Back", 7, 0);
+        core_.uiEngine_.pushScreen("email_settings", "SMTP Settings", "Options", "Edit", "Back", 8, 0);
         return true;
     }
 
@@ -681,15 +681,34 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                 const auto contacts = core_.db_.listContacts();
                 if (contacts.empty()) {
                     showToast("No contacts available", nowMs);
-                } else {
-                    DbContact updated = contacts.front();
-                    for (const auto& c : contacts) {
-                        if (!c.speedDialKey.has_value()) { updated = c; break; }
-                    }
-                    updated.speedDialKey = keyNum;
-                    core_.db_.saveContact(updated);
-                    showToast("Key " + std::to_string(keyNum) + ": " + updated.name, nowMs);
+                    return true;
                 }
+                std::vector<std::string> opts;
+                opts.push_back("Clear key " + std::to_string(keyNum));
+                const size_t limit = std::min<size_t>(contacts.size(), 24u);
+                for (size_t i = 0; i < limit; ++i) {
+                    const auto& c = contacts[i];
+                    opts.push_back(c.name.empty() ? c.phone : c.name);
+                }
+                openContextOptions(opts, [this, contacts, keyNum, limit](int32_t opt) {
+                    for (auto c : contacts) {
+                        if (c.speedDialKey.has_value() && *c.speedDialKey == keyNum) {
+                            c.speedDialKey.reset();
+                            core_.db_.saveContact(c);
+                        }
+                    }
+                    if (opt == 0) {
+                        showToast("Key " + std::to_string(keyNum) + " cleared");
+                        return;
+                    }
+                    const size_t pick = static_cast<size_t>(opt - 1);
+                    if (pick < limit) {
+                        DbContact chosen = contacts[pick];
+                        chosen.speedDialKey = keyNum;
+                        core_.db_.saveContact(chosen);
+                        showToast("Key " + std::to_string(keyNum) + ": " + (chosen.name.empty() ? chosen.phone : chosen.name));
+                    }
+                });
                 return true;
             }
             return true;
@@ -830,7 +849,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                                 errMsg = "MMS unavailable";
                             }
                         } else if (core_.hal_.telephony.send_sms != nullptr) {
-                            sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, cm_.composeTo.c_str(), cm_.composeBody.c_str());
+                            sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, resolvedSmsSimSlot(), cm_.composeTo.c_str(), cm_.composeBody.c_str());
                             if (!sendOk) errMsg = "SMS send failed";
                         }
                         if (!sendOk) {
@@ -930,7 +949,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                             errMsg = "MMS unavailable";
                         }
                     } else if (core_.hal_.telephony.send_sms != nullptr) {
-                        sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, 0, dest.c_str(), cm_.composeBody.c_str());
+                        sendOk = core_.hal_.telephony.send_sms(core_.hal_.user_ctx, resolvedSmsSimSlot(), dest.c_str(), cm_.composeBody.c_str());
                         if (!sendOk) errMsg = "SMS send failed";
                     }
                     if (!sendOk) {

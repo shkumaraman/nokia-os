@@ -274,7 +274,7 @@ bool NokiaMediaPlayerService::playAudio(const NokiaHalDevice& hal) {
 
 bool NokiaMediaPlayerService::pauseAudio(const NokiaHalDevice& hal) {
     if (music_.playState != NOKIA_MEDIA_PLAYING) return false;
-    if (hal.media.pause) {
+    if (activeKind_ == NOKIA_MEDIA_AUDIO && hal.media.pause) {
         hal.media.pause(hal.user_ctx);
     }
     music_.playState = NOKIA_MEDIA_PAUSED;
@@ -593,7 +593,7 @@ bool NokiaMediaPlayerService::playVideo(const NokiaHalDevice& hal) {
 
 bool NokiaMediaPlayerService::pauseVideo(const NokiaHalDevice& hal) {
     if (video_.playState != NOKIA_MEDIA_PLAYING) return false;
-    if (hal.media.pause) {
+    if (activeKind_ == NOKIA_MEDIA_VIDEO && hal.media.pause) {
         hal.media.pause(hal.user_ctx);
     }
     video_.playState = NOKIA_MEDIA_PAUSED;

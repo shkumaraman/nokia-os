@@ -575,6 +575,12 @@ std::string NokiaConnectivityService::normalizeUsbMode(const std::string& rawMod
     if (lower == "file transfer" || lower == "file storage" || lower == "mtp") {
         return "File storage";
     }
+    if (lower == "mass storage") {
+        return "Mass storage";
+    }
+    if (lower == "media transfer" || lower == "ptp") {
+        return "Media transfer";
+    }
     if (lower == "charging only" || lower == "charging") {
         return "Charging only";
     }

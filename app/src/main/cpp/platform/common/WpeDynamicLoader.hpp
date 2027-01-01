@@ -1,8 +1,8 @@
-#ifndef NOKIA_CHROMIUM_DYNAMIC_LOADER_HPP
-#define NOKIA_CHROMIUM_DYNAMIC_LOADER_HPP
+#ifndef NOKIA_WPE_DYNAMIC_LOADER_HPP
+#define NOKIA_WPE_DYNAMIC_LOADER_HPP
 
-#include "../../browser/backends/chromium/ChromiumContentEngine.hpp"
-#include "../../browser/backends/chromium/nokia_chromium_c_api.h"
+#include "../../browser/backends/wpe/WpeWebKitEngine.hpp"
+#include "../../browser/backends/wpe/nokia_wpe_c_api.h"
 
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -11,16 +11,16 @@
 
 namespace nokia::platform {
 
-class ChromiumDynamicLoader {
+class WpeDynamicLoader {
 public:
-    static constexpr const char* kDefaultLibraryName = "libnokia_chromium_content.so";
-    static constexpr const char* kEntrySymbolName = "nokia_chromium_get_api_v1";
+    static constexpr const char* kDefaultLibraryName = "libnokia_wpe_webkit.so";
+    static constexpr const char* kEntrySymbolName = "nokia_wpe_get_api_v1";
 
-    ChromiumDynamicLoader() = default;
-    ChromiumDynamicLoader(const ChromiumDynamicLoader&) = delete;
-    ChromiumDynamicLoader& operator=(const ChromiumDynamicLoader&) = delete;
+    WpeDynamicLoader() = default;
+    WpeDynamicLoader(const WpeDynamicLoader&) = delete;
+    WpeDynamicLoader& operator=(const WpeDynamicLoader&) = delete;
 
-    ~ChromiumDynamicLoader() {
+    ~WpeDynamicLoader() {
 #if defined(__linux__)
         if (handle_ != nullptr) {
             dlclose(handle_);
@@ -29,7 +29,7 @@ public:
 #endif
     }
 
-    void unload(nokia::browser::ChromiumContentEngine* engine = nullptr) noexcept {
+    void unload(nokia::browser::WpeWebKitEngine* engine = nullptr) noexcept {
         if (engine != nullptr) {
             engine->detachPrebuiltApi();
         }
@@ -39,23 +39,22 @@ public:
             handle_ = nullptr;
         }
 #endif
-        setStatus("Prebuilt wrapper unloaded");
+        setStatus("WPE WebKit plugin unloaded");
     }
 
     bool loadAndAttach(
-        nokia::browser::ChromiumContentEngine& engine,
+        nokia::browser::WpeWebKitEngine& engine,
         const char* libraryName = kDefaultLibraryName
     ) noexcept {
 #if !defined(__linux__)
         (void)engine;
         (void)libraryName;
-        setStatus("Dynamic Chromium loader requires Linux");
+        setStatus("Dynamic WPE WebKit loader requires Linux");
         return false;
 #else
         if (handle_ != nullptr) {
             return true;
         }
-
         const char* target = (libraryName != nullptr && libraryName[0] != '\0')
             ? libraryName
             : kDefaultLibraryName;
@@ -64,7 +63,7 @@ public:
         void* handle = dlopen(target, RTLD_NOW | RTLD_LOCAL);
         if (handle == nullptr) {
             const char* err = dlerror();
-            setStatus(std::string("Prebuilt wrapper not loaded (") + target +
+            setStatus(std::string("WPE WebKit plugin not loaded (") + target +
                       (err ? std::string(": ") + err : std::string(")")));
             return false;
         }
@@ -79,22 +78,22 @@ public:
             return false;
         }
 
-        auto getter = reinterpret_cast<NokiaChromiumGetApiV1Fn>(rawSym);
-        const NokiaChromiumApiTable* table = nullptr;
-        if (!getter(&table) || !nokia::browser::ChromiumContentEngine::isValidApiTable(table)) {
+        auto getter = reinterpret_cast<NokiaWpeGetApiV1Fn>(rawSym);
+        const NokiaWpeApiTable* table = nullptr;
+        if (!getter(&table) || !nokia::browser::WpeWebKitEngine::isValidApiTable(table)) {
             dlclose(handle);
-            setStatus("Incompatible or invalid NokiaChromiumApiTable v1");
+            setStatus("Incompatible or invalid NokiaWpeApiTable v1");
             return false;
         }
 
         if (!engine.attachPrebuiltApi(table)) {
             dlclose(handle);
-            setStatus("Failed to attach NokiaChromiumApiTable v1");
+            setStatus("Failed to attach NokiaWpeApiTable v1");
             return false;
         }
 
         handle_ = handle;
-        setStatus(std::string("Attached prebuilt Chromium wrapper: ") + target);
+        setStatus(std::string("Attached WPE WebKit plugin: ") + target);
         return true;
 #endif
     }
@@ -111,9 +110,9 @@ private:
     }
 
     void* handle_ = nullptr;
-    std::string lastStatus_ = "Prebuilt wrapper not checked";
+    std::string lastStatus_ = "WPE WebKit plugin not checked";
 };
 
-}
+} // namespace nokia::platform
 
 #endif

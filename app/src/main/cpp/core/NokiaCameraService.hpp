@@ -22,6 +22,7 @@ struct NokiaCameraState {
     NokiaCameraMode mode = NOKIA_CAMERA_STILL;
     bool frontLens = false;
     bool recording = false;
+    bool recordingPaused = false;
     float zoomRatio = 1.0f;
     NokiaCameraFilter filter = NOKIA_CAM_FILTER_NORMAL;
     NokiaCameraQuality quality = NOKIA_CAM_QUALITY_HIGH;
@@ -58,6 +59,7 @@ public:
     bool capturePhoto(const NokiaHalDevice& hal, const char* outPath);
     bool startRecording(const NokiaHalDevice& hal, const char* outPath);
     bool stopRecording(const NokiaHalDevice& hal);
+    bool pauseRecording(const NokiaHalDevice& hal, bool paused);
 
     NokiaCameraFilter cycleFilter(const NokiaHalDevice& hal);
     NokiaCameraQuality cycleQuality();

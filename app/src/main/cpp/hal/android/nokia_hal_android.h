@@ -44,6 +44,7 @@ typedef struct NokiaAndroidHostCallbacks {
     bool (*on_cam_capture_photo)(void* ctx, const char* out_path);
     bool (*on_cam_start_rec)(void* ctx, const char* out_path);
     bool (*on_cam_stop_rec)(void* ctx);
+    bool (*on_cam_pause_rec)(void* ctx, bool paused);
     void (*on_cam_zoom)(void* ctx, float zoom_ratio);
     bool (*on_cam_switch_lens)(void* ctx, bool front_lens);
     void (*on_cam_filter)(void* ctx, NokiaCameraFilter filter);

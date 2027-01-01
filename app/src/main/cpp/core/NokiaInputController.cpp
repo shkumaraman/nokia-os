@@ -40,6 +40,7 @@ void NokiaInputController::open(const TextInputConfig& cfg, std::function<void(c
     optionsIndex_ = 0;
     replaceInitialOnDigit_ = (cfg_.inputType == NokiaInputService::kTypeDate || cfg_.inputType == NokiaInputService::kTypeTime) &&
                              !cfg_.initialText.empty();
+    closedAsCancelled_ = false;
     open_ = true;
 }
 
@@ -282,19 +283,27 @@ void NokiaInputController::executeOption(int32_t index, uint64_t nowMs) {
         commitT9Word(false);
         insertBounded("\n");
     } else if (chosen == "Select text" || chosen == "End select") {
+        commitPendingMultiTap();
+        commitT9Word(false);
         editor_.toggleSelectionMode();
     } else if (chosen == "Copy") {
+        commitPendingMultiTap();
+        commitT9Word(false);
         if (!editor_.hasSelection() && !editor_.text().empty()) {
             editor_.selectAll();
         }
         editor_.copy(clipboard_, NokiaInputService::isPasswordType(cfg_.inputType));
         editor_.clearSelection();
     } else if (chosen == "Cut") {
+        commitPendingMultiTap();
+        commitT9Word(false);
         if (!editor_.hasSelection() && !editor_.text().empty()) {
             editor_.selectAll();
         }
         editor_.cut(clipboard_, NokiaInputService::isPasswordType(cfg_.inputType));
     } else if (chosen == "Paste") {
+        commitPendingMultiTap();
+        commitT9Word(false);
         editor_.paste(clipboard_);
     } else if (chosen == "Clear all") {
         commitPendingMultiTap();
@@ -304,6 +313,7 @@ void NokiaInputController::executeOption(int32_t index, uint64_t nowMs) {
         editor_.setText("", true);
     } else if (chosen == "Cancel") {
         close();
+        closedAsCancelled_ = true;
     }
 }
 
@@ -381,7 +391,9 @@ InputKeyOutcome NokiaInputController::handleKey(NokiaKeyCode key, bool isLongPre
         const bool wasOpen = open_;
         handleOptionsMenuKey(key, nowMs);
         if (wasOpen && !open_) {
-            return InputKeyOutcome::CONFIRMED;
+            const bool cancelled = closedAsCancelled_;
+            closedAsCancelled_ = false;
+            return cancelled ? InputKeyOutcome::CANCELLED : InputKeyOutcome::CONFIRMED;
         }
         return InputKeyOutcome::HANDLED;
     }

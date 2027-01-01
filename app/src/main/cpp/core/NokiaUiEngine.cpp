@@ -109,10 +109,11 @@ constexpr const char* kMediaHomeRoutes[6] = {
     "voice_recorder"
 };
 
-// Matches S40DisplayHost.kt OrganiserHome dispatch order (5 items)
-constexpr const char* kOrganiserHomeRoutes[5] = {
+// Matches S40DisplayHost.kt OrganiserHome dispatch order (6 items)
+constexpr const char* kOrganiserHomeRoutes[6] = {
     "to_do_list",
     "notes_list",
+    "world_clock",
     "countdown_timer",
     "stopwatch",
     "toggle_flashlight"
@@ -357,7 +358,7 @@ NokiaUiActionResult NokiaUiEngine::handleOverlayKey(NokiaUiKey key) {
                 res.targetRoute = "dialog";
             }
         } else {
-            if (key == NokiaUiKey::SOFT_LEFT || key == NokiaUiKey::SELECT) {
+            if (key == NokiaUiKey::SELECT) {
                 closeDialog();
                 res.type = NokiaUiActionType::CONFIRM_DIALOG;
                 res.targetRoute = "dialog";
@@ -765,7 +766,7 @@ NokiaUiSoftkeys NokiaUiEngine::currentSoftkeys() const {
         if (dialogConfirmOnRight_) {
             return {"Cancel", dialogIsConfirm_ ? "OK" : "", "OK"};
         }
-        return {dialogIsConfirm_ ? "Yes" : "OK", dialogIsConfirm_ ? "Yes" : "OK", "Cancel"};
+        return {"", dialogIsConfirm_ ? "Yes" : "OK", "Cancel"};
     }
     if (overlayType_ == NokiaUiOverlayType::CONTEXT_MENU) {
         return {"Select", "Select", "Back"};
@@ -886,6 +887,7 @@ NokiaUiScreenId NokiaUiEngine::classifyRoute(const std::string& routeKey) {
     if (routeKey == "calculator") return NokiaUiScreenId::CALCULATOR;
     if (routeKey == "countdown_timer") return NokiaUiScreenId::COUNTDOWN_TIMER;
     if (routeKey == "stopwatch") return NokiaUiScreenId::STOPWATCH;
+    if (routeKey == "world_clock") return NokiaUiScreenId::WORLD_CLOCK;
     // Phase 3: Applications & J2ME
     if (routeKey == "applications_home") return NokiaUiScreenId::APPLICATIONS_HOME;
     if (routeKey == "app_category") return NokiaUiScreenId::APP_CATEGORY;
@@ -1059,6 +1061,8 @@ NokiaUiSoftkeys NokiaUiEngine::defaultSoftkeysFor(NokiaUiScreenId screenId) {
         case NokiaUiScreenId::COUNTDOWN_TIMER:
         case NokiaUiScreenId::STOPWATCH:
             return {"Options", "Start", "Back"};
+        case NokiaUiScreenId::WORLD_CLOCK:
+            return {"Options", "City", "Back"};
         case NokiaUiScreenId::J2ME_RUNNER:
             return {"Options", "Action", "Pause"};
         case NokiaUiScreenId::J2ME_INSTALLER:

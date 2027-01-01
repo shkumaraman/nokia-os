@@ -33,17 +33,20 @@ bool NokiaCameraService::open(const NokiaHalDevice& hal, bool frontLens, NokiaCa
     if (!hal.camera.is_available || !hal.camera.is_available(hal.user_ctx)) {
         state_.isOpen = false;
         state_.recording = false;
+        state_.recordingPaused = false;
         return false;
     }
     if (!hal.camera.open || !hal.camera.open(hal.user_ctx, frontLens)) {
         state_.isOpen = false;
         state_.recording = false;
+        state_.recordingPaused = false;
         return false;
     }
     state_.isOpen = true;
     state_.frontLens = frontLens;
     state_.mode = mode;
     state_.recording = false;
+    state_.recordingPaused = false;
     syncHardwareOptions(hal);
     return true;
 }
@@ -57,9 +60,13 @@ void NokiaCameraService::close(const NokiaHalDevice& hal) {
     }
     state_.isOpen = false;
     state_.recording = false;
+    state_.recordingPaused = false;
 }
 
 bool NokiaCameraService::switchLens(const NokiaHalDevice& hal, bool frontLens) {
+    if (state_.recording) {
+        return false;
+    }
     if (state_.isOpen && hal.camera.switch_lens) {
         if (!hal.camera.switch_lens(hal.user_ctx, frontLens)) {
             return false;
@@ -111,6 +118,7 @@ bool NokiaCameraService::startRecording(const NokiaHalDevice& hal, const char* o
     }
     state_.mode = NOKIA_CAMERA_VIDEO;
     state_.recording = true;
+    state_.recordingPaused = false;
     return true;
 }
 
@@ -124,7 +132,22 @@ bool NokiaCameraService::stopRecording(const NokiaHalDevice& hal) {
         state_.videosRecorded += 1U;
     }
     state_.recording = false;
+    state_.recordingPaused = false;
     return ok;
+}
+
+bool NokiaCameraService::pauseRecording(const NokiaHalDevice& hal, bool paused) {
+    if (!state_.isOpen || !state_.recording || !hal.camera.pause_recording) {
+        return false;
+    }
+    if (state_.recordingPaused == paused) {
+        return true;
+    }
+    if (!hal.camera.pause_recording(hal.user_ctx, paused)) {
+        return false;
+    }
+    state_.recordingPaused = paused;
+    return true;
 }
 
 NokiaCameraFilter NokiaCameraService::cycleFilter(const NokiaHalDevice& hal) {

@@ -1,45 +1,32 @@
-#ifndef NOKIA_CHROMIUM_CONTENT_ENGINE_HPP
-#define NOKIA_CHROMIUM_CONTENT_ENGINE_HPP
+#ifndef NOKIA_WPE_WEBKIT_ENGINE_HPP
+#define NOKIA_WPE_WEBKIT_ENGINE_HPP
 
 #include "../../include/NokiaBrowserEngine.hpp"
-#include "ChromiumMemoryPolicy.hpp"
-#include "nokia_chromium_c_api.h"
+#include "nokia_wpe_c_api.h"
 
+#include <mutex>
 #include <unordered_map>
 
 namespace nokia::browser {
 
-/**
- * Chromium Content API / Prebuilt CEF backend isolated behind IBrowserEngine.
- *
- * Supports two real integration paths:
- * 1) Prebuilt C ABI wrapper (`nokia_chromium_c_api.h`) attached via attachPrebuiltApi()
- *    — lets Android/Linux ship a ~100-300 MB prebuilt Chromium/CEF library with no 100+ GB
- *    Chromium source checkout inside this repository.
- * 2) Direct //content/public headers when compiled with NOKIA_HAS_CHROMIUM_CONTENT=1.
- *
- * When neither real engine is bound, enforces controller state, memory policies, and
- * command-line switches while reporting isNativeChromiumReady() == false honestly.
- */
-class ChromiumContentEngine final : public IBrowserEngine {
+class WpeWebKitEngine final : public IBrowserEngine {
 public:
-    ChromiumContentEngine() = default;
-    ~ChromiumContentEngine() override;
+    WpeWebKitEngine() = default;
+    ~WpeWebKitEngine() override;
 
-    /**
-     * Validates and binds a versioned prebuilt Chromium/CEF C ABI table.
-     * Returns false without modifying state if abi_version, struct_size, or required
-     * lifecycle callbacks are invalid.
-     */
-    bool attachPrebuiltApi(const NokiaChromiumApiTable* api) noexcept;
+    bool attachPrebuiltApi(const NokiaWpeApiTable* api) noexcept;
     void detachPrebuiltApi() noexcept;
-    void setHostCallbacks(const NokiaChromiumHostCallbacksV1* callbacks) noexcept;
+    void setHostCallbacks(const NokiaWpeHostCallbacksV1* callbacks) noexcept;
     void setHostObserver(IBrowserHostObserver* observer) override;
-    [[nodiscard]] static bool isValidApiTable(const NokiaChromiumApiTable* api) noexcept;
+    [[nodiscard]] static bool isValidApiTable(const NokiaWpeApiTable* api) noexcept;
+    [[nodiscard]] static std::vector<std::string> buildLowRamFlags(
+        const BrowserMemoryPolicy& memoryPolicy,
+        const BrowserSecurityPolicy& securityPolicy
+    );
 
     [[nodiscard]] EngineBackendKind backendKind() const noexcept override;
     [[nodiscard]] std::string engineVersionString() const override;
-    [[nodiscard]] bool isNativeChromiumReady() const noexcept override;
+    [[nodiscard]] bool isNativeEngineReady() const noexcept override;
 
     bool initialize(
         const BrowserMemoryPolicy& memoryPolicy,
@@ -80,7 +67,7 @@ public:
     void setDownloadDirectory(const std::string& downloadDirPath) override;
 
     [[nodiscard]] BrowserAppProfile appProfile() const noexcept { return appProfile_; }
-    [[nodiscard]] const std::vector<std::string>& activeSwitches() const noexcept { return activeSwitches_; }
+    [[nodiscard]] const std::vector<std::string>& activeFlags() const noexcept { return activeFlags_; }
 
 private:
     struct TabSlot {
@@ -92,11 +79,11 @@ private:
         int32_t zoomPercent = 100;
     };
 
-    [[nodiscard]] NokiaChromiumConfigV1 buildConfigV1(const std::string& switchesCsv) const noexcept;
-    [[nodiscard]] std::string joinSwitchesCsv() const;
+    [[nodiscard]] NokiaWpeConfigV1 buildConfigV1(const std::string& flagsCsv) const noexcept;
+    [[nodiscard]] std::string joinFlagsCsv() const;
     void applyEffectiveCallbacksLocked() noexcept;
 
-    static void cbOnNavigationState(void* userData, const NokiaChromiumNavigationEventV1* event);
+    static void cbOnNavigationState(void* userData, const NokiaWpeNavigationEventV1* event);
     static void cbOnFrameReady(void* userData, int32_t tabId, int32_t widthPx, int32_t heightPx);
     static void cbOnFocusNodesJson(void* userData, int32_t tabId, const char* nodesJson);
     static void cbOnPointerHoverJson(void* userData, int32_t tabId, const char* hoverJson);
@@ -118,25 +105,25 @@ private:
         const char* referer
     );
 
-    const NokiaChromiumApiTable* api_ = nullptr;
+    const NokiaWpeApiTable* api_ = nullptr;
     void* apiCtx_ = nullptr;
     mutable std::mutex callbackMutex_;
     bool hasExplicitCallbacks_ = false;
-    NokiaChromiumHostCallbacksV1 explicitCallbacks_{};
-    NokiaChromiumHostCallbacksV1 bridgeCallbacks_{};
+    NokiaWpeHostCallbacksV1 explicitCallbacks_{};
+    NokiaWpeHostCallbacksV1 bridgeCallbacks_{};
     IBrowserHostObserver* hostObserver_ = nullptr;
     BrowserMemoryPolicy memoryPolicy_{};
     BrowserSecurityPolicy securityPolicy_{};
     BrowserSettingsConfig settings_{};
     BrowserAppProfile appProfile_ = BrowserAppProfile::STANDARD_WEB;
-    std::vector<std::string> activeSwitches_;
+    std::vector<std::string> activeFlags_;
     std::unordered_map<int32_t, TabSlot> slots_;
-    int32_t viewportW_ = 512;
-    int32_t viewportH_ = 640;
-    float dsf_ = 1.5f;
+    int32_t viewportW_ = 480;
+    int32_t viewportH_ = 600;
+    float dsf_ = 1.0f;
     bool initialized_ = false;
 };
 
 } // namespace nokia::browser
 
-#endif // NOKIA_CHROMIUM_CONTENT_ENGINE_HPP
+#endif

@@ -147,7 +147,9 @@ typedef struct LinuxHwState {
     bool rec_paused;
     int32_t eq_preset;
     pid_t cam_rec_pid;
+    bool camera_rec_paused;
     char active_call_path[128];
+    int32_t active_call_sim_slot;
 } LinuxHwState;
 
 static pthread_mutex_t g_hw_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -160,7 +162,7 @@ static LinuxHwState g_hw = {
     -1, true, 98300, true,
     false, false, false, false, (pid_t)-1, (pthread_t)0, false, "Nokia 112FE",
     false, false, "", false, "Nokia-112FE", "10.42.0.1", 0,
-    (pid_t)-1, (pid_t)-1, "", 0ULL, (pid_t)-1, (pid_t)-1, "", false, 0, (pid_t)-1, ""
+    (pid_t)-1, (pid_t)-1, "", 0ULL, (pid_t)-1, (pid_t)-1, "", false, 0, (pid_t)-1, false, "", 0
 };
 
 /* --- 1. Display HAL --- */
@@ -316,6 +318,18 @@ static void linux_disp_shutdown(void* ctx) {
     for (int i = 0; i < g_hw.input_fd_count; ++i) {
         if (g_hw.input_fds[i] >= 0) { close(g_hw.input_fds[i]); g_hw.input_fds[i] = -1; }
     }
+    if (g_hw.media_pid > 0 && g_hw.media_state == NOKIA_MEDIA_PAUSED) kill(g_hw.media_pid, SIGCONT);
+    if (g_hw.rec_pid > 0 && g_hw.rec_paused) kill(g_hw.rec_pid, SIGCONT);
+    if (g_hw.cam_rec_pid > 0 && g_hw.camera_rec_paused) kill(g_hw.cam_rec_pid, SIGCONT);
+    linux_kill_pid(&g_hw.audio_beep_pid);
+    linux_kill_pid(&g_hw.media_pid);
+    linux_kill_pid(&g_hw.radio_stream_pid);
+    linux_kill_pid(&g_hw.rec_pid);
+    linux_kill_pid(&g_hw.cam_rec_pid);
+    g_hw.media_state = NOKIA_MEDIA_STOPPED;
+    g_hw.rec_paused = false;
+    g_hw.camera_recording = false;
+    g_hw.camera_rec_paused = false;
     g_hw.input_fd_count = 0;
     pthread_mutex_unlock(&g_hw_mu);
 }
@@ -946,14 +960,25 @@ static bool linux_media_seek(void* ctx, uint64_t position_ms) {
         linux_kill_pid(&g_hw.media_pid);
         char ss[24];
         char vol_str[16];
+        const char* eq = linux_eq_filter_for_preset(g_hw.eq_preset);
         snprintf(ss, sizeof(ss), "%.3f", (double)g_hw.media_pos_ms / 1000.0);
         snprintf(vol_str, sizeof(vol_str), "%u", g_hw.media_muted ? 0u : (unsigned)g_hw.media_volume);
         if (g_hw.media_kind == NOKIA_MEDIA_AUDIO) {
-            const char* argv[] = {"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, g_hw.media_path, NULL};
-            g_hw.media_pid = linux_spawn_bg(argv);
+            if (eq[0] != '\0') {
+                const char* argv[] = {"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, "-af", eq, g_hw.media_path, NULL};
+                g_hw.media_pid = linux_spawn_bg(argv);
+            } else {
+                const char* argv[] = {"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, g_hw.media_path, NULL};
+                g_hw.media_pid = linux_spawn_bg(argv);
+            }
         } else {
-            const char* argv[] = {"ffplay", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, g_hw.media_path, NULL};
-            g_hw.media_pid = linux_spawn_bg(argv);
+            if (eq[0] != '\0') {
+                const char* argv[] = {"ffplay", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, "-af", eq, g_hw.media_path, NULL};
+                g_hw.media_pid = linux_spawn_bg(argv);
+            } else {
+                const char* argv[] = {"ffplay", "-autoexit", "-loglevel", "quiet", "-ss", ss, "-volume", vol_str, g_hw.media_path, NULL};
+                g_hw.media_pid = linux_spawn_bg(argv);
+            }
         }
         g_hw.media_start_ms = linux_timer_monotonic_ms(ctx);
     }
@@ -1053,6 +1078,7 @@ static bool linux_cam_open(void* ctx, bool front_lens) {
     g_hw.camera_open = true;
     g_hw.camera_front = front_lens;
     g_hw.camera_recording = false;
+    g_hw.camera_rec_paused = false;
     pthread_mutex_unlock(&g_hw_mu);
     return true;
 }
@@ -1060,9 +1086,11 @@ static bool linux_cam_open(void* ctx, bool front_lens) {
 static void linux_cam_close(void* ctx) {
     (void)ctx;
     pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.cam_rec_pid > 0 && g_hw.camera_rec_paused) kill(g_hw.cam_rec_pid, SIGCONT);
     linux_kill_pid(&g_hw.cam_rec_pid);
     g_hw.camera_open = false;
     g_hw.camera_recording = false;
+    g_hw.camera_rec_paused = false;
     pthread_mutex_unlock(&g_hw_mu);
 }
 
@@ -1070,7 +1098,10 @@ static bool linux_cam_photo(void* ctx, const char* out_path) {
     if (!linux_cam_available(ctx) || !out_path || !out_path[0] || !linux_bt_has_tool("ffmpeg")) {
         return false;
     }
-    const char* dev = g_hw.camera_front && access("/dev/video1", F_OK) == 0 ? "/dev/video1" : "/dev/video0";
+    pthread_mutex_lock(&g_hw_mu);
+    bool use_front = g_hw.camera_front;
+    pthread_mutex_unlock(&g_hw_mu);
+    const char* dev = use_front && access("/dev/video1", F_OK) == 0 ? "/dev/video1" : "/dev/video0";
     const char* argv[] = {"ffmpeg", "-y", "-loglevel", "quiet", "-f", "v4l2", "-i", dev, "-frames:v", "1", out_path, NULL};
     return linux_bt_exec_capture(argv, NULL, 0u) == 0 && access(out_path, R_OK) == 0;
 }
@@ -1080,12 +1111,14 @@ static bool linux_cam_start_rec(void* ctx, const char* out_path) {
         return false;
     }
     pthread_mutex_lock(&g_hw_mu);
+    if (g_hw.cam_rec_pid > 0 && g_hw.camera_rec_paused) kill(g_hw.cam_rec_pid, SIGCONT);
     linux_kill_pid(&g_hw.cam_rec_pid);
     const char* dev = g_hw.camera_front && access("/dev/video1", F_OK) == 0 ? "/dev/video1" : "/dev/video0";
     const char* argv[] = {"ffmpeg", "-y", "-loglevel", "quiet", "-f", "v4l2", "-i", dev, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", out_path, NULL};
     pid_t pid = linux_spawn_bg(argv);
     g_hw.cam_rec_pid = pid;
     g_hw.camera_recording = (pid > 0);
+    g_hw.camera_rec_paused = false;
     pthread_mutex_unlock(&g_hw_mu);
     return pid > 0;
 }
@@ -1094,6 +1127,7 @@ static bool linux_cam_stop_rec(void* ctx) {
     (void)ctx;
     pthread_mutex_lock(&g_hw_mu);
     if (g_hw.cam_rec_pid > 0) {
+        if (g_hw.camera_rec_paused) kill(g_hw.cam_rec_pid, SIGCONT);
         kill(g_hw.cam_rec_pid, SIGINT);
         int st = 0;
         for (int i = 0; i < 20; ++i) {
@@ -1104,6 +1138,27 @@ static bool linux_cam_stop_rec(void* ctx) {
         linux_kill_pid(&g_hw.cam_rec_pid);
     }
     g_hw.camera_recording = false;
+    g_hw.camera_rec_paused = false;
+    pthread_mutex_unlock(&g_hw_mu);
+    return true;
+}
+
+static bool linux_cam_pause_rec(void* ctx, bool paused) {
+    (void)ctx;
+    pthread_mutex_lock(&g_hw_mu);
+    if (!g_hw.camera_open || !g_hw.camera_recording || g_hw.cam_rec_pid <= 0) {
+        pthread_mutex_unlock(&g_hw_mu);
+        return false;
+    }
+    if (g_hw.camera_rec_paused == paused) {
+        pthread_mutex_unlock(&g_hw_mu);
+        return true;
+    }
+    if (kill(g_hw.cam_rec_pid, paused ? SIGSTOP : SIGCONT) != 0) {
+        pthread_mutex_unlock(&g_hw_mu);
+        return false;
+    }
+    g_hw.camera_rec_paused = paused;
     pthread_mutex_unlock(&g_hw_mu);
     return true;
 }
@@ -1348,7 +1403,45 @@ static bool linux_mail_send_smtp(
 
     char rx[4096] = {0};
     bool ok = linux_mail_exec_tls_session(chost, port > 0 ? port : 587, security == 0, script, (size_t)pos, rx, sizeof(rx));
-    return ok && (strstr(rx, "250 ") != NULL || strstr(rx, "250-") != NULL);
+    if (!ok) return false;
+    bool saw_data_354 = false;
+    bool saw_final_250 = false;
+    char* saveptr = NULL;
+    for (char* line = strtok_r(rx, "\r\n", &saveptr); line != NULL; line = strtok_r(NULL, "\r\n", &saveptr)) {
+        if (line[0] == '4' || line[0] == '5') return false;
+        if (strncmp(line, "354", 3) == 0) saw_data_354 = true;
+        else if (saw_data_354 && strncmp(line, "250", 3) == 0) saw_final_250 = true;
+    }
+    return saw_data_354 && saw_final_250;
+}
+
+static bool linux_starts_with_ci(const char* s, const char* prefix) {
+    if (!s || !prefix) return false;
+    while (*prefix != '\0') {
+        if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return false;
+        ++s;
+        ++prefix;
+    }
+    return true;
+}
+
+static bool linux_json_append_escaped(char* out, size_t cap, size_t* pos, const char* src, size_t max_chars) {
+    if (!out || !pos || !src) return false;
+    size_t count = 0u;
+    for (size_t i = 0u; src[i] != '\0' && count < max_chars; ++i, ++count) {
+        unsigned char c = (unsigned char)src[i];
+        if (c < 0x20u) continue;
+        if (c == '"' || c == '\\') {
+            if (*pos + 3u >= cap) return false;
+            out[(*pos)++] = '\\';
+            out[(*pos)++] = (char)c;
+        } else {
+            if (*pos + 2u >= cap) return false;
+            out[(*pos)++] = (char)c;
+        }
+    }
+    out[*pos] = '\0';
+    return true;
 }
 
 static bool linux_mail_sync_imap(
@@ -1377,11 +1470,72 @@ static bool linux_mail_sync_imap(
     int pos = snprintf(script, sizeof(script),
                        "A1 LOGIN \"%s\" \"%s\"\r\n"
                        "A2 SELECT INBOX\r\n"
-                       "A3 FETCH 1:%d (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])\r\n"
+                       "A3 FETCH 1:%d (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])\r\n"
                        "A4 LOGOUT\r\n",
                        cuser, cpass, (int)max_messages);
     if (pos <= 0 || (size_t)pos >= sizeof(script)) return false;
-    return linux_mail_exec_tls_session(chost, port > 0 ? port : 993, false, script, (size_t)pos, out_json, max_len);
+
+    char raw_rx[32768];
+    if (!linux_mail_exec_tls_session(chost, port > 0 ? port : 993, false, script, (size_t)pos, raw_rx, sizeof(raw_rx))) {
+        return false;
+    }
+    if (strstr(raw_rx, "A1 OK") == NULL && strstr(raw_rx, "a1 OK") == NULL) {
+        return false;
+    }
+
+    size_t jpos = 0u;
+    out_json[jpos++] = '[';
+    out_json[jpos] = '\0';
+    bool first = true;
+    bool in_msg = false;
+    char cur_subj[256] = {0};
+    char cur_from[192] = {0};
+    char* saveptr = NULL;
+    for (char* line = strtok_r(raw_rx, "\r\n", &saveptr); ; line = strtok_r(NULL, "\r\n", &saveptr)) {
+        const bool is_fetch = (line != NULL && line[0] == '*' && strstr(line, "FETCH") != NULL);
+        if (line == NULL || is_fetch) {
+            if (in_msg && (cur_subj[0] != '\0' || cur_from[0] != '\0')) {
+                if (!first) {
+                    if (jpos + 2u >= max_len) break;
+                    out_json[jpos++] = ',';
+                }
+                if (jpos + 16u >= max_len) break;
+                int w = snprintf(out_json + jpos, max_len - jpos, "{\"subject\":\"");
+                if (w <= 0) break;
+                jpos += (size_t)w;
+                if (!linux_json_append_escaped(out_json, max_len, &jpos, cur_subj, 120u)) break;
+                w = snprintf(out_json + jpos, max_len - jpos, "\",\"from\":\"");
+                if (w <= 0) break;
+                jpos += (size_t)w;
+                if (!linux_json_append_escaped(out_json, max_len, &jpos, cur_from, 80u)) break;
+                if (jpos + 3u >= max_len) break;
+                out_json[jpos++] = '"';
+                out_json[jpos++] = '}';
+                out_json[jpos] = '\0';
+                first = false;
+            }
+            cur_subj[0] = '\0';
+            cur_from[0] = '\0';
+            if (line == NULL) break;
+            in_msg = true;
+            continue;
+        }
+        if (!in_msg) continue;
+        if (linux_starts_with_ci(line, "Subject:")) {
+            const char* v = line + 8;
+            while (*v == ' ' || *v == '\t') ++v;
+            snprintf(cur_subj, sizeof(cur_subj), "%s", v);
+        } else if (linux_starts_with_ci(line, "From:")) {
+            const char* v = line + 5;
+            while (*v == ' ' || *v == '\t') ++v;
+            snprintf(cur_from, sizeof(cur_from), "%s", v);
+        }
+    }
+    if (jpos + 2u <= max_len) {
+        out_json[jpos++] = ']';
+        out_json[jpos] = '\0';
+    }
+    return true;
 }
 
 /* --- 11. Hardware FM Radio Tuner HAL (Linux V4L2 /dev/radio0) --- */
@@ -1575,17 +1729,49 @@ static void linux_radio_stop_stream(void* ctx) {
     pthread_mutex_unlock(&g_hw_mu);
 }
 
+static void linux_url_encode(const char* src, char* out, size_t cap) {
+    static const char kHex[] = "0123456789ABCDEF";
+    if (!out || cap == 0u) return;
+    size_t j = 0u;
+    if (src) {
+        for (size_t i = 0u; src[i] != '\0' && j + 4u < cap; ++i) {
+            unsigned char c = (unsigned char)src[i];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.') {
+                out[j++] = (char)c;
+            } else {
+                out[j++] = '%';
+                out[j++] = kHex[(c >> 4) & 0x0Fu];
+                out[j++] = kHex[c & 0x0Fu];
+            }
+        }
+    }
+    out[j] = '\0';
+}
+
 static bool linux_radio_fetch_directory(void* ctx, const char* country_code, const char* query, char* out_json, size_t max_len) {
     (void)ctx;
     if (!out_json || max_len < 4u) return false;
     out_json[0] = '\0';
     if (!linux_bt_has_tool("curl")) return false;
+    char clean_cc[8] = {0};
+    size_t cci = 0u;
+    if (country_code) {
+        for (size_t i = 0u; country_code[i] != '\0' && cci + 1u < sizeof(clean_cc); ++i) {
+            unsigned char c = (unsigned char)country_code[i];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                clean_cc[cci++] = (char)toupper(c);
+            }
+        }
+    }
+    if (clean_cc[0] == '\0') snprintf(clean_cc, sizeof(clean_cc), "%s", "IN");
+    char enc_query[192] = {0};
+    linux_url_encode(query, enc_query, sizeof(enc_query));
     char url[512];
-    const char* cc = (country_code && country_code[0] != '\0') ? country_code : "IN";
-    if (query && query[0] != '\0') {
-        snprintf(url, sizeof(url), "https://de1.api.radio-browser.info/json/stations/search?is_https=true&countrycode=%s&name=%s&limit=25&order=clickcount&reverse=true", cc, query);
+    if (enc_query[0] != '\0') {
+        snprintf(url, sizeof(url), "https://de1.api.radio-browser.info/json/stations/search?is_https=true&countrycode=%s&name=%s&limit=25&order=clickcount&reverse=true", clean_cc, enc_query);
     } else {
-        snprintf(url, sizeof(url), "https://de1.api.radio-browser.info/json/stations/search?is_https=true&countrycode=%s&limit=25&order=clickcount&reverse=true", cc);
+        snprintf(url, sizeof(url), "https://de1.api.radio-browser.info/json/stations/search?is_https=true&countrycode=%s&limit=25&order=clickcount&reverse=true", clean_cc);
     }
     const char* argv[] = {"curl", "-fsSL", "--max-time", "8", url, NULL};
     return linux_bt_exec_capture(argv, out_json, max_len) == 0 && out_json[0] == '[';
@@ -2478,26 +2664,34 @@ static bool linux_tel_place_call(void* ctx, int32_t sim_slot, const char* number
         ++n;
     }
     call_path[n] = '\0';
+    const char* start_argv[] = {"mmcli", "-o", call_path, "--start", NULL};
+    if (linux_bt_exec_capture(start_argv, NULL, 0u) != 0) {
+        return false;
+    }
     pthread_mutex_lock(&g_hw_mu);
     snprintf(g_hw.active_call_path, sizeof(g_hw.active_call_path), "%s", call_path);
+    g_hw.active_call_sim_slot = (sim_slot == 1) ? 1 : 0;
     pthread_mutex_unlock(&g_hw_mu);
-    const char* start_argv[] = {"mmcli", "-o", call_path, "--start", NULL};
-    return linux_bt_exec_capture(start_argv, NULL, 0u) == 0;
+    return true;
 }
 
 static void linux_tel_end_call(void* ctx) {
     (void)ctx;
     if (!linux_bt_has_tool("mmcli")) return;
     char call_path[128] = {0};
+    int32_t sim_slot = 0;
     pthread_mutex_lock(&g_hw_mu);
     snprintf(call_path, sizeof(call_path), "%s", g_hw.active_call_path);
+    sim_slot = g_hw.active_call_sim_slot;
     g_hw.active_call_path[0] = '\0';
     pthread_mutex_unlock(&g_hw_mu);
     if (call_path[0] != '\0') {
         const char* argv[] = {"mmcli", "-o", call_path, "--hangup", NULL};
         (void)linux_bt_exec_capture(argv, NULL, 0u);
     } else {
-        const char* argv[] = {"mmcli", "-m", "0", "--voice-hangup-all", NULL};
+        char idx_str[8];
+        snprintf(idx_str, sizeof(idx_str), "%d", sim_slot == 1 ? 1 : 0);
+        const char* argv[] = {"mmcli", "-m", idx_str, "--voice-hangup-all", NULL};
         (void)linux_bt_exec_capture(argv, NULL, 0u);
     }
 }
@@ -2519,14 +2713,14 @@ static bool linux_tel_send_dtmf(void* ctx, char digit) {
 static bool linux_tel_send_sms(void* ctx, int32_t sim_slot, const char* number, const char* text) {
     (void)ctx;
     if (!linux_bt_has_tool("mmcli") || !linux_tel_is_safe_number(number) || !text || !text[0]) return false;
+    for (const char* p = text; *p; ++p) {
+        if (*p == '\'' || *p == '\r' || *p == '\n') return false;
+    }
     char idx_str[8];
     char spec[512];
     snprintf(idx_str, sizeof(idx_str), "%d", sim_slot == 1 ? 1 : 0);
     int n = snprintf(spec, sizeof(spec), "number='%s',text='%s'", number, text);
     if (n <= 0 || (size_t)n >= sizeof(spec)) return false;
-    for (const char* p = text; *p; ++p) {
-        if (*p == '\'' || *p == '\r' || *p == '\n') return false;
-    }
     char out[1024];
     const char* create_argv[] = {"mmcli", "-m", idx_str, "--messaging-create-sms", spec, NULL};
     if (linux_bt_exec_capture(create_argv, out, sizeof(out)) != 0 || out[0] == '\0') return false;
@@ -2560,23 +2754,59 @@ static bool linux_tel_send_mms(void* ctx, int32_t sim_slot, const char* number, 
     return false;
 }
 
+static bool linux_tel_is_digits_only(const char* s, size_t exact_len) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len != exact_len) return false;
+    for (size_t i = 0u; i < len; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
+/* Reason codes (aligned with 3GPP TS 22.030):
+ * 0 = Unconditional / All voice calls (21)
+ * 1 = Busy (67)
+ * 2 = No reply / Not answered (61)
+ * 3 = Not reachable (62)
+ * 4 = Cancel all diverts (##002#)
+ */
 static bool linux_tel_set_call_divert(void* ctx, int32_t sim_slot, int32_t reason, bool enable, const char* target_number) {
     char code[96];
-    const char* fac = (reason == 1) ? "67" : "21";
-    if (reason == 2) {
+    if (reason == 4) {
         snprintf(code, sizeof(code), "##002#");
-    } else if (enable && target_number && linux_tel_is_safe_number(target_number)) {
-        snprintf(code, sizeof(code), "**%s*%s#", fac, target_number);
     } else {
-        snprintf(code, sizeof(code), "##%s#", fac);
+        const char* fac = NULL;
+        switch (reason) {
+            case 0: fac = "21"; break;
+            case 1: fac = "67"; break;
+            case 2: fac = "61"; break;
+            case 3: fac = "62"; break;
+            default: return false;
+        }
+        if (enable) {
+            if (!target_number || !target_number[0] || !linux_tel_is_safe_number(target_number)) {
+                return false;
+            }
+            snprintf(code, sizeof(code), "**%s*%s#", fac, target_number);
+        } else {
+            snprintf(code, sizeof(code), "##%s#", fac);
+        }
     }
     char resp[512];
     return linux_tel_send_ussd(ctx, sim_slot, code, resp, sizeof(resp));
 }
 
+/* Facility codes (aligned with 3GPP TS 22.030):
+ * 0 = All outgoing calls (33)
+ * 1 = All incoming calls (35)
+ * 2 = Outgoing international (331)
+ * 3 = Incoming when roaming (351)
+ */
 static bool linux_tel_set_call_barring(void* ctx, int32_t sim_slot, int32_t facility, bool enable, const char* pin) {
-    if (!pin || strlen(pin) != 4u) return false;
-    const char* fac = (facility == 1) ? "35" : (facility == 2 ? "331" : "33");
+    if (!linux_tel_is_digits_only(pin, 4u)) return false;
+    const char* fac = (facility == 0) ? "33" : (facility == 1 ? "35" : (facility == 2 ? "331" : (facility == 3 ? "351" : NULL)));
+    if (!fac) return false;
     char code[64];
     snprintf(code, sizeof(code), "%s%s*%s#", enable ? "*" : "#", fac, pin);
     char resp[512];
@@ -2671,11 +2901,20 @@ static bool linux_host_request_action(void* ctx, NokiaHostAction action, const c
             return linux_tel_send_ussd(ctx, 0, arg1, resp, sizeof(resp));
         }
         case NOKIA_HOST_ACT_PLAY_RINGTONE: {
+            const char* raw_tone = (arg1 && arg1[0]) ? arg1 : "";
+            if (strcasecmp(raw_tone, "Off") == 0 || strcasecmp(raw_tone, "Silent") == 0) {
+                linux_audio_stop(ctx);
+                return true;
+            }
             if (!linux_bt_has_tool("ffplay")) return false;
             pthread_mutex_lock(&g_hw_mu);
             linux_kill_pid(&g_hw.audio_beep_pid);
+            const char* tone = raw_tone[0] ? raw_tone : "nokia_tune";
+            if (strchr(tone, '/') != NULL || strchr(tone, '\\') != NULL || strstr(tone, "..") != NULL) {
+                tone = "nokia_tune";
+            }
             char path[256];
-            snprintf(path, sizeof(path), "/usr/share/sounds/nokia/%s.wav", (arg1 && arg1[0]) ? arg1 : "nokia_tune");
+            snprintf(path, sizeof(path), "/usr/share/sounds/nokia/%s.wav", tone);
             if (access(path, R_OK) == 0) {
                 const char* argv[] = {"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path, NULL};
                 g_hw.audio_beep_pid = linux_spawn_bg(argv);
@@ -2767,6 +3006,7 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.camera.capture_photo = linux_cam_photo;
     dev.camera.start_recording = linux_cam_start_rec;
     dev.camera.stop_recording = linux_cam_stop_rec;
+    dev.camera.pause_recording = linux_cam_pause_rec;
     dev.camera.set_zoom = linux_cam_zoom;
     dev.camera.switch_lens = linux_cam_switch;
     dev.camera.set_filter = linux_cam_filter;

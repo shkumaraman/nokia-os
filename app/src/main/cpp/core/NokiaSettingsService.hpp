@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nokia {
 
@@ -17,6 +18,12 @@ enum class SimSlotResolution : int32_t {
     SIM_1 = 1,
     SIM_2 = 2,
     ASK = 3
+};
+
+struct NokiaLanguageOption {
+    const char* code;
+    const char* label;
+    bool isRtl;
 };
 
 struct NokiaSettingsState {
@@ -41,7 +48,7 @@ struct NokiaSettingsState {
     int32_t configProxyPort = 0;
     std::string configApnUser = "";
     std::string configApnAuth = "None"; // "None", "PAP", "CHAP"
-    std::string configPreferredBrowser = "Nokia Chromium";
+    std::string configPreferredBrowser = "Nokia WPE WebKit";
     bool configTlsRequired = true;
     bool configActive = true;
 };
@@ -64,6 +71,7 @@ public:
     [[nodiscard]] static std::string languageLabel(const std::string& rawCode);
     [[nodiscard]] static bool isRtlLanguage(const std::string& rawCode);
     [[nodiscard]] static int32_t indianLanguageCount() noexcept { return 22; }
+    [[nodiscard]] static const std::vector<NokiaLanguageOption>& supportedLanguages();
 
     // Date & Time helpers (12h/24h like Android/Nokia)
     [[nodiscard]] static std::string normalizeDateFormat(const std::string& rawFormat);
