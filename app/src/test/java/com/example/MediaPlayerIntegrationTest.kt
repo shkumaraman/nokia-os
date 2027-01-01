@@ -4,13 +4,30 @@ import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.FileItemEntity
+import com.example.data.PlaylistEntity
+import com.example.data.PlaylistTrackEntity
 import com.example.engine.BootCrashManager
 import com.example.engine.FileStorageEngine
+import com.example.engine.MediaMetadataCache
+import com.example.engine.MediaTrackMeta
+import com.example.engine.S40Settings
+import com.example.model.ContextOption
 import com.example.model.S40Key
+import com.example.model.S40Language
 import com.example.model.S40Screen
+import com.example.model.stringsFor
+import com.example.ui.components.buildCppFbExtraPayload
+import com.example.ui.screens.buildMainMenuItems
+import com.example.viewmodel.ContactEditDraft
+import com.example.viewmodel.FileSortMode
+import com.example.viewmodel.MediaUiState
+import com.example.viewmodel.MusicSortMode
+import com.example.viewmodel.OrganizerUiState
 import com.example.viewmodel.S40ViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -30,6 +47,13 @@ class MediaPlayerIntegrationTest {
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
         BootCrashManager.clearCrashState(app)
+    }
+
+    private fun newReadyViewModel(): S40ViewModel {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        return vm
     }
 
     @Test
@@ -237,32 +261,409 @@ class MediaPlayerIntegrationTest {
     }
 
     @Test
-    fun videoPlayerSupportsFullscreenRatioToggleAndBackExitsFullscreenFirst() {
+    fun videoPlayerSupportsPortraitLandscapeToggleAndBackExitsLandscapeFirst() {
         val vm = S40ViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
         vm.skipBoot()
 
         vm.navigateTo(S40Screen.VideoPlayer(901L))
-        assertFalse(vm.mediaState.value.videoFullscreen)
-        assertFalse(vm.mediaState.value.videoFillMode)
+        assertFalse(vm.mediaState.value.videoLandscape)
 
-        // NUM_0 toggles cinema fullscreen; toggling fill mode changes FIT <-> FILL cleanly
+        // NUM_0 toggles Nokia OS LCD Portrait <-> Landscape cleanly
         vm.onKeyPress(S40Key.NUM_0)
-        assertTrue(vm.mediaState.value.videoFullscreen)
-        vm.toggleVideoFillMode()
-        assertTrue(vm.mediaState.value.videoFillMode)
+        assertTrue(vm.mediaState.value.videoLandscape)
 
-        // Next/previous video replacement preserves fullscreen mode
+        // Next/previous video replacement preserves landscape orientation
         vm.replaceTopScreen(S40Screen.VideoPlayer(902L))
-        assertTrue(vm.mediaState.value.videoFullscreen)
+        assertTrue(vm.mediaState.value.videoLandscape)
 
-        // First Back exits fullscreen without closing VideoPlayer
+        val videoFile = FileItemEntity(
+            id = 902L,
+            name = "trip_clip.mp4",
+            folder = "Videos",
+            mimeType = "video/mp4",
+            sizeKb = 2048,
+            resourceKey = "/tmp/trip_clip.mp4"
+        )
+        val vidPayload = buildCppFbExtraPayload(
+            screen = S40Screen.VideoPlayer(902L),
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = listOf(videoFile),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = vm.mediaState.value.copy(videoPlaying = true, videoVolumePercent = 65, videoPositionMs = 15_000, videoDurationMs = 60_000),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone",
+            videoHudVisible = true,
+            videoPrepared = true,
+            videoErrorMsg = null
+        )!!
+        assertEquals("VIDEO_PLAYER", vidPayload.heroStatus)
+        assertEquals("00:15/01:00", vidPayload.heroValue)
+        assertEquals("PLAY=1;MUTED=0;VOL=65;LAND=1;HUD=1;PREP=1;ERR=0", vidPayload.bodyText)
+
+        // First Back exits Landscape back to Portrait without closing VideoPlayer
         vm.navigateBack()
-        assertFalse(vm.mediaState.value.videoFullscreen)
+        assertFalse(vm.mediaState.value.videoLandscape)
         assertEquals(S40Screen.VideoPlayer(902L), vm.currentScreen.value)
 
         // Second Back leaves VideoPlayer
         vm.navigateBack()
         assertEquals(S40Screen.Standby, vm.currentScreen.value)
+    }
+
+    @Test
+    fun mainMenuMusicOpensMusicSongsFirstAndThreeWayRepeatCyclesOffAllOne() {
+        val mainItems = buildMainMenuItems(stringsFor(S40Language.EN), showSimServices = false)
+        val musicItem = mainItems.first { it.id == "music" }
+        assertEquals("Music", musicItem.label)
+        assertEquals(S40Screen.MusicSongs, musicItem.screen)
+
+        val vm = newReadyViewModel()
+        vm.navigateTo(S40Screen.MusicPlayer)
+        assertEquals(0, vm.mediaState.value.repeatMode)
+        assertEquals("Off", vm.repeatModeLabel())
+
+        vm.cycleRepeatMode()
+        assertEquals(1, vm.mediaState.value.repeatMode)
+        assertTrue(vm.mediaState.value.repeatOn)
+        assertEquals("All", vm.repeatModeLabel())
+
+        vm.cycleRepeatMode()
+        assertEquals(2, vm.mediaState.value.repeatMode)
+        assertTrue(vm.mediaState.value.repeatOn)
+        assertEquals("One", vm.repeatModeLabel())
+
+        vm.cycleRepeatMode()
+        assertEquals(0, vm.mediaState.value.repeatMode)
+        assertFalse(vm.mediaState.value.repeatOn)
+        assertEquals("Off", vm.repeatModeLabel())
+    }
+
+    @Test
+    fun playlistsCrudPersistsAndPlaysPlaylistQueue() {
+        val vm = newReadyViewModel()
+        val songs = listOf(
+            FileItemEntity(
+                id = 801L,
+                name = "Zebra Song.mp3",
+                folder = "Music",
+                mimeType = "audio/mpeg",
+                sizeKb = 3200,
+                resourceKey = "/tmp/zebra.mp3",
+                createdAt = 100L
+            ),
+            FileItemEntity(
+                id = 802L,
+                name = "Alpha Song.mp3",
+                folder = "Music",
+                mimeType = "audio/mpeg",
+                sizeKb = 1800,
+                resourceKey = "/tmp/alpha.mp3",
+                createdAt = 200L
+            )
+        )
+        MediaMetadataCache.putTestMeta(songs[0].resourceKey, MediaTrackMeta(artist = "Artist Z", durationMs = 225_000L))
+        MediaMetadataCache.putTestMeta(songs[1].resourceKey, MediaTrackMeta(artist = "Artist A", durationMs = 178_000L))
+
+        val songsPayload = buildCppFbExtraPayload(
+            screen = S40Screen.MusicSongs,
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = songs,
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone",
+            musicSortMode = MusicSortMode.ARTIST
+        )!!
+        assertEquals("Music", songsPayload.headerTitle)
+        assertEquals("Play", songsPayload.softCenter)
+        assertEquals(listOf("Alpha Song.mp3", "Zebra Song.mp3"), songsPayload.rowLabels.toList())
+        assertEquals("Artist A, 02:58", songsPayload.rowSubtitles[0])
+        assertEquals("aud:/tmp/alpha.mp3", songsPayload.rowIconPaths[0])
+
+        val nowPlayingPayload = buildCppFbExtraPayload(
+            screen = S40Screen.MusicPlayer,
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = songs,
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(activeMusicFileId = 802L, repeatMode = 1, shuffleOn = true),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone"
+        )!!
+        assertEquals("Now playing", nowPlayingPayload.headerTitle)
+        assertEquals("SHF=1;RPT=1;VOL=80;VBAR=0;ART=Artist A", nowPlayingPayload.bodyText)
+
+        var createdId = 0L
+        vm.createPlaylist("Roadtrip", initialFileId = null) { createdId = it }
+        val waitCreate = System.currentTimeMillis() + 3000L
+        while ((createdId == 0L || vm.playlists.value.none { it.id == createdId && it.name == "Roadtrip" }) &&
+            System.currentTimeMillis() < waitCreate
+        ) {
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(createdId > 0L)
+        assertTrue(vm.playlists.value.any { it.id == createdId && it.name == "Roadtrip" })
+
+        val plEntity = vm.playlists.value.first { it.id == createdId }
+        vm.renamePlaylist(plEntity, "Favorites")
+        vm.addFileToPlaylist(createdId, 801L, "Favorites")
+        val waitUpdate = System.currentTimeMillis() + 3000L
+        while ((vm.playlists.value.none { it.id == createdId && it.name == "Favorites" } ||
+                vm.playlistTracks.value.none { it.playlistId == createdId && it.fileId == 801L }) &&
+            System.currentTimeMillis() < waitUpdate
+        ) {
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(vm.playlists.value.any { it.id == createdId && it.name == "Favorites" })
+        assertTrue(vm.playlistTracks.value.any { it.playlistId == createdId && it.fileId == 801L })
+
+        val plDetailPayload = buildCppFbExtraPayload(
+            screen = S40Screen.PlaylistDetail(createdId, "Favorites"),
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = songs,
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone",
+            playlists = listOf(PlaylistEntity(id = createdId, name = "Favorites")),
+            playlistTracks = listOf(PlaylistTrackEntity(playlistId = createdId, fileId = 801L, sortOrder = 0))
+        )!!
+        assertEquals("Favorites", plDetailPayload.headerTitle)
+        assertEquals(listOf("Zebra Song.mp3"), plDetailPayload.rowLabels.toList())
+
+        vm.playAudioFromPlaylist(createdId, songs[0])
+        assertEquals(createdId, vm.mediaState.value.activePlaylistId)
+        assertEquals(S40Screen.MusicPlayer, vm.currentScreen.value)
+
+        vm.removeFileFromPlaylist(createdId, 801L)
+        vm.deletePlaylist(PlaylistEntity(id = createdId, name = "Favorites"))
+        val waitDelete = System.currentTimeMillis() + 3000L
+        while (vm.playlists.value.any { it.id == createdId } && System.currentTimeMillis() < waitDelete) {
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
+        }
+        assertFalse(vm.playlists.value.any { it.id == createdId })
+        assertNull(vm.mediaState.value.activePlaylistId)
+    }
+
+    @Test
+    fun inSheetSortSubMenuRestoresParentOnBackAndAppliesSortModes() {
+        val vm = newReadyViewModel()
+        vm.navigateTo(S40Screen.MusicSongs)
+
+        val parentOptions = listOf(
+            ContextOption("play", "Play") {},
+            ContextOption("sort", "Sort") {
+                vm.setContextSubMenu(
+                    options = MusicSortMode.entries.map { mode ->
+                        ContextOption("ms_${mode.name}", mode.label) { vm.setMusicSortMode(mode) }
+                    },
+                    initialIdx = 3,
+                    softkeys = Triple("Back", "Select", "Cancel")
+                )
+            }
+        )
+        vm.setContextMenu(parentOptions)
+        assertEquals(2, vm.contextMenu.value.size)
+
+        // Select "Sort" -> stays inside same bottom sheet with Back | Select | Cancel
+        vm.executeContextOption(1)
+        assertEquals(MusicSortMode.entries.size, vm.contextMenu.value.size)
+        assertEquals(Triple("Back", "Select", "Cancel"), vm.contextSoftkeys.value)
+
+        // Left softkey pops back to parent Options menu
+        vm.onKeyPress(S40Key.SOFT_LEFT)
+        assertEquals(listOf("Play", "Sort"), vm.contextMenu.value.map { it.label })
+        assertNull(vm.contextSoftkeys.value)
+
+        // Re-enter Sort sub-menu and apply Artist sort
+        vm.executeContextOption(1)
+        vm.executeContextOption(MusicSortMode.ARTIST.ordinal)
+        assertEquals(MusicSortMode.ARTIST, vm.musicSortMode.value)
+        assertTrue(vm.contextMenu.value.isEmpty())
+
+        // File sort mode updates gallery & image ordering
+        vm.setFileSortMode(FileSortMode.SIZE)
+        assertEquals(FileSortMode.SIZE, vm.fileSortMode.value)
+    }
+
+    @Test
+    fun videosListPayloadUsesThumbnailPathsAndGalleryGridMixesSortedMedia() {
+        val vm = newReadyViewModel()
+        val mediaItems = listOf(
+            FileItemEntity(
+                id = 701L,
+                name = "Rain.mp4",
+                folder = "Videos",
+                mimeType = "video/mp4",
+                sizeKb = 2048,
+                resourceKey = "/tmp/rain.mp4",
+                createdAt = 100L
+            ),
+            FileItemEntity(
+                id = 702L,
+                name = "Sunset.jpg",
+                folder = "Images",
+                mimeType = "image/jpeg",
+                sizeKb = 512,
+                resourceKey = "/tmp/sunset.jpg",
+                createdAt = 300L
+            )
+        )
+        MediaMetadataCache.putTestMeta("/tmp/rain.mp4", MediaTrackMeta(durationMs = 20_000L))
+
+        val videosPayload = buildCppFbExtraPayload(
+            screen = S40Screen.MediaHome,
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = mediaItems,
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone"
+        )!!
+        assertEquals("Videos", videosPayload.headerTitle)
+        assertEquals("Play", videosPayload.softCenter)
+        assertEquals(listOf("Rain.mp4"), videosPayload.rowLabels.toList())
+        assertEquals("00:20, 2.0 MB", videosPayload.rowSubtitles[0])
+        assertEquals("vid:/tmp/rain.mp4", videosPayload.rowIconPaths[0])
+
+        // GalleryHome uses Compose 3-column grid (no C++ framebuffer payload)
+        assertNull(
+            buildCppFbExtraPayload(
+                screen = S40Screen.GalleryHome,
+                settings = S40Settings(),
+                nowMillis = 0L,
+                contacts = emptyList(),
+                messages = emptyList(),
+                events = emptyList(),
+                notes = emptyList(),
+                files = mediaItems,
+                bookmarks = emptyList(),
+                j2meApps = emptyList(),
+                permRecords = emptyList(),
+                dialBuffer = "",
+                media = MediaUiState(),
+                org = OrganizerUiState(),
+                ussdCode = "",
+                textBuf = "",
+                composeRec = "",
+                composeSubj = "",
+                composeAttachmentName = "",
+                composeFocusRec = false,
+                inputModeBadge = "Abc",
+                contactEditDraft = ContactEditDraft(),
+                browserAddressText = "",
+                fileSearchQuery = "",
+                fileMgrHomeRows = emptyList(),
+                fileMgrFolderEntries = emptyList(),
+                activeFileStorage = "Phone"
+            )
+        )
+
+        // Ensure galleryMediaFiles and sortedImageFiles respect fileSortMode
+        vm.setFileSortMode(FileSortMode.NAME)
+        val galleryNames = vm.galleryMediaFiles().map { it.name }
+        assertEquals(galleryNames.sortedWith(String.CASE_INSENSITIVE_ORDER), galleryNames)
+        val imgNames = vm.sortedImageFiles().map { it.name }
+        assertEquals(imgNames.sortedWith(String.CASE_INSENSITIVE_ORDER), imgNames)
     }
 }

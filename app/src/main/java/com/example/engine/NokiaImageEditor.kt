@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -34,12 +36,25 @@ enum class EditorTextPosition(val label: String) {
     fun next(): EditorTextPosition = entries[(ordinal + 1) % entries.size]
 }
 
+enum class EditorFilter(val label: String) {
+    NORMAL("Normal"),
+    BW("B&W"),
+    SEPIA("Sepia"),
+    VIVID("Vivid"),
+    WARM("Warm"),
+    COOL("Cool");
+
+    fun next(): EditorFilter = entries[(ordinal + 1) % entries.size]
+}
+
 enum class EditorTool(val shortLabel: String, val label: String) {
     ROTATE_LEFT("Rot L", "Rotate left 90°"),
     ROTATE_RIGHT("Rot R", "Rotate right 90°"),
     ROTATE_180("180°", "Rotate 180°"),
     FLIP_H("Flip H", "Flip horizontal"),
     FLIP_V("Flip V", "Flip vertical"),
+    FILTER("Filter", "Photo filter"),
+    BRIGHT("Bright", "Brightness"),
     TEXT("Text", "Add / edit text"),
     COLOR("Color", "Text color"),
     POS("Pos", "Text position"),
@@ -50,6 +65,8 @@ data class ImageEditSnapshot(
     val rotationDeg: Int,
     val flipH: Boolean,
     val flipV: Boolean,
+    val filter: EditorFilter = EditorFilter.NORMAL,
+    val brightness: Int = 0,
     val overlayText: String,
     val textColor: EditorTextColor,
     val textPosition: EditorTextPosition
@@ -60,6 +77,8 @@ data class ImageEditState(
     val rotationDeg: Int = 0,
     val flipH: Boolean = false,
     val flipV: Boolean = false,
+    val filter: EditorFilter = EditorFilter.NORMAL,
+    val brightness: Int = 0,
     val overlayText: String = "",
     val textColor: EditorTextColor = EditorTextColor.WHITE,
     val textPosition: EditorTextPosition = EditorTextPosition.BOTTOM,
@@ -68,12 +87,14 @@ data class ImageEditState(
     val undoStack: List<ImageEditSnapshot> = emptyList()
 ) {
     val hasChanges: Boolean
-        get() = rotationDeg != 0 || flipH || flipV || overlayText.isNotBlank()
+        get() = rotationDeg != 0 || flipH || flipV || filter != EditorFilter.NORMAL || brightness != 0 || overlayText.isNotBlank()
 
     fun snapshot(): ImageEditSnapshot = ImageEditSnapshot(
         rotationDeg = rotationDeg,
         flipH = flipH,
         flipV = flipV,
+        filter = filter,
+        brightness = brightness,
         overlayText = overlayText,
         textColor = textColor,
         textPosition = textPosition
@@ -121,6 +142,42 @@ object NokiaImageEditor {
         undoStack = pushUndo(state)
     )
 
+    fun cycleFilter(state: ImageEditState): ImageEditState = state.copy(
+        filter = state.filter.next(),
+        undoStack = pushUndo(state)
+    )
+
+    fun setFilter(state: ImageEditState, filter: EditorFilter): ImageEditState {
+        if (state.filter == filter) return state
+        return state.copy(
+            filter = filter,
+            undoStack = pushUndo(state)
+        )
+    }
+
+    fun cycleBrightness(state: ImageEditState): ImageEditState {
+        val next = when (state.brightness) {
+            0 -> 20
+            20 -> 40
+            40 -> -40
+            -40 -> -20
+            else -> 0
+        }
+        return state.copy(
+            brightness = next,
+            undoStack = pushUndo(state)
+        )
+    }
+
+    fun adjustBrightness(state: ImageEditState, delta: Int): ImageEditState {
+        val clamped = (state.brightness + delta).coerceIn(-40, 40)
+        if (clamped == state.brightness) return state
+        return state.copy(
+            brightness = clamped,
+            undoStack = pushUndo(state)
+        )
+    }
+
     fun setOverlayText(state: ImageEditState, text: String): ImageEditState {
         val cleaned = text.trim().take(80)
         if (cleaned == state.overlayText) return state
@@ -154,6 +211,8 @@ object NokiaImageEditor {
             rotationDeg = 0,
             flipH = false,
             flipV = false,
+            filter = EditorFilter.NORMAL,
+            brightness = 0,
             overlayText = "",
             textColor = EditorTextColor.WHITE,
             textPosition = EditorTextPosition.BOTTOM,
@@ -167,6 +226,8 @@ object NokiaImageEditor {
             rotationDeg = prev.rotationDeg,
             flipH = prev.flipH,
             flipV = prev.flipV,
+            filter = prev.filter,
+            brightness = prev.brightness,
             overlayText = prev.overlayText,
             textColor = prev.textColor,
             textPosition = prev.textPosition,
@@ -174,10 +235,70 @@ object NokiaImageEditor {
         )
     }
 
+    fun colorMatrixArrayFor(filter: EditorFilter, brightness: Int): FloatArray? {
+        val clampedBri = brightness.coerceIn(-40, 40)
+        if (filter == EditorFilter.NORMAL && clampedBri == 0) return null
+        val cm = ColorMatrix()
+        when (filter) {
+            EditorFilter.NORMAL -> Unit
+            EditorFilter.BW -> cm.setSaturation(0f)
+            EditorFilter.SEPIA -> cm.set(
+                floatArrayOf(
+                    0.393f, 0.769f, 0.189f, 0f, 0f,
+                    0.349f, 0.686f, 0.168f, 0f, 0f,
+                    0.272f, 0.534f, 0.131f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.VIVID -> {
+                cm.setSaturation(1.45f)
+                cm.postConcat(
+                    ColorMatrix(
+                        floatArrayOf(
+                            1.08f, 0f, 0f, 0f, -10f,
+                            0f, 1.08f, 0f, 0f, -10f,
+                            0f, 0f, 1.08f, 0f, -10f,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            }
+            EditorFilter.WARM -> cm.set(
+                floatArrayOf(
+                    1.08f, 0f, 0f, 0f, 14f,
+                    0f, 1.02f, 0f, 0f, 4f,
+                    0f, 0f, 0.88f, 0f, -14f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            EditorFilter.COOL -> cm.set(
+                floatArrayOf(
+                    0.90f, 0f, 0f, 0f, -14f,
+                    0f, 1.01f, 0f, 0f, 2f,
+                    0f, 0f, 1.10f, 0f, 16f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        }
+        if (clampedBri != 0) {
+            val b = clampedBri * 1.5f
+            cm.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, b,
+                        0f, 1f, 0f, 0f, b,
+                        0f, 0f, 1f, 0f, b,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        return cm.array.copyOf()
+    }
+
     /**
      * Applies rotation FIRST, then screen-space horizontal/vertical flips,
-     * so "Flip H" always flips left-to-right relative to what the user sees.
-     * Then renders crisp outlined overlay text if provided.
+     * then filter/brightness ColorMatrix, and finally renders crisp outlined overlay text if provided.
      */
     fun renderEditedBitmap(source: Bitmap, state: ImageEditState): Bitmap {
         val matrix = Matrix().apply {
@@ -190,7 +311,19 @@ object NokiaImageEditor {
         val transformed = Bitmap.createBitmap(
             source, 0, 0, source.width, source.height, matrix, true
         )
-        val out = if (transformed.isMutable && transformed.config == Bitmap.Config.ARGB_8888) {
+        val cmArr = colorMatrixArrayFor(state.filter, state.brightness)
+        val out = if (cmArr != null) {
+            val filtered = Bitmap.createBitmap(
+                transformed.width, transformed.height, Bitmap.Config.ARGB_8888
+            )
+            val canvas = Canvas(filtered)
+            val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(ColorMatrix(cmArr))
+            }
+            canvas.drawBitmap(transformed, 0f, 0f, filterPaint)
+            if (transformed !== source && transformed !== filtered) transformed.recycle()
+            filtered
+        } else if (transformed.isMutable && transformed.config == Bitmap.Config.ARGB_8888) {
             transformed
         } else {
             val copy = transformed.copy(Bitmap.Config.ARGB_8888, true)

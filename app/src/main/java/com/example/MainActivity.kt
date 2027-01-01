@@ -30,7 +30,6 @@ import androidx.compose.ui.input.key.type
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.BootCrashManager
 import com.example.model.S40Key
@@ -71,8 +70,6 @@ class MainActivity : ComponentActivity() {
                 val shareReq by viewModel.shareSheetRequest.collectAsStateWithLifecycle()
                 val installOverlay by viewModel.installOverlay.collectAsStateWithLifecycle()
                 val standbyFocus by viewModel.standbyFocusIdx.collectAsStateWithLifecycle()
-                val media by viewModel.mediaState.collectAsStateWithLifecycle()
-                val isVideoFullscreen = media.videoFullscreen && currentScreen is S40Screen.VideoPlayer
                 val focusRequester = remember { FocusRequester() }
                 val canNavigateBack = currentScreen !is S40Screen.Standby ||
                     simPicker != null ||
@@ -95,18 +92,6 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(currentScreen) {
                     suppressSystemIme()
-                }
-
-                LaunchedEffect(isVideoFullscreen) {
-                    runCatching {
-                        val controller = WindowCompat.getInsetsController(window, window.decorView)
-                        if (isVideoFullscreen) {
-                            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                            controller.hide(WindowInsetsCompat.Type.systemBars())
-                        } else {
-                            controller.show(WindowInsetsCompat.Type.systemBars())
-                        }
-                    }
                 }
 
                 var endPowerLongPressTriggered by remember { mutableStateOf(false) }
@@ -170,8 +155,7 @@ class MainActivity : ComponentActivity() {
                         hapticEnabled = settings.hapticFeedback && !settings.batterySaver,
                         longPressMs = settings.a11yLongPressMs,
                         keyRepeatMs = settings.a11yKeyRepeatMs,
-                        allowDisplayTouch = currentScreen is S40Screen.WebBrowserView || currentScreen is S40Screen.VideoPlayer,
-                        isFullscreen = isVideoFullscreen
+                        allowDisplayTouch = currentScreen is S40Screen.WebBrowserView || currentScreen is S40Screen.VideoPlayer
                     ) {
                         S40DisplayHost(vm = viewModel)
                     }

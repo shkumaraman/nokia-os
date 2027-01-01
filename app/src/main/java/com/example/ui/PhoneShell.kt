@@ -82,143 +82,131 @@ fun NokiaPhoneShell(
     longPressMs: Long = 420L,
     keyRepeatMs: Long = 140L,
     allowDisplayTouch: Boolean = false,
-    isFullscreen: Boolean = false,
     screenContent: @Composable () -> Unit
 ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(if (isFullscreen) Color.Black else Color(0xFF0A0C10))
+            .background(Color(0xFF0A0C10))
     ) {
         val hostDensity = LocalDensity.current
         val keypadAreaHeight = (maxHeight * 0.42f).coerceIn(236.dp, 372.dp)
         val navHeight = (keypadAreaHeight * 0.34f).coerceIn(92.dp, 130.dp)
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Upper dark glossy glass bezel containing earpiece, NOKIA wordmark, and 4:5 (or edge-to-edge fullscreen) display
+            // Upper dark glossy glass bezel containing earpiece, NOKIA wordmark, and 4:5 display
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .background(
-                        if (isFullscreen) {
-                            Brush.verticalGradient(listOf(Color.Black, Color.Black))
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF14181F),
-                                    Color(0xFF0A0C10),
-                                    Color(0xFF090B0E)
-                                )
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF14181F),
+                                Color(0xFF0A0C10),
+                                Color(0xFF090B0E)
                             )
-                        }
+                        )
                     )
-                    .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding().padding(horizontal = 12.dp)),
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!isFullscreen) {
-                    Spacer(Modifier.height(8.dp))
-                    // Authentic Nokia 112 recessed earpiece speaker slot + top hardware torch LED
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Spacer(Modifier.width(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(58.dp)
-                                .height(7.5.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF040507))
-                                .border(
-                                    width = 0.9.dp,
-                                    brush = Brush.verticalGradient(
-                                        listOf(Color(0xFF8C96A5).copy(alpha = 0.55f), Color.White.copy(alpha = 0.14f))
-                                    ),
-                                    shape = RoundedCornerShape(4.dp)
+                Spacer(Modifier.height(8.dp))
+                // Authentic Nokia 112 recessed earpiece speaker slot + top hardware torch LED
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(58.dp)
+                            .height(7.5.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFF040507))
+                            .border(
+                                width = 0.9.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(Color(0xFF8C96A5).copy(alpha = 0.55f), Color.White.copy(alpha = 0.14f))
                                 ),
-                            contentAlignment = Alignment.Center
+                                shape = RoundedCornerShape(4.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                repeat(7) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(2.2.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF39424E))
-                                    )
-                                }
+                            repeat(7) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(2.2.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF39424E))
+                                )
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .testTag("hardware_torch_led")
-                                .semantics {
-                                    contentDescription = if (torchOn) "Flashlight LED on" else "Flashlight LED off"
-                                }
-                                .clip(CircleShape)
-                                .background(
-                                    if (torchOn) Color(0xFFFFF59D) else Color(0xFF171B22)
-                                )
-                                .border(
-                                    width = if (torchOn) 1.5.dp else 0.7.dp,
-                                    color = if (torchOn) Color(0xFFFFEE58) else Color.White.copy(alpha = 0.16f),
-                                    shape = CircleShape
-                                )
-                        )
                     }
-                    Spacer(Modifier.height(7.dp))
-                    // Flat silver NOKIA wordmark above the LCD (matches Nokia 112 hardware)
-                    Text(
-                        text = "NOKIA",
-                        fontFamily = S40Sans,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        letterSpacing = 4.6.sp,
-                        color = Color(0xFFDDE3EB).copy(alpha = 0.90f)
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .testTag("hardware_torch_led")
+                            .semantics {
+                                contentDescription = if (torchOn) "Flashlight LED on" else "Flashlight LED off"
+                            }
+                            .clip(CircleShape)
+                            .background(
+                                if (torchOn) Color(0xFFFFF59D) else Color(0xFF171B22)
+                            )
+                            .border(
+                                width = if (torchOn) 1.5.dp else 0.7.dp,
+                                color = if (torchOn) Color(0xFFFFEE58) else Color.White.copy(alpha = 0.16f),
+                                shape = CircleShape
+                            )
                     )
-                    Spacer(Modifier.height(8.dp))
                 }
+                Spacer(Modifier.height(7.dp))
+                // Flat silver NOKIA wordmark above the LCD (matches Nokia 112 hardware)
+                Text(
+                    text = "NOKIA",
+                    fontFamily = S40Sans,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    letterSpacing = 4.6.sp,
+                    color = Color(0xFFDDE3EB).copy(alpha = 0.90f)
+                )
+                Spacer(Modifier.height(8.dp))
 
-                // Exact Nokia 112 128×160 (4:5 aspect ratio) TFT display window OR full-device cinema screen
+                // Exact Nokia 112 128×160 (4:5 aspect ratio) TFT display window
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = if (isFullscreen) 0.dp else 12.dp),
+                        .padding(bottom = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     val widthFromHeight = maxHeight * (128f / 160f)
                     val lcdWidth = minOf(maxWidth, widthFromHeight)
                     val lcdHeight = lcdWidth * (160f / 128f)
-                    val lcdScale = if (isFullscreen) 1f else (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
+                    val lcdScale = (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
                     val safeOsFontScale = hostDensity.fontScale.coerceIn(0.94f, 1.10f)
-                    val screenFrameModifier = if (isFullscreen) {
-                        Modifier
-                            .fillMaxSize()
-                            .background(Color.Black)
-                    } else {
-                        Modifier
-                            .width(lcdWidth)
-                            .height(lcdHeight)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black)
-                            .border(
-                                width = 1.2.dp,
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFFB8C2D1).copy(alpha = 0.42f),
-                                        Color.White.copy(alpha = 0.14f),
-                                        Color(0xFF6B7787).copy(alpha = 0.34f)
-                                    )
-                                ),
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                    }
+                    val screenFrameModifier = Modifier
+                        .width(lcdWidth)
+                        .height(lcdHeight)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black)
+                        .border(
+                            width = 1.2.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFFB8C2D1).copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.14f),
+                                    Color(0xFF6B7787).copy(alpha = 0.34f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(6.dp)
+                        )
                     Box(modifier = screenFrameModifier) {
                         CompositionLocalProvider(
                             LocalDensity provides Density(
@@ -229,7 +217,7 @@ fun NokiaPhoneShell(
                             screenContent()
                         }
                         // Hard touch shield on classic Nokia OS screens; disabled in Browser & Video Player
-                        if (!allowDisplayTouch && !isFullscreen) {
+                        if (!allowDisplayTouch) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -247,8 +235,7 @@ fun NokiaPhoneShell(
                 }
             }
 
-            if (!isFullscreen) {
-                // Brushed-silver metallic chamfer seam dividing glossy bezel and keypad deck
+            // Brushed-silver metallic chamfer seam dividing glossy bezel and keypad deck
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -317,7 +304,6 @@ fun NokiaPhoneShell(
                     )
                     }
                 }
-            }
         }
     }
 }

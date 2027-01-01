@@ -244,6 +244,7 @@ class MainMenuAndOrganizerAuditTest {
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
         vm.skipBoot()
         vm.navigateTo(S40Screen.MessageCompose("EMAIL"))
+        vm.onKeyPress(S40Key.DPAD_UP) // focus Subject field
         vm.onKeyPress(S40Key.DPAD_UP) // focus To field
         vm.onKeyPress(S40Key.NUM_2)   // 'a' in multi-tap on EMAIL recipient
         vm.onKeyPress(S40Key.STAR)    // '@'

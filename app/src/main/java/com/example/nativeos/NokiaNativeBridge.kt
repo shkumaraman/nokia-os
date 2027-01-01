@@ -310,7 +310,8 @@ object NokiaNativeBridge {
         j2meBitmap: Bitmap?,
         rowIcons: IntArray?,
         rowBarPercents: IntArray?,
-        wallpaperBitmap: Bitmap?
+        wallpaperBitmap: Bitmap?,
+        rowSubtitles: Array<String>?
     ): Boolean
 
     private external fun nativePermSupportsOneTime(permId: Int): Boolean
@@ -557,6 +558,9 @@ object NokiaNativeBridge {
     private external fun nativeMusicAdjustVolume(delta: Int): Int
     private external fun nativeMusicSetVolume(percent: Int): Int
     private external fun nativeMusicToggleRepeat(): Boolean
+    private external fun nativeMusicSetRepeatMode(mode: Int)
+    private external fun nativeMusicCycleRepeatMode(): Int
+    private external fun nativeMusicRepeatMode(): Int
     private external fun nativeMusicToggleShuffle(): Boolean
     private external fun nativeMusicSyncState(stateId: Int, positionMs: Long, durationMs: Long, error: String)
     private external fun nativeVideoSetPlaylist(
@@ -571,6 +575,7 @@ object NokiaNativeBridge {
     private external fun nativeVideoPause(): Boolean
     private external fun nativeVideoStop()
     private external fun nativeVideoSeekBy(deltaMs: Long): Long
+    private external fun nativeVideoStep(delta: Int): Int
     private external fun nativeVideoAdjustVolume(delta: Int): Int
     private external fun nativeVideoSetVolume(percent: Int): Int
     private external fun nativeVideoToggleMute(): Boolean
@@ -601,9 +606,10 @@ object NokiaNativeBridge {
     private var jvmMusicIndex: Int = 0
     private var jvmMusicActiveId: Long = 0L
     private var jvmMusicVolume: Int = 80
-    private var jvmMusicRepeat: Boolean = false
+    private var jvmMusicRepeatMode: Int = 0
     private var jvmMusicShuffle: Boolean = false
     private var jvmVideoTracks: List<MediaTrack> = emptyList()
+    private var jvmVideoIndex: Int = 0
     private var jvmVideoVolume: Int = 85
     private var jvmVideoMuted: Boolean = false
     private var jvmAlertExtreme: Boolean = true
@@ -2919,6 +2925,7 @@ object NokiaNativeBridge {
         }
         return when (rawId.trim().lowercase(java.util.Locale.US)) {
             "silent" -> NativeProfileDefaults("Nokia Tune", "Silent", 0, false, "Silent", 0, false)
+            "vibration" -> NativeProfileDefaults("Nokia Tune", "Silent", 0, true, "Silent", 0, false)
             "meeting" -> NativeProfileDefaults("Nokia Tune", "Beep once", 1, true, "Beep", 0, false)
             "outdoor" -> NativeProfileDefaults("Nokia Tune", "Ringing", 5, true, "Message 1", 3, true)
             "pager" -> NativeProfileDefaults("Nokia Tune", "Silent", 0, true, "Beep", 0, true)
@@ -2933,7 +2940,7 @@ object NokiaNativeBridge {
         return when (mode) {
             0 -> 1
             1 -> 2
-            2 -> 3
+            2 -> 4
             3 -> 4
             else -> 0
         }
@@ -3926,8 +3933,10 @@ object NokiaNativeBridge {
                 com.example.model.S40Key.SELECT -> MediaKeyAction.TOGGLE_PLAY_PAUSE
                 com.example.model.S40Key.SOFT_LEFT -> MediaKeyAction.OPEN_OPTIONS
                 com.example.model.S40Key.SOFT_RIGHT -> MediaKeyAction.BACK
-                com.example.model.S40Key.DPAD_LEFT, com.example.model.S40Key.NUM_4 -> MediaKeyAction.SEEK_BACK
-                com.example.model.S40Key.DPAD_RIGHT, com.example.model.S40Key.NUM_6 -> MediaKeyAction.SEEK_FORWARD
+                com.example.model.S40Key.DPAD_LEFT -> MediaKeyAction.PREV_ITEM
+                com.example.model.S40Key.DPAD_RIGHT -> MediaKeyAction.NEXT_ITEM
+                com.example.model.S40Key.NUM_4 -> MediaKeyAction.SEEK_BACK
+                com.example.model.S40Key.NUM_6 -> MediaKeyAction.SEEK_FORWARD
                 com.example.model.S40Key.DPAD_UP -> MediaKeyAction.VOLUME_UP
                 com.example.model.S40Key.DPAD_DOWN -> MediaKeyAction.VOLUME_DOWN
                 com.example.model.S40Key.STAR -> MediaKeyAction.TOGGLE_MUTE
@@ -3986,9 +3995,10 @@ object NokiaNativeBridge {
         if (count == 0) return -1
         val cur = jvmMusicIndex.coerceIn(0, count - 1)
         val next = when {
+            jvmMusicRepeatMode == 2 -> cur
             jvmMusicShuffle && count > 1 -> (cur + 1 + ((seed and 0x7FFF_FFFFL) % (count - 1)).toInt()) % count
             cur + 1 < count -> cur + 1
-            jvmMusicRepeat -> 0
+            jvmMusicRepeatMode == 1 -> 0
             else -> -1
         }
         if (next >= 0) {
@@ -4009,9 +4019,29 @@ object NokiaNativeBridge {
     }
 
     fun musicToggleRepeat(): Boolean {
-        jvmMusicRepeat = !jvmMusicRepeat
-        return if (nativeLoaded) nativeMusicToggleRepeat().also { jvmMusicRepeat = it } else jvmMusicRepeat
+        jvmMusicRepeatMode = if (jvmMusicRepeatMode == 0) 1 else 0
+        return if (nativeLoaded) {
+            val enabled = nativeMusicToggleRepeat()
+            jvmMusicRepeatMode = nativeMusicRepeatMode()
+            enabled
+        } else jvmMusicRepeatMode != 0
     }
+
+    fun musicSetRepeatMode(mode: Int) {
+        val norm = mode.coerceIn(0, 2)
+        jvmMusicRepeatMode = norm
+        if (nativeLoaded) nativeMusicSetRepeatMode(norm)
+    }
+
+    fun musicCycleRepeatMode(): Int {
+        jvmMusicRepeatMode = (jvmMusicRepeatMode + 1) % 3
+        return if (nativeLoaded) {
+            nativeMusicCycleRepeatMode().also { jvmMusicRepeatMode = it }
+        } else jvmMusicRepeatMode
+    }
+
+    fun musicRepeatMode(): Int =
+        if (nativeLoaded) nativeMusicRepeatMode().also { jvmMusicRepeatMode = it } else jvmMusicRepeatMode
 
     fun musicToggleShuffle(): Boolean {
         jvmMusicShuffle = !jvmMusicShuffle
@@ -4024,6 +4054,7 @@ object NokiaNativeBridge {
 
     fun videoSetPlaylist(tracks: List<MediaTrack>) {
         jvmVideoTracks = tracks
+        jvmVideoIndex = if (tracks.isEmpty()) 0 else jvmVideoIndex.coerceIn(0, tracks.lastIndex)
         if (nativeLoaded) {
             nativeVideoSetPlaylist(
                 LongArray(tracks.size) { tracks[it].id },
@@ -4035,13 +4066,21 @@ object NokiaNativeBridge {
         }
     }
 
-    fun videoOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean =
-        if (nativeLoaded) nativeVideoOpen(fileId, path, name, indexInList) else path.isNotEmpty()
+    fun videoOpen(fileId: Long, path: String, name: String, indexInList: Int): Boolean {
+        jvmVideoIndex = indexInList.coerceAtLeast(0)
+        return if (nativeLoaded) nativeVideoOpen(fileId, path, name, indexInList) else path.isNotEmpty()
+    }
 
     fun videoPlay(): Boolean = if (nativeLoaded) nativeVideoPlay() else true
     fun videoPause(): Boolean = if (nativeLoaded) nativeVideoPause() else true
     fun videoStop() { if (nativeLoaded) nativeVideoStop() }
     fun videoSeekBy(deltaMs: Long): Long = if (nativeLoaded) nativeVideoSeekBy(deltaMs) else 0L
+
+    fun videoStep(delta: Int): Int {
+        val count = jvmVideoTracks.size
+        jvmVideoIndex = if (count == 0) 0 else (((jvmVideoIndex + delta) % count) + count) % count
+        return if (nativeLoaded) nativeVideoStep(delta).also { if (it >= 0) jvmVideoIndex = it } else if (count == 0) -1 else jvmVideoIndex
+    }
 
     fun videoAdjustVolume(delta: Int): Int {
         jvmVideoVolume = (jvmVideoVolume + delta).coerceIn(0, 100)
@@ -4064,7 +4103,7 @@ object NokiaNativeBridge {
     }
 
     fun musicResetSessionDefaults() {
-        jvmMusicRepeat = false
+        jvmMusicRepeatMode = 0
         jvmMusicShuffle = false
         jvmMusicVolume = 80
         jvmVideoVolume = 85
@@ -4072,6 +4111,7 @@ object NokiaNativeBridge {
         if (nativeLoaded) {
             nativeMusicStop()
             nativeVideoStop()
+            nativeMusicSetRepeatMode(0)
             nativeMusicSetVolume(80)
             nativeVideoSetVolume(85)
         }
@@ -4193,7 +4233,6 @@ object NokiaNativeBridge {
         "accessibility_settings",
         "emergency_alerts_settings",
         "permission_manager",
-        "software_update",
         "memory_status",
         "device_info",
         "restore_factory"
@@ -4307,7 +4346,7 @@ object NokiaNativeBridge {
         "emergency_alerts_settings", "accessibility_settings", "enhancements_settings" ->
             UiSoftkeys("Select", "Toggle", "Back")
         "theme_picker", "wallpaper_picker" -> UiSoftkeys("Options", "Apply", "Back")
-        "device_info", "contact_memory", "positioning_log" -> UiSoftkeys("OK", "", "Back")
+        "device_info", "contact_memory", "positioning_log" -> UiSoftkeys("", "", "Back")
         "contacts_list", "contact_groups" -> UiSoftkeys("Options", "View", "Back")
         "contact_detail", "voice_mailbox" -> UiSoftkeys("Options", "Call", "Back")
         "speed_dial" -> UiSoftkeys("Assign", "Assign", "Back")
@@ -4344,7 +4383,7 @@ object NokiaNativeBridge {
         "countdown_timer", "stopwatch" -> UiSoftkeys("Options", "Start", "Back")
         "j2me_runner" -> UiSoftkeys("Options", "Action", "Pause")
         "j2me_installer" -> UiSoftkeys("Options", "Install", "Back")
-        "j2me_compat_report", "browser_page_info" -> UiSoftkeys("OK", "", "Back")
+        "j2me_compat_report", "browser_page_info" -> UiSoftkeys("", "", "Back")
         "app_permission_detail" -> UiSoftkeys("Options", "Change", "Back")
         "browser_address_bar" -> UiSoftkeys("Options", "Go", "Back")
         "browser_settings" -> UiSoftkeys("Select", "Toggle", "Back")
@@ -5015,7 +5054,8 @@ object NokiaNativeBridge {
         j2meBitmap: Bitmap? = null,
         rowIcons: IntArray? = null,
         rowBarPercents: IntArray? = null,
-        wallpaperBitmap: Bitmap? = null
+        wallpaperBitmap: Bitmap? = null,
+        rowSubtitles: Array<String>? = null
     ): Boolean {
         if (!nativeLoaded) return false
         return nativeUiRenderFramebuffer(
@@ -5058,7 +5098,8 @@ object NokiaNativeBridge {
             j2meBitmap,
             rowIcons,
             rowBarPercents,
-            wallpaperBitmap
+            wallpaperBitmap,
+            rowSubtitles
         )
     }
 }

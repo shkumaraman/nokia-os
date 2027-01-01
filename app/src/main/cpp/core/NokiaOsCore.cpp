@@ -539,6 +539,21 @@ bool NokiaOsCore::musicToggleRepeat() {
     return mediaService_.toggleRepeat();
 }
 
+void NokiaOsCore::musicSetRepeatMode(int32_t mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    mediaService_.setRepeatMode(mode);
+}
+
+int32_t NokiaOsCore::musicCycleRepeatMode() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.cycleRepeatMode();
+}
+
+int32_t NokiaOsCore::musicRepeatMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mediaService_.repeatMode();
+}
+
 void NokiaOsCore::musicSetShuffle(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     mediaService_.setShuffle(enabled);

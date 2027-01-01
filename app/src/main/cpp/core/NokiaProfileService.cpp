@@ -10,7 +10,7 @@ std::string NokiaProfileService::normalizeProfileId(const std::string& rawId) {
         if (std::isspace(ch)) continue;
         out.push_back(static_cast<char>(std::tolower(ch)));
     }
-    if (out == "silent" || out == "meeting" || out == "outdoor" || out == "pager") {
+    if (out == "silent" || out == "vibration" || out == "meeting" || out == "outdoor" || out == "pager") {
         return out;
     }
     return "general";
@@ -20,6 +20,9 @@ NokiaProfileDefaults NokiaProfileService::defaultsFor(const std::string& rawId) 
     const std::string id = normalizeProfileId(rawId);
     if (id == "silent") {
         return { "silent", "Silent", "Nokia Tune", "Silent", 0, false, "Silent", 0, false };
+    }
+    if (id == "vibration") {
+        return { "vibration", "Vibration", "Nokia Tune", "Silent", 0, true, "Silent", 0, false };
     }
     if (id == "meeting") {
         return { "meeting", "Meeting", "Nokia Tune", "Beep once", 1, true, "Beep", 0, false };

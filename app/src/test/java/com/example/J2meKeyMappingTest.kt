@@ -114,7 +114,7 @@ class J2meKeyMappingTest {
     fun backButton_blocksNavigationUnderInstallingOverlay() {
         val app = RuntimeEnvironment.getApplication()
         val vm = S40ViewModel(app)
-        vm.navigateTo(S40Screen.FileManagerHome)
+        vm.navigateTo(S40Screen.FileManagerHome())
         vm.installCustomJad("Test Game", "Nokia", "1.0", "MIDlet-Name: Test Game")
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertNotNull(vm.installOverlay.value)

@@ -2880,6 +2880,21 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeMusicToggleRepeat(JNIEnv* /* e
     return osCore().musicToggleRepeat() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicSetRepeatMode(JNIEnv* /* env */, jobject /* thiz */, jint mode) {
+    osCore().musicSetRepeatMode(static_cast<int32_t>(mode));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicCycleRepeatMode(JNIEnv* /* env */, jobject /* thiz */) {
+    return static_cast<jint>(osCore().musicCycleRepeatMode());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeMusicRepeatMode(JNIEnv* /* env */, jobject /* thiz */) {
+    return static_cast<jint>(osCore().musicRepeatMode());
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeMusicToggleShuffle(JNIEnv* /* env */, jobject /* thiz */) {
     return osCore().musicToggleShuffle() ? JNI_TRUE : JNI_FALSE;
@@ -2932,6 +2947,11 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeVideoStop(JNIEnv* /* env */, j
 JNIEXPORT jlong JNICALL
 Java_com_example_nativeos_NokiaNativeBridge_nativeVideoSeekBy(JNIEnv* /* env */, jobject /* thiz */, jlong deltaMs) {
     return static_cast<jlong>(osCore().videoSeekBy(static_cast<int64_t>(deltaMs)));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeVideoStep(JNIEnv* /* env */, jobject /* thiz */, jint delta) {
+    return static_cast<jint>(osCore().videoStep(static_cast<int32_t>(delta)));
 }
 
 JNIEXPORT jint JNICALL
@@ -3653,7 +3673,8 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     jobject j2meBitmap,
     jintArray rowIcons,
     jintArray rowBarPercents,
-    jobject wallpaperBitmap
+    jobject wallpaperBitmap,
+    jobjectArray rowSubtitles
 ) {
     if (bitmap == nullptr) return JNI_FALSE;
     AndroidBitmapInfo info{};
@@ -3696,6 +3717,7 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
     state.showMainMenuIcons = (showMainMenuIcons == JNI_TRUE);
     state.rowLabels = fromJStringArray(env, rowLabels);
     state.rowValues = fromJStringArray(env, rowValues);
+    state.rowSubtitles = fromJStringArray(env, rowSubtitles);
     if (rowIcons != nullptr) {
         const jsize len = env->GetArrayLength(rowIcons);
         if (len > 0) {
@@ -3730,7 +3752,8 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeUiRenderFramebuffer(
             state.calSelectedDay = static_cast<int32_t>(buf[4]);
             state.calTodayDay = static_cast<int32_t>(buf[5]);
             state.calEventMask = static_cast<uint32_t>(buf[6]);
-            // buf[7] reserved (previously j2meNativeDemo)
+            state.showChevrons = ((buf[7] & 1) != 0);
+            state.stackedForm = ((buf[7] & 2) != 0);
             state.j2meScaleMode = static_cast<int32_t>(buf[8]);
             state.j2meTargetW = static_cast<int32_t>(buf[9]);
             state.j2meTargetH = static_cast<int32_t>(buf[10]);

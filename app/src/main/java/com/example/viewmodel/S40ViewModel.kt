@@ -41,8 +41,11 @@ import com.example.data.MessageEntity
 import com.example.data.NoteEntity
 import com.example.data.PermissionLogEntity
 import com.example.data.PermissionRecordEntity
+import com.example.data.PlaylistEntity
+import com.example.data.PlaylistTrackEntity
 import com.example.data.S40Database
 import com.example.data.S40Repository
+import com.example.engine.MediaMetadataCache
 import com.example.engine.BootCrashManager
 import com.example.engine.DeviceSimStatus
 import com.example.engine.EditorTool
@@ -105,11 +108,20 @@ enum class FileSortMode(val label: String) {
     SIZE("Size")
 }
 
+enum class MusicSortMode(val label: String) {
+    NAME("Name"),
+    DATE("Date"),
+    SIZE("Size"),
+    ARTIST("Artist")
+}
+
 data class MediaUiState(
     val isPlaying: Boolean = false,
     val trackIdx: Int = 0,
     val repeatOn: Boolean = false,
+    val repeatMode: Int = 0, // 0 = Off, 1 = All, 2 = One
     val shuffleOn: Boolean = false,
+    val activePlaylistId: Long? = null,
     val equalizerPreset: String = "Normal",
     val stereoWidening: Boolean = true,
     val fmPlaying: Boolean = false,
@@ -127,6 +139,9 @@ data class MediaUiState(
         val radioHwFreqKhz: Int = 98300,
         val radioHwPlaying: Boolean = false,
         val radioHwSignal: Int = 0,
+        val radioHwSeeking: Boolean = false,
+        val radioHwSeekDir: Int = 0,
+        val radioHwSeekProgress: Int = -1,
         val radioHeadsetPlugged: Boolean = false,
         val recordingVoice: Boolean = false,
     val recordingSeconds: Int = 0,
@@ -160,8 +175,7 @@ data class MediaUiState(
     val videoDurationMs: Int = 0,
     val videoVolumePercent: Int = 80,
     val videoMuted: Boolean = false,
-    val videoFullscreen: Boolean = false,
-    val videoFillMode: Boolean = false
+    val videoLandscape: Boolean = false
 )
 
 data class SlideshowState(
@@ -174,12 +188,36 @@ data class SlideshowState(
 data class ContactEditDraft(
     val id: Long? = null,
     val name: String = "",
-    val phone: String = "",
+    val numbers: List<com.example.data.ContactPhoneEntry> = listOf(com.example.data.ContactPhoneEntry("Mobile", "")),
     val email: String = "",
-    val group: String = "Friends",
+    val group: String = "None",
     val storage: String = "Phone",
-    val focusedField: Int = 0
-)
+    val focusedField: Int = 0,
+    val initialSignature: String = ""
+) {
+    val canAddNumber: Boolean
+        get() = numbers.size < com.example.data.ContactPhoneUtils.maxNumbersForStorage(storage)
+
+    val addNumberRowIndex: Int get() = if (canAddNumber) 1 + numbers.size else -1
+    val emailRowIndex: Int get() = 1 + numbers.size + (if (canAddNumber) 1 else 0)
+    val groupRowIndex: Int get() = emailRowIndex + 1
+    val storageRowIndex: Int get() = emailRowIndex + 2
+    val totalRows: Int get() = storageRowIndex + 1
+
+    fun numberIndexForRow(row: Int): Int? =
+        if (row in 1..numbers.size) row - 1 else null
+
+    fun signature(): String = listOf(
+        name.trim(),
+        numbers.filter { it.number.isNotBlank() }.joinToString(",") { "${it.type}:${it.number.trim()}" },
+        email.trim(),
+        group,
+        storage
+    ).joinToString("|")
+
+    val isDirty: Boolean
+        get() = signature() != initialSignature
+}
 
 data class ProgressOverlayState(
     val title: String,
@@ -278,6 +316,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         repository.permissionRecords.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val permissionLogs: StateFlow<List<PermissionLogEntity>> =
         repository.permissionLogs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val playlists: StateFlow<List<PlaylistEntity>> =
+        repository.playlists.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val playlistTracks: StateFlow<List<PlaylistTrackEntity>> =
+        repository.playlistTracks.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val j2meSnapshot: StateFlow<J2meCanvasSnapshot> = j2meRuntime.snapshot
     val j2meVmFrameBitmap: StateFlow<android.graphics.Bitmap?> = j2meRuntime.vmFrameBitmap
     val j2meVmUiState: StateFlow<com.example.j2me.MidletUiSnapshot> = j2meRuntime.vmUiState
@@ -332,6 +374,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val contextMenu: StateFlow<List<ContextOption>> = _contextMenu.asStateFlow()
     private val _contextMenuIdx = MutableStateFlow(0)
     val contextMenuIdx: StateFlow<Int> = _contextMenuIdx.asStateFlow()
+    private val _contextMenuParent = MutableStateFlow<Pair<List<ContextOption>, Int>?>(null)
+    val contextMenuHasParent: StateFlow<Boolean> = _contextMenuParent
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    private val _contextSoftkeys = MutableStateFlow<Triple<String, String, String>?>(null)
+    val contextSoftkeys: StateFlow<Triple<String, String, String>?> = _contextSoftkeys.asStateFlow()
+    private var pendingContextParent: Pair<List<ContextOption>, Int>? = null
 
     private val _dialog = MutableStateFlow<S40Dialog?>(null)
     val dialog: StateFlow<S40Dialog?> = _dialog.asStateFlow()
@@ -524,7 +573,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val path: String,
         val name: String,
         val mimeType: String,
-        val sizeKb: Int
+        val sizeKb: Int,
+        val compressed: Boolean = false
     )
 
     private val _textBuffer = MutableStateFlow("")
@@ -535,10 +585,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     val composeSubject: StateFlow<String> = _composeSubject.asStateFlow()
     private val _composeAttachment = MutableStateFlow<ComposeAttachment?>(null)
     val composeAttachment: StateFlow<ComposeAttachment?> = _composeAttachment.asStateFlow()
+    private val _composeAttachments = MutableStateFlow<List<ComposeAttachment>>(emptyList())
+    val composeAttachments: StateFlow<List<ComposeAttachment>> = _composeAttachments.asStateFlow()
     private val _composeEditDraftId = MutableStateFlow<Long?>(null)
     val composeEditDraftId: StateFlow<Long?> = _composeEditDraftId.asStateFlow()
     private val _composeFocusRecipient = MutableStateFlow(false)
     val composeFocusRecipient: StateFlow<Boolean> = _composeFocusRecipient.asStateFlow()
+    private val _composeFocusRow = MutableStateFlow(1)
+    val composeFocusRow: StateFlow<Int> = _composeFocusRow.asStateFlow()
+    private val _composeForcedMms = MutableStateFlow(false)
+    val composeForcedMms: StateFlow<Boolean> = _composeForcedMms.asStateFlow()
+    private val _composeFilePickerActive = MutableStateFlow(false)
+    val composeFilePickerActive: StateFlow<Boolean> = _composeFilePickerActive.asStateFlow()
+    private var isSendingMessage: Boolean = false
     private val _inputMode = MutableStateFlow(TextInputMode.ABC_TITLE)
     val inputMode: StateFlow<TextInputMode> = _inputMode.asStateFlow()
     private val _t9Digits = MutableStateFlow("")
@@ -548,9 +607,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private val _t9CandidateIdx = MutableStateFlow(0)
     val t9CandidateIdx: StateFlow<Int> = _t9CandidateIdx.asStateFlow()
 
-    // File Manager sort, filter & OS clipboard state
+    // File Manager & Music sort, filter & OS clipboard state
     private val _fileSortMode = MutableStateFlow(FileSortMode.DATE)
     val fileSortMode: StateFlow<FileSortMode> = _fileSortMode.asStateFlow()
+    private val _musicSortMode = MutableStateFlow(MusicSortMode.NAME)
+    val musicSortMode: StateFlow<MusicSortMode> = _musicSortMode.asStateFlow()
     private val _fileSearchQuery = MutableStateFlow("")
     val fileSearchQuery: StateFlow<String> = _fileSearchQuery.asStateFlow()
     private val _fileClipboard = MutableStateFlow(NokiaNativeBridge.FileClipboardState())
@@ -770,12 +831,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
 
                 // Voice/video recorder timer
-                val media = _mediaState.value
-                if (media.recordingVoice) {
-                    _mediaState.value = media.copy(recordingSeconds = media.recordingSeconds + 1)
+                if (_mediaState.value.recordingVoice) {
+                    val m = _mediaState.value
+                    _mediaState.value = m.copy(recordingSeconds = m.recordingSeconds + 1)
                 }
-                if (media.videoRecording) {
-                    _mediaState.value = media.copy(videoSeconds = media.videoSeconds + 1)
+                if (_mediaState.value.videoRecording) {
+                    val m = _mediaState.value
+                    _mediaState.value = m.copy(videoSeconds = m.videoSeconds + 1)
                 }
 
                 // Countdown timer
@@ -805,7 +867,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 val curScreen = currentScreen.value
                 val isMediaActive = curScreen is S40Screen.CameraApp ||
                     curScreen is S40Screen.VideoRecorder ||
-                    (curScreen is S40Screen.VideoPlayer && media.videoPlaying) ||
+                    (curScreen is S40Screen.VideoPlayer && _mediaState.value.videoPlaying) ||
                     (curScreen is S40Screen.Slideshow && _slideshowState.value.isPlaying)
                 val canSleepIdle = _bootState.value == S40BootState.STANDBY &&
                     !isMediaActive &&
@@ -1757,6 +1819,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun navigateTo(screen: S40Screen) {
         _contextMenu.value = emptyList()
         _contextMenuIdx.value = 0
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         val curDepth = _backstack.value.lastIndex.coerceAtLeast(0)
         while (_selectionHistory.size <= curDepth) _selectionHistory.add(0)
         _selectionHistory[curDepth] = _selectedIndex.value
@@ -1775,40 +1839,57 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
         if (screen is S40Screen.MessageCompose) {
             val initType = screen.type.uppercase(Locale.US)
+            val decodedAtts = com.example.data.MessageMetaUtils.decodeAttachments(
+                json = screen.initialAttachmentsJson,
+                fallbackPath = screen.initialAttachmentPath,
+                fallbackName = screen.initialAttachmentName,
+                fallbackMime = screen.initialAttachmentMime,
+                fallbackSizeKb = screen.initialAttachmentSizeKb
+            ).map {
+                ComposeAttachment(it.path, it.name, it.mimeType, it.sizeKb, it.compressed)
+            }
+            val effInitType = if (initType == "SMS" && (decodedAtts.isNotEmpty() || screen.initialSubject.isNotBlank())) "MMS" else initType
             val initMax = com.example.engine.SmsMmsUtils.maxBodyCharsForType(
-                if (initType == "SMS" && (screen.initialAttachmentName.isNotBlank() || screen.initialSubject.isNotBlank())) "MMS" else initType,
+                effInitType,
                 screen.initialBody,
                 settings.value.smsCharacterSupport
             )
+            recipientEditor.setMaxLength(null)
             bodyEditor.setMaxLength(initMax)
             recipientEditor.setText(screen.initialRecipient, recordUndo = false)
             bodyEditor.setText(screen.initialBody, recordUndo = false)
             syncEditorStates()
             _composeSubject.value = screen.initialSubject.take(
-                com.example.engine.SmsMmsUtils.maxSubjectCharsForType(
-                    if (initType == "SMS" && (screen.initialAttachmentName.isNotBlank() || screen.initialSubject.isNotBlank())) "MMS" else initType
-                )
+                com.example.engine.SmsMmsUtils.maxSubjectCharsForType(effInitType)
             )
             _composeEditDraftId.value = screen.editDraftId
-            _composeAttachment.value = if (
-                screen.initialAttachmentName.isNotBlank() || screen.initialAttachmentPath.isNotBlank()
-            ) {
-                ComposeAttachment(
-                    path = screen.initialAttachmentPath,
-                    name = screen.initialAttachmentName.ifBlank { File(screen.initialAttachmentPath).name },
-                    mimeType = screen.initialAttachmentMime.ifBlank { "application/octet-stream" },
-                    sizeKb = screen.initialAttachmentSizeKb.coerceAtLeast(1)
-                )
-            } else {
-                null
-            }
+            _composeAttachments.value = decodedAtts
+            _composeAttachment.value = decodedAtts.firstOrNull()
+            _composeForcedMms.value = (initType == "MMS")
+            val bodyIdx = if (effInitType == "MMS" || effInitType == "EMAIL") 2 else 1
+            _composeFocusRow.value = bodyIdx
             _composeFocusRecipient.value = false
+            _composeFilePickerActive.value = false
+            _selectedIndex.value = bodyIdx
+            NokiaNativeBridge.uiSetSelectedIndex(bodyIdx)
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
         } else if (screen is S40Screen.NoteEdit) {
-            val existingBody = screen.noteId?.let { id -> notes.value.find { it.id == id }?.body }.orEmpty()
+            val existing = screen.noteId?.let { id -> notes.value.find { it.id == id } }
+            val resolvedTitle = when {
+                screen.noteId == null && (screen.initialTitle.isBlank() || screen.initialTitle == "Untitled") -> ""
+                screen.initialTitle.isNotBlank() && screen.initialTitle != "Untitled" -> screen.initialTitle
+                else -> existing?.title?.takeUnless { it.isBlank() || it == "Untitled" }.orEmpty()
+            }.take(com.example.engine.SmsMmsUtils.MAX_NOTE_TITLE_CHARS)
+            val existingBody = existing?.body.orEmpty()
+            recipientEditor.setMaxLength(com.example.engine.SmsMmsUtils.MAX_NOTE_TITLE_CHARS)
+            recipientEditor.setText(resolvedTitle, recordUndo = false)
             bodyEditor.setMaxLength(com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS)
             bodyEditor.setText(existingBody, recordUndo = false)
+            _composeFocusRecipient.value = false
+            if (_inputMode.value == TextInputMode.T9_LOWER) {
+                _inputMode.value = TextInputMode.ABC_TITLE
+            }
             syncEditorStates()
             _t9Digits.value = ""
             _t9Candidates.value = emptyList()
@@ -1874,16 +1955,43 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _contactSearch.value = ""
         } else if (screen is S40Screen.ContactEdit) {
             val ex = screen.contactId?.let { id -> contacts.value.find { it.id == id } }
-            _contactEditDraft.value = ContactEditDraft(
+            val existingNumbers = ex?.allNumbers()?.ifEmpty { null }
+                ?: listOf(com.example.data.ContactPhoneEntry("Mobile", ""))
+            val storage = ex?.storage ?: "Phone"
+            val maxAllowed = com.example.data.ContactPhoneUtils.maxNumbersForStorage(storage)
+            val canAppendNew = screen.startWithNewNumber && existingNumbers.size < maxAllowed
+            val initNumbers = if (canAppendNew) {
+                existingNumbers + com.example.data.ContactPhoneEntry(
+                    type = com.example.data.ContactPhoneUtils.nextUnusedType(existingNumbers),
+                    number = ""
+                )
+            } else {
+                existingNumbers.take(maxAllowed)
+            }
+            val baseDraft = ContactEditDraft(
                 id = ex?.id,
                 name = ex?.name ?: "",
-                phone = ex?.phone ?: "",
+                numbers = existingNumbers.take(maxAllowed),
                 email = ex?.email ?: "",
-                group = ex?.groupName ?: "Friends",
-                storage = ex?.storage ?: "Phone",
+                group = ex?.groupName?.ifBlank { "None" } ?: "None",
+                storage = storage,
                 focusedField = 0
             )
-            _inputMode.value = com.example.engine.NokiaInputType.TEXT.defaultMode()
+            val startFocus = if (canAppendNew) initNumbers.size else 0
+            _contactEditDraft.value = baseDraft.copy(
+                numbers = initNumbers,
+                focusedField = startFocus,
+                initialSignature = baseDraft.signature()
+            )
+            if (screen.startWithNewNumber && !canAppendNew) {
+                showToast(
+                    if (storage.equals("SIM", true)) "SIM supports only 1 number"
+                    else "Max $maxAllowed numbers allowed"
+                )
+            }
+            _selectedIndex.value = startFocus
+            NokiaNativeBridge.uiSetSelectedIndex(startFocus)
+            _inputMode.value = contactFieldInputType(startFocus).defaultMode()
             lastTapKey = null
             lastTapTime = 0L
             lastTapCount = 0
@@ -1949,14 +2057,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 j2meRuntime.destroyApp()
             }
         }
-        if (_mediaState.value.videoFullscreen) {
-            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
+        if (_mediaState.value.videoLandscape) {
+            _mediaState.value = _mediaState.value.copy(videoLandscape = false)
         }
     }
 
     fun replaceTopScreen(screen: S40Screen) {
         _contextMenu.value = emptyList()
         _contextMenuIdx.value = 0
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         val stack = _backstack.value
         _backstack.value = if (stack.isNotEmpty()) stack.dropLast(1) + screen else listOf(screen)
         NokiaNativeBridge.uiReplaceTop(
@@ -1978,6 +2088,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun replaceCurrentScreen(screen: S40Screen) {
         _contextMenu.value = emptyList()
         _contextMenuIdx.value = 0
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         val stack = _backstack.value
         if (stack.isNotEmpty()) {
             _backstack.value = stack.dropLast(1) + screen
@@ -1995,7 +2107,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private fun rightSoftLabelFor(screen: S40Screen): String = when {
         screen is S40Screen.Calculator && _organizerState.value.hasCalcContent -> "Clear"
-        screen is S40Screen.NoteEdit && (bodyEditor.snapshot().text.isNotEmpty() || _t9Digits.value.isNotEmpty()) -> "Clear"
+        screen is S40Screen.MessageCompose -> composeSoftkeys(screen).third
+        screen is S40Screen.NoteEdit && (
+            (if (_composeFocusRecipient.value) recipientEditor else bodyEditor).snapshot().text.isNotEmpty() ||
+                _t9Digits.value.isNotEmpty()
+            ) -> "Clear"
         else -> screen.rightSoftLabel
     }
 
@@ -2051,12 +2167,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (_contextMenu.value.isNotEmpty()) {
             _contextMenu.value = emptyList()
             _contextMenuIdx.value = 0
+            _contextMenuParent.value = null
+            _contextSoftkeys.value = null
             NokiaNativeBridge.uiCloseContextMenu()
             return
         }
         val cur = currentScreen.value
-        if (cur is S40Screen.VideoPlayer && _mediaState.value.videoFullscreen) {
-            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
+        if (cur is S40Screen.VideoPlayer && _mediaState.value.videoLandscape) {
+            _mediaState.value = _mediaState.value.copy(videoLandscape = false)
             return
         }
         if (cur is S40Screen.Standby && _standbyFocusIdx.value >= 0) {
@@ -2077,6 +2195,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         if (cur is S40Screen.ProfileEdit) {
             _profileDraft.value = null
+        }
+        if (cur is S40Screen.ApnEditor) {
+            _apnDraft.value = null
+            _apnDraftDirty.value = false
+            _apnEditingIsNew.value = false
+        }
+        if (cur is S40Screen.NoteEdit) {
+            recipientEditor.setMaxLength(null)
+            _composeFocusRecipient.value = false
         }
         if (cur is S40Screen.TonePicker) {
             soundEngine.stopMelody()
@@ -2113,6 +2240,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             soundEngine.stopMelody()
         }
         _contextMenu.value = emptyList()
+        _contextMenuIdx.value = 0
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         _symbolPicker.value = null
         _dialog.value = null
         _dialBuffer.value = ""
@@ -2124,8 +2254,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _selectedIndex.value = 0
         _standbyFocusIdx.value = -1
         bodyEditor.setMaxLength(null)
-        if (_mediaState.value.videoFullscreen) {
-            _mediaState.value = _mediaState.value.copy(videoFullscreen = false)
+        if (_mediaState.value.videoLandscape) {
+            _mediaState.value = _mediaState.value.copy(videoLandscape = false)
         }
         NokiaNativeBridge.uiPopToStandby()
     }
@@ -2147,7 +2277,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         S40Screen.ContactsList -> "contacts_list"
         S40Screen.CallRegisterHome -> "call_register_home"
         S40Screen.GalleryHome -> "gallery_home"
-        S40Screen.FileManagerHome -> "file_manager"
+        is S40Screen.FileManagerHome -> if (screen.pickMode) "file_picker" else "file_manager"
         S40Screen.MediaHome -> "media_home"
         S40Screen.OrganiserHome -> "organiser_home"
         S40Screen.CalendarMonth -> "calendar_month"
@@ -2173,6 +2303,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         S40Screen.LanguagePicker -> "language_picker"
         S40Screen.EnhancementsSettings -> "enhancements_settings"
         S40Screen.ConfigSettings -> "config_settings"
+        is S40Screen.ApnEditor -> "apn_editor"
         S40Screen.SecuritySettings -> "security_settings"
         S40Screen.AccessibilitySettings -> "accessibility_settings"
         S40Screen.EmergencyAlertsSettings -> "emergency_alerts_settings"
@@ -2230,6 +2361,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         is S40Screen.ImageEditor -> "image_editor"
         is S40Screen.Slideshow -> "slideshow"
         // Phase 3: Media
+        S40Screen.MusicSongs -> "music_songs"
+        S40Screen.Playlists -> "playlists"
+        is S40Screen.PlaylistDetail -> "playlist_detail"
         S40Screen.VideoRecorder -> "video_recorder"
         is S40Screen.VideoPlayer -> "video_player"
         S40Screen.MusicPlayer -> "music_player"
@@ -2309,19 +2443,28 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         _textBuffer.value = bSnap.text
         _composeRecipient.value = rSnap.text
         val scr = currentScreen.value
-        if (scr is S40Screen.NoteEdit) {
-            val expected = rightSoftLabelFor(scr)
-            if (NokiaNativeBridge.uiCurrentSoftkeys().right != expected) {
-                NokiaNativeBridge.uiReplaceTop(
-                    routeKey = s40OsRouteKey(scr),
-                    title = scr.title,
-                    leftSoft = scr.leftSoftLabel,
-                    centerSoft = scr.centerSoftLabel,
-                    rightSoft = expected,
-                    itemCount = 0,
-                    initialIndex = _selectedIndex.value
-                )
-            }
+        if (scr is S40Screen.NoteEdit || scr is S40Screen.MessageCompose) {
+            syncComposeOrNoteSoftkeys(scr)
+        }
+    }
+
+    private fun syncComposeOrNoteSoftkeys(scr: S40Screen) {
+        val (expectedLeft, expectedCenter, expectedRight) = when (scr) {
+            is S40Screen.MessageCompose -> composeSoftkeys(scr)
+            is S40Screen.NoteEdit -> Triple(scr.leftSoftLabel, scr.centerSoftLabel, rightSoftLabelFor(scr))
+            else -> return
+        }
+        val curSk = NokiaNativeBridge.uiCurrentSoftkeys()
+        if (curSk.left != expectedLeft || curSk.center != expectedCenter || curSk.right != expectedRight) {
+            NokiaNativeBridge.uiReplaceTop(
+                routeKey = s40OsRouteKey(scr),
+                title = scr.title,
+                leftSoft = expectedLeft,
+                centerSoft = expectedCenter,
+                rightSoft = expectedRight,
+                itemCount = 0,
+                initialIndex = _selectedIndex.value
+            )
         }
     }
 
@@ -2329,7 +2472,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val screen = currentScreen.value
         return when {
             screen is S40Screen.BrowserAddressBar -> addressEditor
-            screen is S40Screen.MessageCompose && _composeFocusRecipient.value -> recipientEditor
+            (screen is S40Screen.MessageCompose || screen is S40Screen.NoteEdit) && _composeFocusRecipient.value -> recipientEditor
             else -> bodyEditor
         }
     }
@@ -2693,21 +2836,57 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
     fun setContextMenu(options: List<ContextOption>) {
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         _contextMenu.value = options
         _contextMenuIdx.value = 0
         NokiaNativeBridge.uiOpenContextMenu(options.size, 0)
     }
+    fun setContextSubMenu(
+        options: List<ContextOption>,
+        initialIdx: Int = 0,
+        softkeys: Triple<String, String, String> = Triple("Back", "Apply", "Cancel")
+    ) {
+        val parent = _contextMenu.value.takeIf { it.isNotEmpty() }?.let { it to _contextMenuIdx.value }
+            ?: pendingContextParent
+        if (parent != null) {
+            _contextMenuParent.value = parent
+        }
+        val clamped = if (options.isEmpty()) 0 else initialIdx.coerceIn(0, options.lastIndex)
+        _contextSoftkeys.value = softkeys
+        _contextMenu.value = options
+        _contextMenuIdx.value = clamped
+        NokiaNativeBridge.uiOpenContextMenu(options.size, clamped)
+    }
+    fun popContextSubMenu(): Boolean {
+        val parent = _contextMenuParent.value ?: return false
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
+        _contextMenu.value = parent.first
+        val idx = if (parent.first.isEmpty()) 0 else parent.second.coerceIn(0, parent.first.lastIndex)
+        _contextMenuIdx.value = idx
+        NokiaNativeBridge.uiOpenContextMenu(parent.first.size, idx)
+        return true
+    }
     fun closeContextMenu() {
         _contextMenu.value = emptyList()
         _contextMenuIdx.value = 0
+        _contextMenuParent.value = null
+        _contextSoftkeys.value = null
         NokiaNativeBridge.uiCloseContextMenu()
     }
     fun executeContextOption(index: Int) {
         val opts = _contextMenu.value
         if (opts.isEmpty()) return
-        val chosen = opts.getOrNull(index.coerceIn(0, opts.lastIndex)) ?: return
+        val safeIdx = index.coerceIn(0, opts.lastIndex)
+        val chosen = opts.getOrNull(safeIdx) ?: return
+        pendingContextParent = opts to safeIdx
         closeContextMenu()
-        chosen.action()
+        try {
+            chosen.action()
+        } finally {
+            pendingContextParent = null
+        }
     }
     fun moveSimPicker(delta: Int) {
         val cur = _simPickerPrompt.value ?: return
@@ -3174,6 +3353,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
         // Context options menu overlay (backed by pure C++20 NokiaUiEngine)
         if (_contextMenu.value.isNotEmpty()) {
+            if (key == S40Key.SOFT_LEFT && _contextMenuParent.value != null) {
+                popContextSubMenu()
+                return
+            }
             val opts = _contextMenu.value
             val uiKey = when (key) {
                 S40Key.DPAD_UP -> NokiaNativeBridge.UiKey.UP
@@ -3193,14 +3376,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             when (res.type) {
                 NokiaNativeBridge.UiActionType.SELECTION_CHANGED -> _contextMenuIdx.value = res.selectedIndex
                 NokiaNativeBridge.UiActionType.SELECT_CONTEXT_OPTION -> {
-                    val chosen = opts.getOrNull(res.selectedIndex.coerceIn(0, opts.lastIndex))
+                    val safeIdx = res.selectedIndex.coerceIn(0, opts.lastIndex)
+                    val chosen = opts.getOrNull(safeIdx)
+                    pendingContextParent = opts to safeIdx
                     _contextMenu.value = emptyList()
                     _contextMenuIdx.value = 0
-                    chosen?.action?.invoke()
+                    _contextMenuParent.value = null
+                    _contextSoftkeys.value = null
+                    try {
+                        chosen?.action?.invoke()
+                    } finally {
+                        pendingContextParent = null
+                    }
                 }
                 NokiaNativeBridge.UiActionType.DISMISS_OVERLAY -> {
                     _contextMenu.value = emptyList()
                     _contextMenuIdx.value = 0
+                    _contextMenuParent.value = null
+                    _contextSoftkeys.value = null
                 }
                 NokiaNativeBridge.UiActionType.GO_STANDBY -> goHomeStandby()
                 else -> Unit
@@ -3458,42 +3651,92 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         // Compose SMS / NoteEdit numeric multi-tap + T9 typing + Nokia To/Message D-pad focus
         if (screen is S40Screen.MessageCompose || screen is S40Screen.NoteEdit) {
             if (screen is S40Screen.MessageCompose) {
+                val keys = composeFormRowKeys(screen)
+                val maxInteractive = (keys.size - 1).coerceAtLeast(0)
+                val focusedIdx = _composeFocusRow.value.coerceIn(0, maxInteractive)
+                val focusedKey = keys.getOrElse(focusedIdx) { "BODY" }
                 if (key == S40Key.DPAD_UP) {
-                    if (_composeFocusRecipient.value) {
-                        recipientEditor.moveHome(recipientEditor.snapshot().isSelectionMode)
-                    } else if (!bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)) {
-                        if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                        _composeFocusRecipient.value = true
+                    if (focusedKey == "BODY" && bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)) {
+                        syncEditorStates()
+                        return
                     }
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    setComposeFocusRow(screen, (focusedIdx - 1 + keys.size) % keys.size)
                     syncEditorStates()
                     return
                 }
                 if (key == S40Key.DPAD_DOWN) {
-                    if (_composeFocusRecipient.value) {
-                        _composeFocusRecipient.value = false
-                    } else {
-                        bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
+                    if (focusedKey == "BODY" && bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)) {
+                        syncEditorStates()
+                        return
                     }
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    setComposeFocusRow(screen, (focusedIdx + 1) % keys.size)
                     syncEditorStates()
                     return
                 }
                 if (key == S40Key.DPAD_LEFT) {
                     if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                    val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
-                    ed.moveLeft(ed.snapshot().isSelectionMode)
+                    if (focusedKey == "TO") recipientEditor.moveLeft(recipientEditor.snapshot().isSelectionMode)
+                    else if (focusedKey == "BODY") bodyEditor.moveLeft(bodyEditor.snapshot().isSelectionMode)
                     syncEditorStates()
                     return
                 }
                 if (key == S40Key.DPAD_RIGHT) {
                     if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                    val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
-                    ed.moveRight(ed.snapshot().isSelectionMode)
+                    if (focusedKey == "TO") recipientEditor.moveRight(recipientEditor.snapshot().isSelectionMode)
+                    else if (focusedKey == "BODY") bodyEditor.moveRight(bodyEditor.snapshot().isSelectionMode)
                     syncEditorStates()
                     return
                 }
-                if (key == S40Key.CALL || key == S40Key.SELECT) {
+                if (key == S40Key.CALL) {
                     if (_t9Digits.value.isNotEmpty()) commitT9Word()
                     sendComposedMessage(screen)
+                    return
+                }
+                if (key == S40Key.SELECT) {
+                    if (_t9Digits.value.isNotEmpty()) commitT9Word()
+                    handleComposeCenterOk(screen)
+                    return
+                }
+                if (focusedKey == "SUBJECT") {
+                    val subjLimit = com.example.engine.SmsMmsUtils.maxSubjectCharsForType(effectiveComposeType(screen.type))
+                    when (key) {
+                        S40Key.SOFT_RIGHT -> {
+                            lastTapKey = null
+                            if (_composeSubject.value.isNotEmpty()) {
+                                _composeSubject.value = _composeSubject.value.dropLast(1)
+                            } else {
+                                exitComposeWithAutoDraft(screen)
+                            }
+                            return
+                        }
+                        S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
+                        S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
+                            val mode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
+                            val updated = applyMultiTap(_composeSubject.value, key, mode).take(subjLimit)
+                            _composeSubject.value = updated
+                            return
+                        }
+                        S40Key.HASH -> {
+                            lastTapKey = null
+                            _inputMode.value = _inputMode.value.next()
+                            return
+                        }
+                        S40Key.STAR -> {
+                            lastTapKey = null
+                            openSymbolPicker { chosen ->
+                                _composeSubject.value = (_composeSubject.value + chosen).take(subjLimit)
+                            }
+                            return
+                        }
+                        else -> return
+                    }
+                }
+                if (focusedKey.startsWith("ATT_")) {
+                    if (key == S40Key.SOFT_RIGHT) {
+                        exitComposeWithAutoDraft(screen)
+                    }
                     return
                 }
                 if (_composeFocusRecipient.value) {
@@ -3505,7 +3748,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                                 recipientEditor.backspace()
                                 syncEditorStates()
                             } else {
-                                _composeFocusRecipient.value = false
+                                exitComposeWithAutoDraft(screen)
                             }
                             return
                         }
@@ -3558,25 +3801,35 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 when (key) {
                     S40Key.DPAD_LEFT -> {
                         if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                        bodyEditor.moveLeft(bodyEditor.snapshot().isSelectionMode)
+                        val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
+                        ed.moveLeft(ed.snapshot().isSelectionMode)
                         syncEditorStates()
                         return
                     }
                     S40Key.DPAD_RIGHT -> {
                         if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                        bodyEditor.moveRight(bodyEditor.snapshot().isSelectionMode)
+                        val ed = if (_composeFocusRecipient.value) recipientEditor else bodyEditor
+                        ed.moveRight(ed.snapshot().isSelectionMode)
                         syncEditorStates()
                         return
                     }
                     S40Key.DPAD_UP -> {
                         if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                        bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)
+                        if (_composeFocusRecipient.value) {
+                            recipientEditor.moveHome(recipientEditor.snapshot().isSelectionMode)
+                        } else if (!bodyEditor.moveUp(bodyEditor.snapshot().isSelectionMode)) {
+                            _composeFocusRecipient.value = true
+                        }
                         syncEditorStates()
                         return
                     }
                     S40Key.DPAD_DOWN -> {
                         if (_t9Digits.value.isNotEmpty()) commitT9Word()
-                        bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
+                        if (_composeFocusRecipient.value) {
+                            _composeFocusRecipient.value = false
+                        } else {
+                            bodyEditor.moveDown(bodyEditor.snapshot().isSelectionMode)
+                        }
                         syncEditorStates()
                         return
                     }
@@ -3589,12 +3842,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
             }
             if (key == S40Key.SOFT_RIGHT) {
+                val ed = if (screen is S40Screen.NoteEdit && _composeFocusRecipient.value) recipientEditor else bodyEditor
                 if (_t9Digits.value.isNotEmpty()) {
                     _t9Digits.value = _t9Digits.value.dropLast(1)
                     _t9Candidates.value = InputEngine.getT9Candidates(_t9Digits.value)
-                } else if (bodyEditor.snapshot().text.isNotEmpty() || bodyEditor.hasSelection()) {
-                    bodyEditor.backspace()
+                } else if (ed.snapshot().text.isNotEmpty() || ed.hasSelection()) {
+                    ed.backspace()
                     syncEditorStates()
+                } else if (screen is S40Screen.MessageCompose) {
+                    exitComposeWithAutoDraft(screen)
+                } else if (screen is S40Screen.NoteEdit) {
+                    exitNoteEdit(screen)
                 } else {
                     navigateBack()
                 }
@@ -3602,7 +3860,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             if (key == S40Key.HASH) {
                 commitT9Word()
-                _inputMode.value = _inputMode.value.next()
+                val nextMode = _inputMode.value.next()
+                _inputMode.value = if (nextMode == TextInputMode.T9_LOWER) TextInputMode.NUMERIC else nextMode
                 return
             }
             if (key == S40Key.STAR) {
@@ -3824,7 +4083,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         // Real Video Player keypad controls (mapped by C++20 NokiaMediaPlayerService)
         if (screen is S40Screen.VideoPlayer) {
             if (key == S40Key.NUM_0) {
-                toggleVideoFullscreen()
+                toggleVideoLandscape()
                 return
             }
             if (key == S40Key.NUM_5) {
@@ -3835,8 +4094,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 NokiaNativeBridge.MediaKeyAction.TOGGLE_PLAY_PAUSE -> activeScreenPrimaryAction?.invoke(false)
                 NokiaNativeBridge.MediaKeyAction.OPEN_OPTIONS -> activeScreenPrimaryAction?.invoke(true)
                 NokiaNativeBridge.MediaKeyAction.BACK -> navigateBack()
-                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> activeScreenDirectionAction?.invoke(S40Key.DPAD_LEFT)
-                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> activeScreenDirectionAction?.invoke(S40Key.DPAD_RIGHT)
+                NokiaNativeBridge.MediaKeyAction.PREV_ITEM -> activeScreenDirectionAction?.invoke(S40Key.DPAD_LEFT)
+                NokiaNativeBridge.MediaKeyAction.NEXT_ITEM -> activeScreenDirectionAction?.invoke(S40Key.DPAD_RIGHT)
+                NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> activeScreenLongPressAction?.invoke(S40Key.DPAD_LEFT, false)
+                NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> activeScreenLongPressAction?.invoke(S40Key.DPAD_RIGHT, false)
                 NokiaNativeBridge.MediaKeyAction.VOLUME_UP -> adjustVideoVolume(+10)
                 NokiaNativeBridge.MediaKeyAction.VOLUME_DOWN -> adjustVideoVolume(-10)
                 NokiaNativeBridge.MediaKeyAction.TOGGLE_MUTE -> activeScreenDirectionAction?.invoke(S40Key.STAR)
@@ -3859,8 +4120,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 NokiaNativeBridge.MediaKeyAction.SEEK_BACK -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(false, false))
                 NokiaNativeBridge.MediaKeyAction.SEEK_FORWARD -> seekMusicBy(NokiaNativeBridge.mediaSeekDeltaForKey(true, false))
                 NokiaNativeBridge.MediaKeyAction.TOGGLE_REPEAT -> {
-                    toggleRepeat()
-                    showToast("Repeat ${if (_mediaState.value.repeatOn) "ON" else "OFF"}", 800L)
+                    cycleRepeatMode()
+                    showToast("Repeat: ${repeatModeLabel()}", 900L)
                 }
                 NokiaNativeBridge.MediaKeyAction.TOGGLE_SHUFFLE -> {
                     toggleShuffle()
@@ -3974,7 +4235,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     selectRadioPreset(idx)
                 }
             }
-            S40Key.SOFT_RIGHT -> navigateBack()
+            S40Key.SOFT_RIGHT -> {
+                if (screen is S40Screen.ApnEditor && _apnDraftDirty.value) {
+                    showDialog(
+                        S40Dialog(
+                            title = "Save APN?",
+                            message = "Save changes before leaving?",
+                            isConfirm = true,
+                            onConfirm = { saveApnDraft() }
+                        )
+                    )
+                } else {
+                    if (screen is S40Screen.ApnEditor) {
+                        _apnDraft.value = null
+                        _apnDraftDirty.value = false
+                    }
+                    navigateBack()
+                }
+            }
             S40Key.CALL -> {
                 if (screen is S40Screen.CallLogList || screen is S40Screen.ContactsList || screen is S40Screen.ContactDetail || screen is S40Screen.VoiceMailbox) {
                     activeScreenPrimaryAction?.invoke(false)
@@ -4108,7 +4386,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             if (key == S40Key.DPAD_LEFT || key == S40Key.DPAD_RIGHT) {
                 val upward = (key == S40Key.DPAD_RIGHT)
                 val m = _mediaState.value
-                if (m.radioOfflineMode && m.radioHwSupported) {
+                if (m.radioOfflineMode) {
                     if (!isRepeat) {
                         seekHwRadio(upward)
                     }
@@ -4125,8 +4403,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 }
                 S40Key.HASH -> {
                     val cur = settings.value.activeProfile
-                    val next = if (cur == S40ProfileId.SILENT) S40ProfileId.GENERAL else S40ProfileId.SILENT
+                    val next = when (cur) {
+                        S40ProfileId.GENERAL -> S40ProfileId.SILENT
+                        S40ProfileId.SILENT -> S40ProfileId.VIBRATION
+                        else -> S40ProfileId.GENERAL
+                    }
                     setSetting("active_profile", next.id)
+                    showToast(next.displayName, 1100L)
+                    if (next == S40ProfileId.VIBRATION) {
+                        soundEngine.vibrate(75L, !settings.value.batterySaver)
+                    }
                 }
                 S40Key.STAR -> {
                     if (_keyguardLocked.value) {
@@ -4200,10 +4486,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             when (key) {
                 S40Key.HASH -> {
                     lastTapKey = null
-                    if (screen is S40Screen.ContactEdit && _contactEditDraft.value.focusedField == 1) {
-                        // Number field is locked to numeric/phone mode
-                        _contactEditDraft.value = _contactEditDraft.value.copy(phone = _contactEditDraft.value.phone + "#")
-                        return
+                    if (screen is S40Screen.ContactEdit) {
+                        val d = _contactEditDraft.value
+                        val numIdx = d.numberIndexForRow(d.focusedField)
+                        if (numIdx != null) {
+                            val updated = d.numbers.toMutableList()
+                            updated[numIdx] = updated[numIdx].copy(number = updated[numIdx].number + "#")
+                            _contactEditDraft.value = d.copy(numbers = updated)
+                            return
+                        }
                     }
                     val deviceLang = settings.value.language
                     if (deviceLang == S40Language.EN) {
@@ -4297,37 +4588,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     // Text input helpers
     private fun handleTextKey(key: S40Key) {
-        val mode = _inputMode.value
-        if (mode == TextInputMode.T9_LOWER) {
-            if (key == S40Key.NUM_0) {
-                commitT9Word()
-                bodyEditor.insertText(" ")
-                syncEditorStates()
-                return
-            }
-            if (key == S40Key.NUM_1) {
-                commitT9Word()
-                bodyEditor.insertText(".")
-                syncEditorStates()
-                return
-            }
-            val nextDigits = _t9Digits.value + key.label
-            val cands = InputEngine.getT9Candidates(nextDigits)
-            _t9Digits.value = nextDigits
-            _t9Candidates.value = cands
-            _t9CandidateIdx.value = 0
-            return
-        }
+        val rawMode = _inputMode.value
+        val mode = if (rawMode == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else rawMode
+        val isNoteTitle = currentScreen.value is S40Screen.NoteEdit && _composeFocusRecipient.value
+        val ed = if (isNoteTitle) recipientEditor else bodyEditor
 
         val now = System.currentTimeMillis()
         val sameKey = (key == lastTapKey) && (now - lastTapTime < 900L) && mode != TextInputMode.NUMERIC
         val tapCount = if (sameKey) lastTapCount + 1 else 0
         val ch = InputEngine.charForMultiTap(key, tapCount, mode, effectiveWritingLanguage()) ?: return
-        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + ch)
-        bodyEditor.applyComposingText(ch.toString(), replacePreviousComposing = sameKey)
+        if (!isNoteTitle) {
+            syncBodyEditorMaxLength(currentScreen.value, ed.snapshot().text + ch)
+        }
+        ed.applyComposingText(ch.toString(), replacePreviousComposing = sameKey)
         syncEditorStates()
-        if (bodyEditor.wasLastEditTruncated()) {
-            notifyCharLimitReached(bodyEditor.getMaxLength())
+        if (ed.wasLastEditTruncated()) {
+            if (!isNoteTitle) {
+                notifyCharLimitReached(ed.getMaxLength())
+            }
             return
         }
         lastTapKey = key
@@ -4343,11 +4621,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (digits.isEmpty()) return
         val cands = _t9Candidates.value
         val word = if (cands.isNotEmpty()) cands[_t9CandidateIdx.value.coerceIn(0, cands.lastIndex)] else digits
-        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + word)
-        bodyEditor.insertText(word)
+        val isNoteTitle = currentScreen.value is S40Screen.NoteEdit && _composeFocusRecipient.value
+        val ed = if (isNoteTitle) recipientEditor else bodyEditor
+        if (!isNoteTitle) {
+            syncBodyEditorMaxLength(currentScreen.value, ed.snapshot().text + word)
+        }
+        ed.insertText(word)
         syncEditorStates()
-        if (bodyEditor.wasLastEditTruncated()) {
-            notifyCharLimitReached(bodyEditor.getMaxLength())
+        if (!isNoteTitle && ed.wasLastEditTruncated()) {
+            notifyCharLimitReached(ed.getMaxLength())
         }
         _t9Digits.value = ""
         _t9Candidates.value = emptyList()
@@ -4376,11 +4658,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun insertSymbol(sym: String) {
         commitT9Word()
-        syncBodyEditorMaxLength(currentScreen.value, bodyEditor.snapshot().text + sym)
-        bodyEditor.insertText(sym)
+        val isNoteTitle = currentScreen.value is S40Screen.NoteEdit && _composeFocusRecipient.value
+        val ed = if (isNoteTitle) recipientEditor else bodyEditor
+        if (!isNoteTitle) {
+            syncBodyEditorMaxLength(currentScreen.value, ed.snapshot().text + sym)
+        }
+        ed.insertText(sym)
         syncEditorStates()
-        if (bodyEditor.wasLastEditTruncated()) {
-            notifyCharLimitReached(bodyEditor.getMaxLength())
+        if (!isNoteTitle && ed.wasLastEditTruncated()) {
+            notifyCharLimitReached(ed.getMaxLength())
         }
     }
 
@@ -4434,11 +4720,11 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             "camera" -> navigateTo(S40Screen.CameraApp)
             "create_sms" -> navigateTo(S40Screen.MessageCompose("SMS"))
             "gallery" -> navigateTo(S40Screen.GalleryHome)
-            "files" -> navigateTo(S40Screen.FileManagerHome)
+            "files" -> navigateTo(S40Screen.FileManagerHome())
             "games" -> navigateTo(S40Screen.ApplicationsHome)
             "apps" -> navigateTo(S40Screen.ApplicationsHome)
             "calendar" -> navigateTo(S40Screen.CalendarMonth)
-            "music" -> navigateTo(S40Screen.MusicPlayer)
+            "music" -> navigateTo(S40Screen.MusicSongs)
             "radio" -> navigateTo(S40Screen.FmRadio)
             "browser" -> navigateTo(S40Screen.WebBrowserView(settings.value.browserHome))
             "alarms" -> navigateTo(S40Screen.AlarmClock)
@@ -5240,10 +5526,181 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     // Messaging actions (authentic Nokia S40 SMS/MMS two-step flow + SIM/PUK/Flight/PacketData checks)
     fun effectiveComposeType(declaredType: String): String {
         val base = declaredType.uppercase(Locale.US)
-        if (base == "SMS" && (_composeAttachment.value != null || _composeSubject.value.isNotBlank())) {
+        if (base == "SMS" && (_composeForcedMms.value || _composeAttachments.value.isNotEmpty() || _composeSubject.value.isNotBlank())) {
             return "MMS"
         }
         return base
+    }
+
+    fun composeFormRowKeys(screen: S40Screen.MessageCompose): List<String> {
+        val effType = effectiveComposeType(screen.type)
+        val isMmsOrEmail = effType == "MMS" || effType == "AUDIO" || effType == "EMAIL"
+        return buildList {
+            add("TO")
+            if (isMmsOrEmail) add("SUBJECT")
+            add("BODY")
+            _composeAttachments.value.indices.forEach { idx -> add("ATT_$idx") }
+        }
+    }
+
+    fun setComposeFocusRow(screen: S40Screen.MessageCompose, rowIdx: Int) {
+        val keys = composeFormRowKeys(screen)
+        val clamped = rowIdx.coerceIn(0, (keys.size - 1).coerceAtLeast(0))
+        _composeFocusRow.value = clamped
+        _composeFocusRecipient.value = (keys.getOrNull(clamped) == "TO")
+        _selectedIndex.value = clamped
+        NokiaNativeBridge.uiSetSelectedIndex(clamped)
+        syncComposeOrNoteSoftkeys(screen)
+    }
+
+    fun canSendCompose(screen: S40Screen.MessageCompose): Boolean {
+        val recipients = com.example.data.MessageMetaUtils.parseUniqueRecipients(
+            _composeRecipient.value,
+            contacts.value
+        )
+        if (recipients.isEmpty()) return false
+        val hasContent = _textBuffer.value.trim().isNotEmpty() || _composeAttachments.value.isNotEmpty()
+        return hasContent
+    }
+
+    fun composeSoftkeys(screen: S40Screen.MessageCompose): Triple<String, String, String> {
+        val keys = composeFormRowKeys(screen)
+        val focusedKey = keys.getOrElse(_composeFocusRow.value.coerceIn(0, (keys.size - 1).coerceAtLeast(0))) { "BODY" }
+        val center = when {
+            focusedKey == "TO" -> "Select"
+            focusedKey.startsWith("ATT_") -> "Options"
+            canSendCompose(screen) -> "Send"
+            else -> ""
+        }
+        val right = when {
+            focusedKey == "TO" && (recipientEditor.snapshot().text.isNotEmpty() || recipientEditor.hasSelection()) -> "Clear"
+            focusedKey == "SUBJECT" && _composeSubject.value.isNotEmpty() -> "Clear"
+            focusedKey == "BODY" && (bodyEditor.snapshot().text.isNotEmpty() || bodyEditor.hasSelection() || _t9Digits.value.isNotEmpty()) -> "Clear"
+            else -> "Back"
+        }
+        return Triple("Options", center, right)
+    }
+
+    fun convertComposeToMms() {
+        val cur = currentScreen.value
+        if (cur !is S40Screen.MessageCompose) return
+        if (effectiveComposeType(cur.type) == "MMS") {
+            showToast("Already MMS")
+            return
+        }
+        _composeForcedMms.value = true
+        syncBodyEditorMaxLength(cur)
+        val keys = composeFormRowKeys(cur)
+        val bodyIdx = keys.indexOf("BODY").coerceAtLeast(0)
+        setComposeFocusRow(cur, bodyIdx)
+        showToast("Converted to MMS", 1100L)
+    }
+
+    fun openComposeFilePicker() {
+        _composeFilePickerActive.value = true
+        navigateTo(S40Screen.FileManagerHome(pickMode = true))
+    }
+
+    fun addComposeRecipientFromContact(contact: ContactEntity, specificNumber: String? = null) {
+        val curRaw = _composeRecipient.value
+        val existing = com.example.data.MessageMetaUtils.parseUniqueRecipients(curRaw, contacts.value)
+        val num = specificNumber?.trim().orEmpty().ifBlank { contact.allNumbers().firstOrNull()?.number.orEmpty() }
+        if (num.isBlank()) {
+            showToast("No number saved")
+            return
+        }
+        val norm = com.example.data.MessageMetaUtils.normalizeNumber(num)
+        if (existing.any { com.example.data.MessageMetaUtils.normalizeNumber(it.number) == norm }) {
+            showToast("Already added")
+            return
+        }
+        if (existing.size >= com.example.data.MessageMetaUtils.MAX_RECIPIENTS) {
+            showToast("Max ${com.example.data.MessageMetaUtils.MAX_RECIPIENTS} recipients")
+            return
+        }
+        val nextText = if (curRaw.isBlank()) num else "${curRaw.trim().trimEnd(',')}, $num"
+        recipientEditor.setText(nextText, recordUndo = true)
+        syncEditorStates()
+        showToast("Added ${contact.name} (${existing.size + 1}/${com.example.data.MessageMetaUtils.MAX_RECIPIENTS})", 900L)
+    }
+
+    fun addComposeRecipientManual(rawInput: String): Boolean {
+        val entries = rawInput.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        if (entries.isEmpty()) {
+            showToast("Enter a number", 900L)
+            return false
+        }
+        var curRaw = _composeRecipient.value
+        var existing = com.example.data.MessageMetaUtils.parseUniqueRecipients(curRaw, contacts.value)
+        var addedCount = 0
+        var lastAdded = ""
+        for (entry in entries) {
+            if (existing.size >= com.example.data.MessageMetaUtils.MAX_RECIPIENTS) {
+                showToast("Max ${com.example.data.MessageMetaUtils.MAX_RECIPIENTS} recipients")
+                break
+            }
+            val norm = com.example.data.MessageMetaUtils.normalizeNumber(entry)
+            if (norm.isBlank()) continue
+            if (existing.any { com.example.data.MessageMetaUtils.normalizeNumber(it.number) == norm }) continue
+            curRaw = if (curRaw.isBlank()) entry else "${curRaw.trim().trimEnd(',')}, $entry"
+            existing = com.example.data.MessageMetaUtils.parseUniqueRecipients(curRaw, contacts.value)
+            addedCount++
+            lastAdded = entry
+        }
+        if (addedCount == 0) {
+            if (existing.size < com.example.data.MessageMetaUtils.MAX_RECIPIENTS) {
+                showToast("Already added", 900L)
+            }
+            return false
+        }
+        recipientEditor.setText(curRaw, recordUndo = true)
+        syncEditorStates()
+        showToast(
+            if (addedCount == 1) "Added $lastAdded (${existing.size}/${com.example.data.MessageMetaUtils.MAX_RECIPIENTS})"
+            else "Added $addedCount recipients (${existing.size}/${com.example.data.MessageMetaUtils.MAX_RECIPIENTS})",
+            900L
+        )
+        return true
+    }
+
+    fun handleComposeCenterOk(screen: S40Screen.MessageCompose) {
+        val keys = composeFormRowKeys(screen)
+        val focusedKey = keys.getOrElse(_composeFocusRow.value.coerceIn(0, (keys.size - 1).coerceAtLeast(0))) { "BODY" }
+        when {
+            focusedKey == "TO" -> navigateTo(S40Screen.MessageSendTo(effectiveComposeType(screen.type)))
+            focusedKey.startsWith("ATT_") -> {
+                val attIdx = focusedKey.removePrefix("ATT_").toIntOrNull() ?: return
+                openComposeAttachmentOptions(attIdx)
+            }
+            canSendCompose(screen) -> sendComposedMessage(screen)
+            else -> Unit
+        }
+    }
+
+    fun openComposeAttachmentOptions(attIndex: Int) {
+        val att = _composeAttachments.value.getOrNull(attIndex) ?: return
+        setContextMenu(
+            listOf(
+                ContextOption("view_att", "View") {
+                    val match = files.value.find { it.resourceKey == att.path && att.path.isNotBlank() }
+                        ?: files.value.find { it.name == att.name }
+                    if (match != null) {
+                        navigateTo(S40Screen.FileDetail(match.id))
+                    } else {
+                        showDialog(
+                            S40Dialog(
+                                title = "Attachment",
+                                message = "${att.name}\nSize: ${att.sizeKb} KB\nType: ${att.mimeType}" +
+                                    (if (att.compressed) "\nResized to fit MMS" else "")
+                            )
+                        )
+                    }
+                },
+                ContextOption("rm_att", "Remove") {
+                    removeComposeAttachmentAt(attIndex)
+                }
+            )
+        )
     }
 
     fun setComposeSubject(subject: String) {
@@ -5255,42 +5712,114 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             notifyCharLimitReached(limit)
         }
         val wasSms = curScreen is S40Screen.MessageCompose && curScreen.type.equals("SMS", true) &&
-            _composeSubject.value.isBlank() && _composeAttachment.value == null
+            !_composeForcedMms.value && _composeSubject.value.isBlank() && _composeAttachments.value.isEmpty()
         _composeSubject.value = trimmed
         syncBodyEditorMaxLength(curScreen)
         if (wasSms && trimmed.isNotBlank()) {
-            showToast("Converted to Multimedia msg.", 1100L)
+            showToast("Converted to MMS", 1100L)
         }
     }
 
+    fun totalComposeAttachmentsKb(): Int = _composeAttachments.value.sumOf { it.sizeKb.coerceAtLeast(1) }
+
     fun attachMediaToCompose(path: String, name: String, mimeType: String, sizeKb: Int): Boolean {
         val st = settings.value
+        val maxLimitKb = st.mmsMaxSizeKb
         val curBody = com.example.engine.SmsMmsUtils.applyCharacterSupport(_textBuffer.value, st.smsCharacterSupport)
-        val totalKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(_composeSubject.value, curBody, sizeKb)
-        if (totalKb > com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB) {
-            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-            showDialog(
-                S40Dialog(
-                    title = "Message too large",
-                    message = "Attachment ($sizeKb KB) exceeds Nokia S40 MMS limit of ${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB.",
-                    isError = true
+        val existingAttsKb = totalComposeAttachmentsKb()
+        val projectedKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(_composeSubject.value, curBody, existingAttsKb + sizeKb.coerceAtLeast(1))
+
+        var finalPath = path
+        var finalName = name.ifBlank { "attachment" }
+        var finalMime = mimeType.ifBlank { "application/octet-stream" }
+        var finalSizeKb = sizeKb.coerceAtLeast(1)
+        var wasCompressed = false
+
+        if (projectedKb > maxLimitKb) {
+            val baseOverheadKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(_composeSubject.value, curBody, existingAttsKb)
+            val remainingBudgetKb = (maxLimitKb - baseOverheadKb).coerceAtLeast(0)
+            if (com.example.engine.SmsMmsUtils.isImageMimeOrName(finalMime, finalName) && remainingBudgetKb > 8 && FileStorageEngine.isRealFilePath(path)) {
+                val compressed = com.example.engine.SmsMmsUtils.compressImageForMms(
+                    context = getApplication(),
+                    sourcePath = path,
+                    displayName = finalName,
+                    maxTargetKb = remainingBudgetKb
                 )
-            )
-            return false
+                if (compressed != null) {
+                    finalPath = compressed.first.absolutePath
+                    finalSizeKb = compressed.second
+                    finalMime = "image/jpeg"
+                    wasCompressed = true
+                } else {
+                    soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                    showDialog(
+                        S40Dialog(
+                            title = "File is too large for MMS",
+                            message = "File is too large for MMS (${com.example.engine.SmsMmsUtils.formatMmsLimitLabel(maxLimitKb)} limit).",
+                            isError = true
+                        )
+                    )
+                    return false
+                }
+            } else {
+                soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                showDialog(
+                    S40Dialog(
+                        title = "File is too large for MMS",
+                        message = "File is too large for MMS (${com.example.engine.SmsMmsUtils.formatMmsLimitLabel(maxLimitKb)} limit).",
+                        isError = true
+                    )
+                )
+                return false
+            }
         }
+
         val wasPlainSms = currentScreen.value.let { it is S40Screen.MessageCompose && it.type.equals("SMS", true) } &&
-            _composeAttachment.value == null && _composeSubject.value.isBlank()
-        _composeAttachment.value = ComposeAttachment(
-            path = path,
-            name = name.ifBlank { "attachment" },
-            mimeType = mimeType.ifBlank { "application/octet-stream" },
-            sizeKb = sizeKb.coerceAtLeast(1)
+            !_composeForcedMms.value && _composeAttachments.value.isEmpty() && _composeSubject.value.isBlank()
+        val updated = _composeAttachments.value + ComposeAttachment(
+            path = finalPath,
+            name = finalName,
+            mimeType = finalMime,
+            sizeKb = finalSizeKb,
+            compressed = wasCompressed
         )
+        _composeAttachments.value = updated
+        _composeAttachment.value = updated.firstOrNull()
         syncBodyEditorMaxLength(currentScreen.value)
-        showToast(
-            if (wasPlainSms) "Attached $name • Converted to MMS" else "Attached $name (${FileStorageEngine.formatSize(sizeKb)})",
-            1200L
-        )
+        val msg = when {
+            wasPlainSms && wasCompressed -> "Photo resized to $finalSizeKb KB • Converted to MMS"
+            wasPlainSms -> "Attached $finalName • Converted to MMS"
+            wasCompressed -> "Photo resized to $finalSizeKb KB to fit MMS"
+            else -> "Attached $finalName ($finalSizeKb KB)"
+        }
+        showToast(msg, 1300L)
+        return true
+    }
+
+    fun attachFileItemToComposeFromPicker(file: FileItemEntity): Boolean {
+        val ok = attachFileItemToCompose(file)
+        if (!ok) return false
+        _composeFilePickerActive.value = false
+        // Return straight back to the same MessageCompose screen
+        val stack = _backstack.value
+        val composeIdx = stack.indexOfLast { it is S40Screen.MessageCompose }
+        if (composeIdx >= 0 && composeIdx < stack.lastIndex) {
+            val pops = stack.lastIndex - composeIdx
+            _contextMenu.value = emptyList()
+            _contextMenuIdx.value = 0
+            NokiaNativeBridge.uiCloseContextMenu()
+            _backstack.value = stack.subList(0, composeIdx + 1)
+            repeat(pops) {
+                NokiaNativeBridge.uiPopBack()
+                if (_selectionHistory.size > 1) _selectionHistory.removeAt(_selectionHistory.lastIndex)
+            }
+            val targetCompose = _backstack.value.lastOrNull() as? S40Screen.MessageCompose
+            if (targetCompose != null) {
+                val keys = composeFormRowKeys(targetCompose)
+                val lastAttIdx = keys.indexOfLast { it.startsWith("ATT_") }.coerceAtLeast(0)
+                setComposeFocusRow(targetCompose, lastAttIdx)
+            }
+        }
         return true
     }
 
@@ -5354,8 +5883,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
+    fun removeComposeAttachmentAt(index: Int) {
+        val cur = _composeAttachments.value
+        if (index !in cur.indices) return
+        val updated = cur.toMutableList().apply { removeAt(index) }
+        _composeAttachments.value = updated
+        _composeAttachment.value = updated.firstOrNull()
+        val curScreen = currentScreen.value
+        syncBodyEditorMaxLength(curScreen)
+        if (curScreen is S40Screen.MessageCompose) {
+            val keys = composeFormRowKeys(curScreen)
+            setComposeFocusRow(curScreen, _composeFocusRow.value.coerceIn(0, (keys.size - 1).coerceAtLeast(0)))
+        }
+        showToast("Attachment removed", 1000L)
+    }
+
     fun removeComposeAttachment() {
-        if (_composeAttachment.value == null) return
+        if (_composeAttachments.value.isEmpty()) return
+        _composeAttachments.value = emptyList()
         _composeAttachment.value = null
         syncBodyEditorMaxLength(currentScreen.value)
         val trimmed = bodyEditor.wasLastEditTruncated()
@@ -5398,7 +5943,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     initialAttachmentPath = msg.attachmentPath,
                     initialAttachmentName = msg.attachmentName,
                     initialAttachmentMime = msg.attachmentMime,
-                    initialAttachmentSizeKb = msg.attachmentSizeKb
+                    initialAttachmentSizeKb = msg.attachmentSizeKb,
+                    initialAttachmentsJson = msg.attachmentsJson
                 )
             )
         } else {
@@ -5439,7 +5985,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 initialAttachmentPath = msg.attachmentPath,
                 initialAttachmentName = msg.attachmentName,
                 initialAttachmentMime = msg.attachmentMime,
-                initialAttachmentSizeKb = msg.attachmentSizeKb
+                initialAttachmentSizeKb = msg.attachmentSizeKb,
+                initialAttachmentsJson = msg.attachmentsJson
             )
         )
     }
@@ -5489,19 +6036,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun sendComposedMessage(screen: S40Screen.MessageCompose) {
+        if (isSendingMessage) return
         val effectiveType = effectiveComposeType(screen.type)
         val rawBody = _textBuffer.value.trim()
-        val att = _composeAttachment.value
-        val subj = _composeSubject.value.trim()
-        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO")
-        if (rawBody.isEmpty() && (!allowsAttachmentOnly || (att == null && subj.isEmpty()))) {
-            showToast("Empty message")
-            return
-        }
+        val atts = _composeAttachments.value
         val to = _composeRecipient.value.trim()
         if (to.isEmpty()) {
-            // Classic Nokia behaviour: ask "Send to" (Enter number / Contacts) before sending
-            navigateTo(S40Screen.MessageSendTo(effectiveType))
+            showToast("Add a recipient")
+            setComposeFocusRow(screen, 0)
+            return
+        }
+        if (rawBody.isEmpty() && atts.isEmpty()) {
+            showToast("Write a message or add attachment")
             return
         }
         sendMessageToRecipient(effectiveType, to, popTwice = false)
@@ -5549,7 +6095,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
-    fun sendMessageToRecipient(type: String, recipient: String, popTwice: Boolean = true, explicitSim: String? = null) {
+    fun sendMessageToRecipient(
+        type: String,
+        recipient: String,
+        popTwice: Boolean = true,
+        explicitSim: String? = null,
+        confirmedMultiSend: Boolean = false
+    ) {
+        if (isSendingMessage) return
         val st = settings.value
         val effectiveType = effectiveComposeType(type)
         val rawBody = _textBuffer.value.trim()
@@ -5558,38 +6111,73 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else {
             rawBody
         }
-        val att = _composeAttachment.value
+        val atts = _composeAttachments.value
+        val firstAtt = atts.firstOrNull()
         val subj = _composeSubject.value.trim()
-        val to = recipient.trim()
-        val allowsAttachmentOnly = effectiveType in setOf("MMS", "AUDIO", "EMAIL")
-        if (body.isEmpty() && (!allowsAttachmentOnly || (att == null && subj.isEmpty()))) {
+        val uniqueRecipients = com.example.data.MessageMetaUtils.parseUniqueRecipients(
+            recipient,
+            contacts.value,
+            maxCount = com.example.data.MessageMetaUtils.MAX_RECIPIENTS
+        )
+        if (body.isEmpty() && atts.isEmpty()) {
             showToast("Empty message")
             return
         }
-        if (to.isEmpty()) {
+        if (uniqueRecipients.isEmpty()) {
             showToast("Enter number or contact")
             return
         }
+        val toDisplay = uniqueRecipients.joinToString(", ") { it.number }
 
         val isCellularMessage = effectiveType in setOf("SMS", "MMS", "FLASH", "AUDIO")
         val isMultimedia = effectiveType in setOf("MMS", "AUDIO")
+        val totalAttsKb = atts.sumOf { it.sizeKb.coerceAtLeast(1) }
         val totalMmsKb = if (isMultimedia) {
-            com.example.engine.SmsMmsUtils.estimateMmsSizeKb(subj, body, att?.sizeKb ?: 0)
+            com.example.engine.SmsMmsUtils.estimateMmsSizeKb(subj, body, totalAttsKb)
         } else 0
-        if (isMultimedia && totalMmsKb > com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB) {
+        if (isMultimedia && totalMmsKb > st.mmsMaxSizeKb) {
             soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
             showDialog(
                 S40Dialog(
-                    title = "Message too large",
-                    message = "Message size ($totalMmsKb KB) exceeds maximum MMS limit (${com.example.engine.SmsMmsUtils.MMS_MAX_SIZE_KB} KB).",
+                    title = "File is too large for MMS",
+                    message = "Message size ($totalMmsKb KB) exceeds MMS limit (${com.example.engine.SmsMmsUtils.formatMmsLimitLabel(st.mmsMaxSizeKb)}).",
                     isError = true
                 )
             )
             return
         }
 
+        // Pre-send charge confirmation when sending to >1 recipient
+        if (uniqueRecipients.size > 1 && !confirmedMultiSend) {
+            val confirmMsg = com.example.engine.SmsMmsUtils.chargeConfirmMessage(
+                type = effectiveType,
+                recipientCount = uniqueRecipients.size,
+                body = body,
+                characterSupport = st.smsCharacterSupport
+            )
+            showDialog(
+                S40Dialog(
+                    title = "Confirm send",
+                    message = confirmMsg,
+                    isConfirm = true,
+                    leftSoftLabel = "Cancel",
+                    rightSoftLabel = "Send",
+                    onConfirm = {
+                        sendMessageToRecipient(
+                            type = effectiveType,
+                            recipient = recipient,
+                            popTwice = popTwice,
+                            explicitSim = explicitSim,
+                            confirmedMultiSend = true
+                        )
+                    }
+                )
+            )
+            return
+        }
+
         var sim: com.example.engine.DeviceSimInfo? = null
-        var queuedOutboxStatus: String? = null
+        var networkRejectReason: String? = null
         if (isCellularMessage) {
             sim = checkCellularSimReady(st, "send $effectiveType") ?: return
             if (effectiveType in setOf("SMS", "FLASH") && st.smsCenter.isBlank()) {
@@ -5599,15 +6187,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             if (st.flightMode) {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-                if (isMultimedia) {
-                    queuedOutboxStatus = "Failed: Flight mode on"
-                } else {
-                    showToast("Turn off Flight mode to send $effectiveType")
-                    return
-                }
+                networkRejectReason = "Flight mode on"
             } else if (isMultimedia && !st.mobileDataEnabled) {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-                queuedOutboxStatus = "Failed: Packet data off"
+                networkRejectReason = "Packet data off"
             }
         }
 
@@ -5635,7 +6218,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     val s2Sub = sim?.sim2Label?.takeIf { it.isNotBlank() && it != s2Display } ?: "Slot 2"
                     _simPickerPrompt.value = SimPickerState(
                         title = "Select SIM to send",
-                        subtitle = to,
+                        subtitle = toDisplay,
                         options = listOf(
                             SimPickerOption(1, s1Display, s1Sub),
                             SimPickerOption(2, s2Display, s2Sub)
@@ -5644,9 +6227,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                         onConfirm = { chosen ->
                             sendMessageToRecipient(
                                 type = effectiveType,
-                                recipient = to,
+                                recipient = recipient,
                                 popTwice = popTwice,
-                                explicitSim = chosen.label
+                                explicitSim = chosen.label,
+                                confirmedMultiSend = true
                             )
                         }
                     )
@@ -5670,7 +6254,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val smtpConfig = if (effectiveType == "EMAIL") com.example.engine.SmtpConfig.fromSettings(st) else null
         val isSmtpReady = smtpConfig != null && smtpConfig.isValid()
 
-        if (effectiveType == "EMAIL" && isSmtpReady && !NokiaNativeBridge.mailIsValidEmail(to)) {
+        if (effectiveType == "EMAIL" && isSmtpReady && !NokiaNativeBridge.mailIsValidEmail(uniqueRecipients[0].number)) {
             soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
             showToast("Enter a valid email address")
             return
@@ -5679,60 +6263,88 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         if (effectiveType == "EMAIL" && isSmtpReady) {
             if (st.flightMode) {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-                queuedOutboxStatus = "Failed: Flight mode on"
+                networkRejectReason = "Flight mode on"
             } else if (!st.mobileDataEnabled) {
                 soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-                queuedOutboxStatus = "Failed: Packet data off"
+                networkRejectReason = "Packet data off"
             }
         }
 
+        isSendingMessage = true
         viewModelScope.launch {
-            var smtpToast: String? = null
-            var emailSentViaSmtp = false
-            if (effectiveType == "EMAIL" && isSmtpReady && queuedOutboxStatus == null) {
-                showToast("Sending via SMTP...", 1800L)
-                val emailSubj = subj.ifBlank { "Mail" }
-                val attFile = att?.path?.takeIf { FileStorageEngine.isRealFilePath(it) }?.let { File(it) }
-                val smtpRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.example.engine.SmtpEmailClient.send(
-                        config = smtpConfig,
-                        toEmail = to,
-                        subject = emailSubj,
-                        body = body,
-                        attachmentFile = attFile,
-                        attachmentName = att?.name.orEmpty(),
-                        attachmentMime = att?.mimeType.orEmpty()
-                    )
-                }
-                when (smtpRes) {
-                    is com.example.engine.SmtpResult.Success -> {
-                        emailSentViaSmtp = true
-                        smtpToast = "Email sent via SMTP"
+            try {
+                var smtpToast: String? = null
+                var emailSentViaSmtp = false
+                if (effectiveType == "EMAIL" && isSmtpReady && networkRejectReason == null) {
+                    showToast("Sending via SMTP...", 1800L)
+                    val emailSubj = subj.ifBlank { "Mail" }
+                    val attFile = firstAtt?.path?.takeIf { FileStorageEngine.isRealFilePath(it) }?.let { File(it) }
+                    val smtpRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.engine.SmtpEmailClient.send(
+                            config = smtpConfig,
+                            toEmail = uniqueRecipients[0].number,
+                            subject = emailSubj,
+                            body = body,
+                            attachmentFile = attFile,
+                            attachmentName = firstAtt?.name.orEmpty(),
+                            attachmentMime = firstAtt?.mimeType.orEmpty()
+                        )
                     }
-                    is com.example.engine.SmtpResult.Error -> {
-                        soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
-                        queuedOutboxStatus = "Failed: ${smtpRes.message}"
+                    when (smtpRes) {
+                        is com.example.engine.SmtpResult.Success -> {
+                            emailSentViaSmtp = true
+                            smtpToast = "Email sent via SMTP"
+                        }
+                        is com.example.engine.SmtpResult.Error -> {
+                            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+                            networkRejectReason = smtpRes.message
+                        }
                     }
                 }
-            }
 
-            val folder = when {
-                queuedOutboxStatus != null -> "OUTBOX"
-                effectiveType == "EMAIL" -> "EMAIL"
-                effectiveType == "IM" -> "IM"
-                else -> "SENT"
-            }
-            val finalStatus = queuedOutboxStatus ?: when {
-                effectiveType == "EMAIL" && emailSentViaSmtp -> "Sent (SMTP)"
-                effectiveType == "EMAIL" -> "Saved locally"
-                effectiveType in setOf("SMS", "FLASH") -> if (st.smsDeliveryReports) "Delivered" else "Sent"
-                isMultimedia -> if (st.mmsDeliveryReports) "Delivered" else "Sent"
-                else -> "Sent"
-            }
-            repository.sendMessage(
-                MessageEntity(
+                val perRecipientStatuses = uniqueRecipients.map { rec ->
+                    if (networkRejectReason != null) {
+                        com.example.data.RecipientDeliveryStatus(
+                            number = rec.number,
+                            displayName = rec.displayName,
+                            status = "Failed",
+                            errorReason = networkRejectReason
+                        )
+                    } else {
+                        val okStatus = when {
+                            effectiveType == "EMAIL" && emailSentViaSmtp -> "Sent (SMTP)"
+                            effectiveType == "EMAIL" -> "Saved locally"
+                            effectiveType in setOf("SMS", "FLASH") -> if (st.smsDeliveryReports) "Delivered" else "Sent"
+                            isMultimedia -> if (st.mmsDeliveryReports) "Delivered" else "Sent"
+                            else -> "Sent"
+                        }
+                        com.example.data.RecipientDeliveryStatus(
+                            number = rec.number,
+                            displayName = rec.displayName,
+                            status = okStatus
+                        )
+                    }
+                }
+                val encodedAtts = com.example.data.MessageMetaUtils.encodeAttachments(
+                    atts.map { com.example.data.MessageAttachmentEntry(it.path, it.name, it.mimeType, it.sizeKb, it.compressed) }
+                )
+                val encodedStatuses = com.example.data.MessageMetaUtils.encodeRecipientStatuses(perRecipientStatuses)
+
+                val folder = when {
+                    networkRejectReason != null -> "DRAFTS"
+                    effectiveType == "EMAIL" -> "EMAIL"
+                    effectiveType == "IM" -> "IM"
+                    else -> "SENT"
+                }
+                val finalStatus = if (networkRejectReason != null) {
+                    "Failed: $networkRejectReason"
+                } else {
+                    perRecipientStatuses.firstOrNull()?.status ?: "Sent"
+                }
+                val msgEntity = MessageEntity(
+                    id = if (networkRejectReason != null && draftIdToRemove != null) draftIdToRemove else 0L,
                     folder = folder,
-                    senderOrRecipient = to,
+                    senderOrRecipient = toDisplay,
                     subject = when {
                         subj.isNotBlank() -> subj
                         effectiveType == "EMAIL" -> "Mail"
@@ -5741,54 +6353,76 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     body = body,
                     isRead = true,
                     type = effectiveType,
-                    attachmentPath = att?.path.orEmpty(),
-                    attachmentName = att?.name.orEmpty(),
-                    attachmentMime = att?.mimeType.orEmpty(),
-                    attachmentSizeKb = att?.sizeKb ?: 0,
+                    attachmentPath = firstAtt?.path.orEmpty(),
+                    attachmentName = firstAtt?.name.orEmpty(),
+                    attachmentMime = firstAtt?.mimeType.orEmpty(),
+                    attachmentSizeKb = totalAttsKb,
                     deliveryStatus = finalStatus,
-                    simSlot = if (effectiveType == "EMAIL" && !emailSentViaSmtp && queuedOutboxStatus == null) "Local" else simSlotLabel
+                    simSlot = if (effectiveType == "EMAIL" && !emailSentViaSmtp && networkRejectReason == null) "Local" else simSlotLabel,
+                    attachmentsJson = encodedAtts,
+                    recipientStatusesJson = encodedStatuses
                 )
-            )
-            if (draftIdToRemove != null) {
-                messages.value.find { it.id == draftIdToRemove && it.folder == "DRAFTS" }?.let { oldDraft ->
-                    repository.deleteMessage(oldDraft)
+                if (msgEntity.id != 0L) {
+                    repository.updateMessage(msgEntity)
+                } else {
+                    val insertedId = repository.sendMessage(msgEntity)
+                    if (networkRejectReason != null && insertedId > 0L) {
+                        _composeEditDraftId.value = insertedId
+                    }
                 }
-            }
-            if (queuedOutboxStatus == null && isMultimedia) {
-                val nextKb = st.packetDataKb + totalMmsKb.coerceAtLeast(2)
-                repository.setSetting("packet_data_kb", nextKb.toString())
-            }
-            when {
-                queuedOutboxStatus != null ->
-                    showToast("Queued in Outbox ($queuedOutboxStatus)")
-                smtpToast != null ->
-                    showToast(smtpToast)
-                effectiveType == "EMAIL" ->
-                    showToast("Saved locally (set SMTP in Mail settings)")
-                effectiveType == "FLASH" ->
-                    showToast(if (st.smsDeliveryReports) "Flash message sent • Delivered" else "Flash message sent")
-                effectiveType == "MMS" || effectiveType == "AUDIO" ->
-                    showToast(if (st.mmsDeliveryReports) "Multimedia msg. sent • Delivered" else "Multimedia msg. sent")
-                effectiveType == "SMS" ->
-                    showToast(if (st.smsDeliveryReports) "Message sent • Delivered" else "Message sent")
-                else ->
-                    showToast("Message saved ($folder)")
-            }
-            clearComposeState()
-            if (popTwice && _backstack.value.size >= 3) {
-                // Pop both SendTo and MessageCompose screens back to Messaging / Inbox
-                _contextMenu.value = emptyList()
-                _contextMenuIdx.value = 0
-                NokiaNativeBridge.uiCloseContextMenu()
-                _backstack.value = _backstack.value.dropLast(2)
-                repeat(2) {
-                    NokiaNativeBridge.uiPopBack()
-                    if (_selectionHistory.size > 1) _selectionHistory.removeAt(_selectionHistory.lastIndex)
+                if (networkRejectReason == null && draftIdToRemove != null) {
+                    messages.value.find { it.id == draftIdToRemove && it.folder == "DRAFTS" }?.let { oldDraft ->
+                        repository.deleteMessage(oldDraft)
+                    }
                 }
-                _selectedIndex.value = _selectionHistory.lastOrNull() ?: 0
-                NokiaNativeBridge.uiSetSelectedIndex(_selectedIndex.value)
-            } else {
-                navigateBack()
+                if (networkRejectReason == null && isMultimedia) {
+                    val nextKb = st.packetDataKb + totalMmsKb.coerceAtLeast(2)
+                    repository.setSetting("packet_data_kb", nextKb.toString())
+                }
+                when {
+                    networkRejectReason != null -> {
+                        showDialog(
+                            S40Dialog(
+                                title = "Send failed",
+                                message = "Network rejected message ($networkRejectReason). Saved in Drafts for retry.",
+                                isError = true
+                            )
+                        )
+                    }
+                    smtpToast != null -> showToast(smtpToast)
+                    effectiveType == "EMAIL" -> showToast("Saved locally (set SMTP in Mail settings)")
+                    effectiveType == "FLASH" -> showToast(if (st.smsDeliveryReports) "Flash message sent • Delivered" else "Flash message sent")
+                    effectiveType == "MMS" || effectiveType == "AUDIO" ->
+                        showToast(
+                            if (uniqueRecipients.size > 1) "MMS sent to ${uniqueRecipients.size} contacts"
+                            else if (st.mmsDeliveryReports) "MMS sent • Delivered" else "MMS sent"
+                        )
+                    effectiveType == "SMS" ->
+                        showToast(
+                            if (uniqueRecipients.size > 1) "SMS sent to ${uniqueRecipients.size} contacts"
+                            else if (st.smsDeliveryReports) "Message sent • Delivered" else "Message sent"
+                        )
+                    else -> showToast("Message saved ($folder)")
+                }
+                if (networkRejectReason == null) {
+                    clearComposeState()
+                    if (popTwice && _backstack.value.size >= 3) {
+                        _contextMenu.value = emptyList()
+                        _contextMenuIdx.value = 0
+                        NokiaNativeBridge.uiCloseContextMenu()
+                        _backstack.value = _backstack.value.dropLast(2)
+                        repeat(2) {
+                            NokiaNativeBridge.uiPopBack()
+                            if (_selectionHistory.size > 1) _selectionHistory.removeAt(_selectionHistory.lastIndex)
+                        }
+                        _selectedIndex.value = _selectionHistory.lastOrNull() ?: 0
+                        NokiaNativeBridge.uiSetSelectedIndex(_selectedIndex.value)
+                    } else {
+                        navigateBack()
+                    }
+                }
+            } finally {
+                isSendingMessage = false
             }
         }
     }
@@ -5931,41 +6565,115 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
     }
 
+    fun retryFailedRecipients(msg: MessageEntity) {
+        if (isSendingMessage) return
+        val failed = msg.failedRecipientStatuses()
+        if (failed.isEmpty()) {
+            resendOutboxMessage(msg)
+            return
+        }
+        val st = settings.value
+        val isMultimedia = msg.type.uppercase(Locale.US) in setOf("MMS", "AUDIO")
+        if (st.flightMode) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Turn off Flight mode to retry")
+            return
+        }
+        if (isMultimedia && !st.mobileDataEnabled) {
+            soundEngine.playWarningTone(st.isSilent, st.effectiveWarningTones)
+            showToast("Enable Packet data to retry MMS")
+            return
+        }
+        val sim = checkCellularSimReady(st, "retry ${msg.type}") ?: return
+        val simLabel = msg.simSlot.ifBlank { displaySimLabel(1, st, sim) }
+        val reportOn = if (isMultimedia) st.mmsDeliveryReports else st.smsDeliveryReports
+        val okStatus = if (reportOn) "Delivered" else "Sent"
+        isSendingMessage = true
+        viewModelScope.launch {
+            try {
+                val updatedStatuses = msg.allRecipientStatuses().map { rec ->
+                    if (rec.status.startsWith("Failed", ignoreCase = true)) {
+                        rec.copy(status = okStatus, errorReason = "")
+                    } else rec
+                }
+                repository.updateMessage(
+                    msg.copy(
+                        folder = "SENT",
+                        timestamp = System.currentTimeMillis(),
+                        deliveryStatus = okStatus,
+                        simSlot = simLabel,
+                        recipientStatusesJson = com.example.data.MessageMetaUtils.encodeRecipientStatuses(updatedStatuses)
+                    )
+                )
+                if (isMultimedia) {
+                    val mmsKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(msg.subject, msg.body, msg.attachmentSizeKb)
+                    repository.setSetting("packet_data_kb", (st.packetDataKb + mmsKb.coerceAtLeast(2)).toString())
+                }
+                showToast("Retried ${failed.size} failed recipient(s)")
+            } finally {
+                isSendingMessage = false
+            }
+        }
+    }
+
     private fun clearComposeState() {
         bodyEditor.setText("", recordUndo = false)
         recipientEditor.setText("", recordUndo = false)
         syncEditorStates()
         _composeSubject.value = ""
         _composeAttachment.value = null
+        _composeAttachments.value = emptyList()
         _composeEditDraftId.value = null
         _composeFocusRecipient.value = false
+        _composeFocusRow.value = 1
+        _composeForcedMms.value = false
+        _composeFilePickerActive.value = false
+    }
+
+    fun exitComposeWithAutoDraft(screen: S40Screen.MessageCompose) {
+        val body = _textBuffer.value.trim()
+        val atts = _composeAttachments.value
+        val subj = _composeSubject.value.trim()
+        val rec = _composeRecipient.value.trim()
+        if (body.isEmpty() && atts.isEmpty() && subj.isEmpty() && rec.isEmpty()) {
+            clearComposeState()
+            navigateBack()
+            return
+        }
+        saveMessageAsDraft(screen.type)
     }
 
     fun saveMessageAsDraft(type: String = "SMS") {
         val effectiveType = effectiveComposeType(type)
         val body = _textBuffer.value.trim()
-        val att = _composeAttachment.value
+        val atts = _composeAttachments.value
+        val firstAtt = atts.firstOrNull()
         val subj = _composeSubject.value.trim()
-        if (body.isEmpty() && att == null && subj.isEmpty()) {
+        val rec = _composeRecipient.value.trim()
+        if (body.isEmpty() && atts.isEmpty() && subj.isEmpty() && rec.isEmpty()) {
             showToast("Message is empty")
             return
         }
         val draftId = _composeEditDraftId.value
+        val encodedAtts = com.example.data.MessageMetaUtils.encodeAttachments(
+            atts.map { com.example.data.MessageAttachmentEntry(it.path, it.name, it.mimeType, it.sizeKb, it.compressed) }
+        )
         viewModelScope.launch {
             val entity = MessageEntity(
                 id = draftId ?: 0L,
                 folder = "DRAFTS",
-                senderOrRecipient = _composeRecipient.value.trim(),
+                senderOrRecipient = rec,
                 subject = subj,
                 body = body,
                 timestamp = System.currentTimeMillis(),
                 isRead = true,
                 type = effectiveType,
-                attachmentPath = att?.path.orEmpty(),
-                attachmentName = att?.name.orEmpty(),
-                attachmentMime = att?.mimeType.orEmpty(),
-                attachmentSizeKb = att?.sizeKb ?: 0,
-                deliveryStatus = "Draft"
+                attachmentPath = firstAtt?.path.orEmpty(),
+                attachmentName = firstAtt?.name.orEmpty(),
+                attachmentMime = firstAtt?.mimeType.orEmpty(),
+                attachmentSizeKb = atts.sumOf { it.sizeKb.coerceAtLeast(1) },
+                deliveryStatus = "Draft",
+                attachmentsJson = encodedAtts
             )
             if (draftId != null) {
                 repository.updateMessage(entity)
@@ -5981,12 +6689,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun saveMessageToSaved(type: String = "SMS") {
         val effectiveType = effectiveComposeType(type)
         val body = _textBuffer.value.trim()
-        val att = _composeAttachment.value
+        val atts = _composeAttachments.value
+        val firstAtt = atts.firstOrNull()
         val subj = _composeSubject.value.trim()
-        if (body.isEmpty() && att == null && subj.isEmpty()) {
+        if (body.isEmpty() && atts.isEmpty() && subj.isEmpty()) {
             showToast("Message is empty")
             return
         }
+        val encodedAtts = com.example.data.MessageMetaUtils.encodeAttachments(
+            atts.map { com.example.data.MessageAttachmentEntry(it.path, it.name, it.mimeType, it.sizeKb, it.compressed) }
+        )
         viewModelScope.launch {
             repository.sendMessage(
                 MessageEntity(
@@ -5996,11 +6708,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                     body = body,
                     isRead = true,
                     type = effectiveType,
-                    attachmentPath = att?.path.orEmpty(),
-                    attachmentName = att?.name.orEmpty(),
-                    attachmentMime = att?.mimeType.orEmpty(),
-                    attachmentSizeKb = att?.sizeKb ?: 0,
-                    deliveryStatus = "Saved"
+                    attachmentPath = firstAtt?.path.orEmpty(),
+                    attachmentName = firstAtt?.name.orEmpty(),
+                    attachmentMime = firstAtt?.mimeType.orEmpty(),
+                    attachmentSizeKb = atts.sumOf { it.sizeKb.coerceAtLeast(1) },
+                    deliveryStatus = "Saved",
+                    attachmentsJson = encodedAtts
                 )
             )
             clearComposeState()
@@ -6072,56 +6785,158 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         return if (sameKey && current.isNotEmpty()) current.dropLast(1) + ch else current + ch
     }
 
-    private fun cycleGroup(cur: String): String = when (cur) {
-        "Family" -> "Friends"
-        "Friends" -> "Work"
-        else -> "Family"
+    private fun cycleGroup(cur: String): String {
+        val opts = com.example.data.ContactPhoneUtils.GROUP_OPTIONS
+        val idx = opts.indexOfFirst { it.equals(cur, ignoreCase = true) }
+        return if (idx < 0) opts[0] else opts[(idx + 1) % opts.size]
     }
 
-    fun contactFieldInputType(focusedField: Int): com.example.engine.NokiaInputType = when (focusedField) {
-        1 -> com.example.engine.NokiaInputType.PHONE
-        2 -> com.example.engine.NokiaInputType.EMAIL
-        else -> com.example.engine.NokiaInputType.TEXT
+    fun contactFieldInputType(focusedField: Int): com.example.engine.NokiaInputType {
+        val d = _contactEditDraft.value
+        return when {
+            d.numberIndexForRow(focusedField) != null -> com.example.engine.NokiaInputType.PHONE
+            focusedField == d.emailRowIndex -> com.example.engine.NokiaInputType.EMAIL
+            else -> com.example.engine.NokiaInputType.TEXT
+        }
+    }
+
+    fun setContactEditFocus(index: Int) {
+        val d = _contactEditDraft.value
+        val maxIdx = (d.totalRows - 1).coerceAtLeast(0)
+        val clamped = index.coerceIn(0, maxIdx)
+        lastTapKey = null
+        _contactEditDraft.value = d.copy(focusedField = clamped)
+        _selectedIndex.value = clamped
+        NokiaNativeBridge.uiSetSelectedIndex(clamped)
+        if (clamped == 0 || d.numberIndexForRow(clamped) != null || clamped == d.emailRowIndex) {
+            _inputMode.value = contactFieldInputType(clamped).defaultMode()
+        }
+    }
+
+    fun addContactEditNumberField() {
+        val d = _contactEditDraft.value
+        val maxAllowed = com.example.data.ContactPhoneUtils.maxNumbersForStorage(d.storage)
+        if (d.numbers.size >= maxAllowed) {
+            showToast(if (d.storage.equals("SIM", true)) "SIM supports only 1 number" else "Max $maxAllowed numbers")
+            return
+        }
+        val nextList = d.numbers + com.example.data.ContactPhoneEntry(
+            type = com.example.data.ContactPhoneUtils.nextUnusedType(d.numbers),
+            number = ""
+        )
+        val newFocus = nextList.size
+        _contactEditDraft.value = d.copy(numbers = nextList, focusedField = newFocus)
+        _selectedIndex.value = newFocus
+        NokiaNativeBridge.uiSetSelectedIndex(newFocus)
+        _inputMode.value = com.example.engine.NokiaInputType.PHONE.defaultMode()
+        lastTapKey = null
+    }
+
+    private fun toggleContactEditStorage() {
+        val d = _contactEditDraft.value
+        if (d.storage.equals("Phone", ignoreCase = true)) {
+            val nonEmpty = d.numbers.filter { it.number.isNotBlank() }
+            if (nonEmpty.size > 1) {
+                showDialog(
+                    S40Dialog(
+                        title = "Switch to SIM?",
+                        message = "SIM saves only 1 number. Extra numbers will be removed.",
+                        isConfirm = true,
+                        leftSoftLabel = "Cancel",
+                        rightSoftLabel = "Switch",
+                        onConfirm = {
+                            val cur = _contactEditDraft.value
+                            val kept = listOf(cur.numbers.firstOrNull { it.number.isNotBlank() } ?: cur.numbers.first())
+                            val nextDraft = cur.copy(storage = "SIM", numbers = kept)
+                            val clampedFocus = cur.focusedField.coerceIn(0, nextDraft.totalRows - 1)
+                            _contactEditDraft.value = nextDraft.copy(focusedField = clampedFocus)
+                            _selectedIndex.value = clampedFocus
+                            NokiaNativeBridge.uiSetSelectedIndex(clampedFocus)
+                        }
+                    )
+                )
+            } else {
+                val kept = listOf(nonEmpty.firstOrNull() ?: com.example.data.ContactPhoneEntry("Mobile", ""))
+                val nextDraft = d.copy(storage = "SIM", numbers = kept)
+                val clampedFocus = nextDraft.storageRowIndex
+                _contactEditDraft.value = nextDraft.copy(focusedField = clampedFocus)
+                _selectedIndex.value = clampedFocus
+                NokiaNativeBridge.uiSetSelectedIndex(clampedFocus)
+            }
+        } else {
+            val nextDraft = d.copy(storage = "Phone")
+            val nextFocus = nextDraft.storageRowIndex
+            _contactEditDraft.value = nextDraft.copy(focusedField = nextFocus)
+            _selectedIndex.value = nextFocus
+            NokiaNativeBridge.uiSetSelectedIndex(nextFocus)
+        }
+    }
+
+    fun attemptCloseContactEdit() {
+        val d = _contactEditDraft.value
+        if (d.isDirty) {
+            showDialog(
+                S40Dialog(
+                    title = "Discard changes?",
+                    message = "Unsaved contact changes will be lost.",
+                    isConfirm = true,
+                    leftSoftLabel = "Cancel",
+                    rightSoftLabel = "Discard",
+                    onConfirm = { navigateBack() }
+                )
+            )
+        } else {
+            navigateBack()
+        }
     }
 
     fun handleContactEditKey(key: S40Key) {
         val d = _contactEditDraft.value
-        val field = d.focusedField
+        val total = d.totalRows.coerceAtLeast(1)
+        val field = d.focusedField.coerceIn(0, total - 1)
+        val numIdx = d.numberIndexForRow(field)
         val fieldType = contactFieldInputType(field)
         when (key) {
-            S40Key.DPAD_UP -> {
-                lastTapKey = null
-                val nextField = (field - 1 + 6) % 6
-                _contactEditDraft.value = d.copy(focusedField = nextField)
-                if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
-            }
-            S40Key.DPAD_DOWN -> {
-                lastTapKey = null
-                val nextField = (field + 1) % 6
-                _contactEditDraft.value = d.copy(focusedField = nextField)
-                if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
-            }
+            S40Key.DPAD_UP -> setContactEditFocus((field - 1 + total) % total)
+            S40Key.DPAD_DOWN -> setContactEditFocus((field + 1) % total)
             S40Key.DPAD_LEFT, S40Key.DPAD_RIGHT -> {
-                if (field == 3) _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
-                else if (field == 4) _contactEditDraft.value = d.copy(storage = "Phone")
+                when {
+                    numIdx != null -> {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(
+                            type = com.example.data.ContactPhoneUtils.nextType(updated[numIdx].type)
+                        )
+                        _contactEditDraft.value = d.copy(numbers = updated)
+                    }
+                    field == d.groupRowIndex -> _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
+                    field == d.storageRowIndex -> toggleContactEditStorage()
+                }
             }
             S40Key.HASH -> {
                 lastTapKey = null
                 if (!fieldType.allowsModeSwitch) {
-                    if (field == 1) _contactEditDraft.value = d.copy(phone = d.phone + "#")
+                    if (numIdx != null) {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(number = updated[numIdx].number + "#")
+                        _contactEditDraft.value = d.copy(numbers = updated)
+                    }
                 } else {
                     _inputMode.value = _inputMode.value.next()
                 }
             }
             S40Key.STAR -> {
                 lastTapKey = null
-                when (field) {
-                    1 -> _contactEditDraft.value = d.copy(phone = d.phone + "+")
-                    2 -> {
+                when {
+                    numIdx != null -> {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(number = updated[numIdx].number + "+")
+                        _contactEditDraft.value = d.copy(numbers = updated)
+                    }
+                    field == d.emailRowIndex -> {
                         val nextCh = if (d.email.endsWith("@")) "." else "@"
                         _contactEditDraft.value = d.copy(email = if (d.email.endsWith("@")) d.email.dropLast(1) + "." else d.email + nextCh)
                     }
-                    0 -> {
+                    field == 0 -> {
                         if (_inputMode.value == TextInputMode.NUMERIC) {
                             _contactEditDraft.value = d.copy(name = d.name + "+")
                         } else {
@@ -6135,13 +6950,17 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             S40Key.NUM_0, S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3, S40Key.NUM_4,
             S40Key.NUM_5, S40Key.NUM_6, S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9 -> {
                 val effectiveMode = if (_inputMode.value == TextInputMode.T9_LOWER) TextInputMode.ABC_LOWER else _inputMode.value
-                when (field) {
-                    0 -> {
+                when {
+                    field == 0 -> {
                         val nextName = applyMultiTap(d.name, key, if (d.name.isEmpty() && effectiveMode == TextInputMode.ABC_LOWER) TextInputMode.ABC_TITLE else effectiveMode)
                         _contactEditDraft.value = d.copy(name = nextName)
                     }
-                    1 -> _contactEditDraft.value = d.copy(phone = d.phone + key.label)
-                    2 -> {
+                    numIdx != null -> {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(number = updated[numIdx].number + key.label)
+                        _contactEditDraft.value = d.copy(numbers = updated)
+                    }
+                    field == d.emailRowIndex -> {
                         val emailMode = if (effectiveMode == TextInputMode.NUMERIC) TextInputMode.NUMERIC else TextInputMode.ABC_LOWER
                         val nextEmail = applyMultiTap(d.email, key, emailMode)
                         _contactEditDraft.value = d.copy(email = nextEmail)
@@ -6152,22 +6971,37 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 lastTapKey = null
                 when {
                     field == 0 && d.name.isNotEmpty() -> _contactEditDraft.value = d.copy(name = d.name.dropLast(1))
-                    field == 1 && d.phone.isNotEmpty() -> _contactEditDraft.value = d.copy(phone = d.phone.dropLast(1))
-                    field == 2 && d.email.isNotEmpty() -> _contactEditDraft.value = d.copy(email = d.email.dropLast(1))
-                    else -> navigateBack()
+                    numIdx != null && d.numbers[numIdx].number.isNotEmpty() -> {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(number = updated[numIdx].number.dropLast(1))
+                        _contactEditDraft.value = d.copy(numbers = updated)
+                    }
+                    numIdx != null && d.numbers.size > 1 -> {
+                        val updated = d.numbers.toMutableList()
+                        updated.removeAt(numIdx)
+                        val nextFocus = numIdx.coerceIn(1, updated.size)
+                        _contactEditDraft.value = d.copy(numbers = updated, focusedField = nextFocus)
+                        _selectedIndex.value = nextFocus
+                        NokiaNativeBridge.uiSetSelectedIndex(nextFocus)
+                    }
+                    field == d.emailRowIndex && d.email.isNotEmpty() -> _contactEditDraft.value = d.copy(email = d.email.dropLast(1))
+                    else -> attemptCloseContactEdit()
                 }
             }
             S40Key.SOFT_LEFT -> commitContactEdit()
             S40Key.SELECT -> {
-                when (field) {
-                    3 -> _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
-                    4 -> _contactEditDraft.value = d.copy(storage = "Phone")
-                    5 -> commitContactEdit()
-                    else -> {
-                        val nextField = (field + 1) % 6
-                        _contactEditDraft.value = d.copy(focusedField = nextField)
-                        if (nextField <= 2) _inputMode.value = contactFieldInputType(nextField).defaultMode()
+                when {
+                    numIdx != null -> {
+                        val updated = d.numbers.toMutableList()
+                        updated[numIdx] = updated[numIdx].copy(
+                            type = com.example.data.ContactPhoneUtils.nextType(updated[numIdx].type)
+                        )
+                        _contactEditDraft.value = d.copy(numbers = updated)
                     }
+                    field == d.addNumberRowIndex -> addContactEditNumberField()
+                    field == d.groupRowIndex -> _contactEditDraft.value = d.copy(group = cycleGroup(d.group))
+                    field == d.storageRowIndex -> toggleContactEditStorage()
+                    else -> setContactEditFocus((field + 1) % total)
                 }
             }
             else -> Unit
@@ -6176,17 +7010,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     fun commitContactEdit() {
         val d = _contactEditDraft.value
-        if (d.name.isBlank() || d.phone.isBlank()) {
+        val maxAllowed = com.example.data.ContactPhoneUtils.maxNumbersForStorage(d.storage)
+        val nonEmpty = d.numbers.map {
+            it.copy(number = it.number.trim())
+        }.filter { it.number.isNotEmpty() }.take(maxAllowed)
+        if (d.name.isBlank() || nonEmpty.isEmpty()) {
             showToast("Enter name and number")
             return
         }
+        val primary = nonEmpty[0].number
+        val secondary = nonEmpty.getOrNull(1)?.number.orEmpty()
+        val encoded = com.example.data.ContactPhoneUtils.encode(nonEmpty)
         val existing = d.id?.let { id -> contacts.value.find { it.id == id } }
-        val entity = (existing ?: ContactEntity(name = d.name.trim(), phone = d.phone.trim())).copy(
+        val entity = (existing ?: ContactEntity(name = d.name.trim(), phone = primary)).copy(
             name = d.name.trim(),
-            phone = d.phone.trim(),
+            phone = primary,
+            phone2 = secondary,
             email = d.email.trim(),
-            groupName = d.group,
-            storage = d.storage
+            groupName = d.group.ifBlank { "None" },
+            storage = d.storage,
+            extraPhonesJson = encoded
         )
         saveContact(entity)
     }
@@ -6242,6 +7085,165 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     private val _profileDraft = MutableStateFlow<Pair<S40ProfileId, com.example.engine.ProfileConfig>?>(null)
     val profileDraft: StateFlow<Pair<S40ProfileId, com.example.engine.ProfileConfig>?> = _profileDraft.asStateFlow()
+
+    // Android-style Access Point Names (APN) state & persistence
+    private val _apnDraft = MutableStateFlow<com.example.engine.ApnProfile?>(null)
+    val apnDraft: StateFlow<com.example.engine.ApnProfile?> = _apnDraft.asStateFlow()
+    private val _apnDraftDirty = MutableStateFlow(false)
+    private val _apnEditingIsNew = MutableStateFlow(false)
+
+    fun apnProfiles(st: S40Settings = settings.value): List<com.example.engine.ApnProfile> {
+        val decoded = com.example.engine.ApnManager.decodeList(st.configApnsJson)
+        return decoded.ifEmpty { com.example.engine.ApnManager.detectDefaultApns(getApplication()) }
+    }
+
+    fun activeApnProfile(st: S40Settings = settings.value): com.example.engine.ApnProfile {
+        val list = apnProfiles(st)
+        return list.find { it.id == st.configActiveApnId } ?: list.first()
+    }
+
+    fun startNewApn() {
+        _apnEditingIsNew.value = true
+        _apnDraftDirty.value = false
+        _apnDraft.value = com.example.engine.ApnManager.newBlankApn(getApplication())
+        navigateTo(S40Screen.ApnEditor(null))
+    }
+
+    fun startEditApn(profile: com.example.engine.ApnProfile) {
+        _apnEditingIsNew.value = false
+        _apnDraftDirty.value = false
+        _apnDraft.value = profile
+        navigateTo(S40Screen.ApnEditor(profile.id))
+    }
+
+    fun updateApnDraft(transform: (com.example.engine.ApnProfile) -> com.example.engine.ApnProfile) {
+        val cur = _apnDraft.value ?: return
+        val next = transform(cur)
+        if (next != cur) {
+            _apnDraft.value = next
+            _apnDraftDirty.value = true
+        }
+    }
+
+    fun discardApnDraft() {
+        _apnDraft.value = null
+        _apnDraftDirty.value = false
+        _apnEditingIsNew.value = false
+        navigateBack()
+    }
+
+    fun saveApnDraft(): Boolean {
+        val draft = _apnDraft.value ?: return false
+        val cleanName = draft.name.trim()
+        val cleanApn = draft.apn.trim()
+        if (cleanName.isEmpty()) {
+            showToast("Name cannot be empty")
+            return false
+        }
+        if (!com.example.engine.ApnManager.isValidApnValue(cleanApn)) {
+            showToast("Enter a valid APN name")
+            return false
+        }
+        if (!com.example.engine.ApnManager.isValidPort(draft.port)) {
+            showToast("Port must be 1-65535")
+            return false
+        }
+        if (!com.example.engine.ApnManager.isValidPort(draft.mmsPort)) {
+            showToast("MMS port must be 1-65535")
+            return false
+        }
+        if (!com.example.engine.ApnManager.isValidMcc(draft.mcc)) {
+            showToast("MCC must be 3 digits")
+            return false
+        }
+        if (!com.example.engine.ApnManager.isValidMnc(draft.mnc)) {
+            showToast("MNC must be 2-3 digits")
+            return false
+        }
+        val finalized = draft.copy(
+            name = cleanName,
+            apn = cleanApn,
+            proxy = draft.proxy.trim(),
+            port = draft.port.trim(),
+            username = draft.username.trim(),
+            server = draft.server.trim(),
+            mmsc = draft.mmsc.trim(),
+            mmsProxy = draft.mmsProxy.trim(),
+            mmsPort = draft.mmsPort.trim(),
+            mcc = draft.mcc.trim(),
+            mnc = draft.mnc.trim(),
+            apnType = draft.apnType.trim(),
+            mvnoValue = draft.mvnoValue.trim()
+        )
+        val curList = apnProfiles().toMutableList()
+        val existingIdx = curList.indexOfFirst { it.id == finalized.id }
+        if (existingIdx >= 0) {
+            curList[existingIdx] = finalized
+        } else {
+            curList.add(finalized)
+        }
+        val shouldActivate = _apnEditingIsNew.value || settings.value.configActiveApnId == finalized.id || settings.value.configActiveApnId.isBlank()
+        val activeProfile = if (shouldActivate) finalized else (curList.find { it.id == settings.value.configActiveApnId } ?: curList.first())
+        persistApnState(curList, activeProfile)
+        _apnDraft.value = null
+        _apnDraftDirty.value = false
+        _apnEditingIsNew.value = false
+        showToast("APN saved")
+        navigateBack()
+        return true
+    }
+
+    fun setActiveApn(profile: com.example.engine.ApnProfile) {
+        val list = apnProfiles()
+        persistApnState(list, profile)
+        showToast("Active: ${profile.name}")
+    }
+
+    fun deleteApn(profileId: String) {
+        val curList = apnProfiles().toMutableList()
+        val target = curList.find { it.id == profileId } ?: return
+        if (target.isDefault) {
+            showToast("Cannot delete default APN")
+            return
+        }
+        curList.removeAll { it.id == profileId }
+        val nextList = curList.ifEmpty { com.example.engine.ApnManager.detectDefaultApns(getApplication()) }
+        val nextActive = nextList.find { it.id == settings.value.configActiveApnId } ?: nextList.first()
+        persistApnState(nextList, nextActive)
+        if (_apnDraft.value?.id == profileId) {
+            _apnDraft.value = null
+            _apnDraftDirty.value = false
+            _apnEditingIsNew.value = false
+            navigateBack()
+        }
+        showToast("APN deleted")
+    }
+
+    fun resetApnsToDefault() {
+        val defaults = com.example.engine.ApnManager.detectDefaultApns(getApplication())
+        persistApnState(defaults, defaults.first())
+        _apnDraft.value = null
+        _apnDraftDirty.value = false
+        _apnEditingIsNew.value = false
+        showToast("APNs reset to default")
+    }
+
+    private fun persistApnState(list: List<com.example.engine.ApnProfile>, active: com.example.engine.ApnProfile) {
+        val encoded = com.example.engine.ApnManager.encodeList(list)
+        val proxyPort = active.port.toIntOrNull()?.coerceIn(0, 65535) ?: 0
+        val coreAuth = com.example.engine.ApnManager.authTypeForNativeCore(active.authType)
+        viewModelScope.launch {
+            repository.setSetting("config_apns_json", encoded)
+            repository.setSetting("config_active_apn_id", active.id)
+            repository.setSetting("config_default_name", active.name)
+            repository.setSetting("config_apn", active.apn)
+            repository.setSetting("config_proxy", active.proxy)
+            repository.setSetting("config_proxy_port", proxyPort.toString())
+            repository.setSetting("config_apn_user", active.username)
+            repository.setSetting("config_apn_auth", coreAuth)
+            repository.setSetting("config_active", "true")
+        }
+    }
 
     fun updateProfileDraft(profileId: S40ProfileId, transform: (com.example.engine.ProfileConfig) -> com.example.engine.ProfileConfig) {
         val current = _profileDraft.value?.takeIf { it.first == profileId }?.second
@@ -7797,9 +8799,65 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             FileSortMode.NAME -> FileSortMode.SIZE
             FileSortMode.SIZE -> FileSortMode.DATE
         }
-        _fileSortMode.value = next
-        showToast("Sort: ${next.label}")
+        setFileSortMode(next)
     }
+
+    fun setFileSortMode(mode: FileSortMode) {
+        _fileSortMode.value = mode
+        showToast("Sort: ${mode.label}")
+    }
+
+    fun setMusicSortMode(mode: MusicSortMode) {
+        _musicSortMode.value = mode
+        showToast("Sort: ${mode.label}")
+    }
+
+    fun sortedFiles(
+        list: List<FileItemEntity>,
+        mode: FileSortMode = _fileSortMode.value
+    ): List<FileItemEntity> = when (mode) {
+        FileSortMode.NAME -> list.sortedBy { it.name.lowercase(Locale.US) }
+        FileSortMode.DATE -> list.sortedByDescending { it.createdAt }
+        FileSortMode.SIZE -> list.sortedByDescending { it.sizeKb }
+    }
+
+    fun sortedMusicFiles(
+        list: List<FileItemEntity> = audioLibraryFiles(),
+        mode: MusicSortMode = _musicSortMode.value
+    ): List<FileItemEntity> = when (mode) {
+        MusicSortMode.NAME -> list.sortedBy { it.name.lowercase(Locale.US) }
+        MusicSortMode.DATE -> list.sortedByDescending { it.createdAt }
+        MusicSortMode.SIZE -> list.sortedByDescending { it.sizeKb }
+        MusicSortMode.ARTIST -> list.sortedWith(
+            compareBy<FileItemEntity> {
+                val artist = MediaMetadataCache.peekMeta(it.resourceKey)?.artist.orEmpty()
+                if (artist.isBlank() || artist.equals("Unknown", true)) "~"
+                else artist.lowercase(Locale.US)
+            }.thenBy { it.name.lowercase(Locale.US) }
+        )
+    }
+
+    fun sortedVideoFiles(mode: FileSortMode = _fileSortMode.value): List<FileItemEntity> =
+        sortedFiles(videoLibraryFiles(), mode)
+
+    fun galleryMediaFiles(mode: FileSortMode = _fileSortMode.value): List<FileItemEntity> =
+        sortedFiles(
+            files.value.filter {
+                it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" ||
+                    FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) ||
+                    it.mimeType.startsWith("image/")
+            },
+            mode
+        )
+
+    fun sortedImageFiles(mode: FileSortMode = _fileSortMode.value): List<FileItemEntity> =
+        sortedFiles(
+            files.value.filter {
+                it.folder == "Images" || it.folder == "Graphics" || it.folder == "Themes" ||
+                    it.mimeType.startsWith("image/")
+            },
+            mode
+        )
 
     fun setFileSearchQuery(query: String) {
         _fileSearchQuery.value = query.trim()
@@ -8426,12 +9484,111 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast("Deleted")
     }
 
-    // Media helpers
+    // Media helpers & Playlists
     fun audioLibraryFiles(): List<FileItemEntity> =
         files.value.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
 
     fun videoLibraryFiles(): List<FileItemEntity> =
         files.value.filter { FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) }
+
+    fun playlistTrackFiles(playlistId: Long): List<FileItemEntity> {
+        val byId = files.value.associateBy { it.id }
+        return playlistTracks.value
+            .filter { it.playlistId == playlistId }
+            .sortedWith(compareBy<PlaylistTrackEntity> { it.sortOrder }.thenBy { it.addedAt })
+            .mapNotNull { byId[it.fileId] }
+    }
+
+    fun activeMusicQueue(): List<FileItemEntity> {
+        val plId = _mediaState.value.activePlaylistId
+        if (plId != null) {
+            val plTracks = playlistTrackFiles(plId)
+            if (plTracks.isNotEmpty()) return plTracks
+        }
+        return sortedMusicFiles()
+    }
+
+    fun createPlaylist(
+        name: String,
+        initialFileId: Long? = null,
+        onCreated: ((Long) -> Unit)? = null
+    ) = viewModelScope.launch {
+        val clean = name.trim().take(40)
+        if (clean.isBlank()) {
+            showToast("Enter a playlist name")
+            return@launch
+        }
+        val plId = repository.createPlaylist(clean)
+        if (initialFileId != null) {
+            repository.addTrackToPlaylist(plId, initialFileId, 0)
+            showToast("Added to $clean")
+        } else {
+            showToast("Playlist '$clean' created")
+        }
+        onCreated?.invoke(plId)
+    }
+
+    fun renamePlaylist(playlist: PlaylistEntity, newName: String) = viewModelScope.launch {
+        val clean = newName.trim().take(40)
+        if (clean.isBlank()) {
+            showToast("Enter a playlist name")
+            return@launch
+        }
+        repository.renamePlaylist(playlist, clean)
+        showToast("Renamed to '$clean'")
+    }
+
+    fun deletePlaylist(playlist: PlaylistEntity) = viewModelScope.launch {
+        if (_mediaState.value.activePlaylistId == playlist.id) {
+            _mediaState.value = _mediaState.value.copy(activePlaylistId = null)
+        }
+        repository.deletePlaylist(playlist.id)
+        showToast("Playlist deleted")
+    }
+
+    fun addFileToPlaylist(playlistId: Long, fileId: Long, playlistName: String = "playlist") = viewModelScope.launch {
+        val nextOrder = (playlistTracks.value.filter { it.playlistId == playlistId }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        repository.addTrackToPlaylist(playlistId, fileId, nextOrder)
+        showToast("Added to $playlistName")
+    }
+
+    fun removeFileFromPlaylist(playlistId: Long, fileId: Long) = viewModelScope.launch {
+        repository.removeTrackFromPlaylist(playlistId, fileId)
+        showToast("Removed from playlist")
+    }
+
+    fun stepVideoTrack(delta: Int, currentFileId: Long) {
+        val vids = sortedVideoFiles()
+        if (vids.isEmpty()) return
+        NokiaNativeBridge.videoSetPlaylist(
+            vids.map {
+                NokiaNativeBridge.MediaTrack(
+                    id = it.id,
+                    name = it.name,
+                    path = it.resourceKey.removePrefix("file://"),
+                    mimeType = it.mimeType,
+                    sizeKb = it.sizeKb
+                )
+            }
+        )
+        val curIdx = vids.indexOfFirst { it.id == currentFileId }.coerceAtLeast(0)
+        val targetIdx = if (vids.size <= 1) {
+            curIdx
+        } else {
+            val stepped = NokiaNativeBridge.videoStep(delta)
+            if (stepped in vids.indices && stepped != curIdx) stepped
+            else (curIdx + delta + vids.size) % vids.size
+        }
+        val next = vids[targetIdx]
+        if (next.id == currentFileId && vids.size <= 1) return
+        NokiaNativeBridge.videoOpen(next.id, next.resourceKey.removePrefix("file://"), next.name, targetIdx)
+        _mediaState.value = _mediaState.value.copy(
+            videoPlaying = true,
+            videoPositionMs = 0,
+            videoDurationMs = 0
+        )
+        replaceTopScreen(S40Screen.VideoPlayer(next.id))
+    }
 
     fun openMediaFile(file: FileItemEntity) {
         if (file.id <= 0L) {
@@ -8448,7 +9605,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 if (_mediaState.value.isPlaying || _mediaState.value.fmPlaying) {
                     stopMusic()
                 }
-                val vids = videoLibraryFiles()
+                val vids = sortedVideoFiles()
                 val vIdx = vids.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
                 NokiaNativeBridge.videoSetPlaylist(
                     vids.map {
@@ -8470,11 +9627,16 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 navigateTo(S40Screen.VideoPlayer(file.id))
             }
             FileStorageEngine.isAudioFile(file.name, file.mimeType, file.folder) -> {
-                playSpecificAudioFile(file)
+                playSpecificAudioFile(file, playlistId = null)
                 navigateTo(S40Screen.MusicPlayer)
             }
             else -> navigateTo(S40Screen.FileDetail(file.id))
         }
+    }
+
+    fun playAudioFromPlaylist(playlistId: Long, file: FileItemEntity) {
+        playSpecificAudioFile(file, playlistId = playlistId)
+        navigateTo(S40Screen.MusicPlayer)
     }
 
     private fun syncAudioPlaylistToOsCore(list: List<FileItemEntity>) {
@@ -8491,8 +9653,13 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
-    private fun startAudioEntity(file: FileItemEntity, indexInList: Int) {
-        syncAudioPlaylistToOsCore(audioLibraryFiles())
+    private fun startAudioEntity(
+        file: FileItemEntity,
+        indexInList: Int,
+        queue: List<FileItemEntity> = activeMusicQueue(),
+        playlistId: Long? = _mediaState.value.activePlaylistId
+    ) {
+        syncAudioPlaylistToOsCore(queue)
         if (!FileStorageEngine.isRealFilePath(file.resourceKey)) {
             soundEngine.stopMelody()
             NokiaNativeBridge.musicOpen(file.id, "", file.name, indexInList)
@@ -8500,6 +9667,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             _mediaState.value = _mediaState.value.copy(
                 isPlaying = false,
                 musicPaused = false,
+                activePlaylistId = playlistId,
                 activeMusicFileId = file.id,
                 currentTrackName = file.name,
                 trackIdx = indexInList.coerceAtLeast(0),
@@ -8515,6 +9683,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             isPlaying = false,
             musicPaused = false,
             fmPlaying = false,
+            activePlaylistId = playlistId,
             activeMusicFileId = file.id,
             currentTrackName = file.name,
             trackIdx = indexInList.coerceAtLeast(0),
@@ -8561,7 +9730,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     private fun handleMusicTrackCompleted() {
-        val list = audioLibraryFiles()
+        val list = activeMusicQueue()
         val m = _mediaState.value
         if (list.isEmpty()) {
             NokiaNativeBridge.musicStop()
@@ -8571,22 +9740,26 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         syncAudioPlaylistToOsCore(list)
         val nextIdx = NokiaNativeBridge.musicNextIndexOnComplete(System.nanoTime())
         if (nextIdx in list.indices) {
-            startAudioEntity(list[nextIdx], nextIdx)
+            startAudioEntity(list[nextIdx], nextIdx, list, m.activePlaylistId)
         } else {
             NokiaNativeBridge.musicStop()
             _mediaState.value = m.copy(isPlaying = false, musicPaused = false, musicPositionMs = 0)
         }
     }
 
-    fun playSpecificAudioFile(file: FileItemEntity) {
-        val list = audioLibraryFiles()
-        val idx = list.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
-        startAudioEntity(file, idx)
+    fun playSpecificAudioFile(file: FileItemEntity, playlistId: Long? = null) {
+        val queue = if (playlistId != null) {
+            playlistTrackFiles(playlistId).ifEmpty { sortedMusicFiles() }
+        } else {
+            sortedMusicFiles()
+        }
+        val idx = queue.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
+        startAudioEntity(file, idx, queue, playlistId)
     }
 
     fun toggleMusicPlay() {
         val m = _mediaState.value
-        val list = audioLibraryFiles()
+        val list = activeMusicQueue()
         if (m.isPlaying) {
             val pausedPos = soundEngine.pauseMusic() ?: m.musicPositionMs
             NokiaNativeBridge.musicPause()
@@ -8615,7 +9788,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         val targetIdx = list.indexOfFirst { it.id == m.activeMusicFileId }.takeIf { it >= 0 }
             ?: m.trackIdx.coerceIn(0, list.lastIndex)
-        startAudioEntity(list[targetIdx], targetIdx)
+        startAudioEntity(list[targetIdx], targetIdx, list, m.activePlaylistId)
     }
 
     fun stopMusic() {
@@ -8635,7 +9808,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun nextMusicTrack(delta: Int = 1) {
-        val list = audioLibraryFiles()
+        val list = activeMusicQueue()
         if (list.isEmpty()) {
             showToast("No audio files", 1000L)
             return
@@ -8647,7 +9820,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val next = NokiaNativeBridge.musicStepTrack(delta).takeIf { it in list.indices }
             ?: ((curIdx + delta + list.size) % list.size)
         if (m.isPlaying || m.musicPaused) {
-            startAudioEntity(list[next], next)
+            startAudioEntity(list[next], next, list, m.activePlaylistId)
         } else {
             _mediaState.value = m.copy(
                 trackIdx = next,
@@ -8697,20 +9870,14 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         showToast(if (next) "Muted" else "Unmuted", 700L)
     }
 
-    fun setVideoFullscreen(fullscreen: Boolean) {
-        if (_mediaState.value.videoFullscreen == fullscreen) return
-        _mediaState.value = _mediaState.value.copy(videoFullscreen = fullscreen)
+    fun setVideoLandscape(landscape: Boolean) {
+        if (_mediaState.value.videoLandscape == landscape) return
+        _mediaState.value = _mediaState.value.copy(videoLandscape = landscape)
     }
 
-    fun toggleVideoFullscreen() {
-        val next = !_mediaState.value.videoFullscreen
-        _mediaState.value = _mediaState.value.copy(videoFullscreen = next)
-    }
-
-    fun toggleVideoFillMode() {
-        val next = !_mediaState.value.videoFillMode
-        _mediaState.value = _mediaState.value.copy(videoFillMode = next)
-        showToast(if (next) "Fill screen" else "Original ratio", 800L)
+    fun toggleVideoLandscape() {
+        val next = !_mediaState.value.videoLandscape
+        _mediaState.value = _mediaState.value.copy(videoLandscape = next)
     }
 
     fun updateVideoPlaybackState(playing: Boolean, positionMs: Int, durationMs: Int) {
@@ -8725,10 +9892,24 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
-    fun toggleRepeat() {
-        val next = NokiaNativeBridge.musicToggleRepeat()
-        _mediaState.value = _mediaState.value.copy(repeatOn = next)
+    fun repeatModeLabel(mode: Int = _mediaState.value.repeatMode): String = when (mode) {
+        1 -> "All"
+        2 -> "One"
+        else -> "Off"
     }
+
+    fun cycleRepeatMode() {
+        val nextMode = NokiaNativeBridge.musicCycleRepeatMode()
+        _mediaState.value = _mediaState.value.copy(
+            repeatMode = nextMode,
+            repeatOn = nextMode != 0
+        )
+    }
+
+    fun toggleRepeat() {
+        cycleRepeatMode()
+    }
+
     fun toggleShuffle() {
         val next = NokiaNativeBridge.musicToggleShuffle()
         _mediaState.value = _mediaState.value.copy(shuffleOn = next)
@@ -8744,6 +9925,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
     private var radioAutoPlayPending: Boolean = false
     private val radioPlayAttemptToken = java.util.concurrent.atomic.AtomicLong(0L)
+    private var radioSeekJob: Job? = null
 
     fun currentRadioStation(): NokiaNativeBridge.RadioStation? {
         val m = _mediaState.value
@@ -8807,6 +9989,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun setRadioMode(offlineHw: Boolean) {
+        radioSeekJob?.cancel()
+        radioSeekJob = null
         radioAutoPlayPending = false
         radioPlayAttemptToken.incrementAndGet()
         soundEngine.stopMelody()
@@ -8824,6 +10008,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             fmPlaying = false,
             fmBuffering = false,
             radioHwPlaying = false,
+            radioHwSeeking = false,
+            radioHwSeekDir = 0,
+            radioHwSeekProgress = -1,
             radioError = null,
             radioHwSupported = cap.available,
             radioHwDriverName = cap.driverLabel,
@@ -8844,29 +10031,75 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun seekHwRadio(upward: Boolean) {
-        val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
-        val headset = soundEngine.hasHeadsetConnected()
-        if (!cap.available) {
-            _mediaState.value = _mediaState.value.copy(
-                radioHwSupported = false,
-                radioHwDriverName = cap.driverLabel,
-                radioHeadsetPlugged = headset,
-                radioError = "No FM hardware chip"
-            )
-            showToast("No FM hardware chip", 1400L)
-            return
-        }
-        val newFreq = com.example.engine.HardwareFmTuner.seek(upward)
-        val sig = NokiaNativeBridge.radioHwSignal()
+        radioSeekJob?.cancel()
+        val startKhz = _mediaState.value.radioHwFreqKhz.coerceIn(87500, 108000)
+        val startPct = (4 + ((startKhz - 87500) * 92) / (108000 - 87500)).coerceIn(4, 96)
+        val dir = if (upward) 1 else -1
         _mediaState.value = _mediaState.value.copy(
-            radioHwSupported = true,
-            radioHwDriverName = cap.driverLabel,
-            radioHeadsetPlugged = headset,
-            radioHwFreqKhz = newFreq,
-            radioHwSignal = sig,
+            radioHwSeeking = true,
+            radioHwSeekDir = dir,
+            radioHwSeekProgress = startPct,
             radioError = null
         )
-        showToast(NokiaNativeBridge.radioFormatFreqMhz(newFreq), 800L)
+        radioSeekJob = viewModelScope.launch {
+            var animPct = startPct
+            val animJob = launch {
+                while (true) {
+                    delay(120L)
+                    animPct += dir * 9
+                    if (animPct > 96) animPct = 4
+                    if (animPct < 4) animPct = 96
+                    _mediaState.value = _mediaState.value.copy(
+                        radioHwSeeking = true,
+                        radioHwSeekDir = dir,
+                        radioHwSeekProgress = animPct
+                    )
+                }
+            }
+            try {
+                val cap = withContext(Dispatchers.IO) {
+                    com.example.engine.HardwareFmTuner.probe(getApplication())
+                }
+                val headset = soundEngine.hasHeadsetConnected()
+                if (!cap.available) {
+                    delay(320L)
+                    animJob.cancel()
+                    _mediaState.value = _mediaState.value.copy(
+                        radioHwSupported = false,
+                        radioHwDriverName = cap.driverLabel,
+                        radioHeadsetPlugged = headset,
+                        radioHwSeeking = false,
+                        radioHwSeekDir = 0,
+                        radioHwSeekProgress = -1,
+                        radioError = "No FM hardware chip"
+                    )
+                    showToast("No FM hardware chip", 1400L)
+                    return@launch
+                }
+                val newFreq = withContext(Dispatchers.IO) {
+                    com.example.engine.HardwareFmTuner.seek(upward)
+                }
+                val sig = withContext(Dispatchers.IO) {
+                    NokiaNativeBridge.radioHwSignal()
+                }
+                animJob.cancel()
+                _mediaState.value = _mediaState.value.copy(
+                    radioHwSupported = true,
+                    radioHwDriverName = cap.driverLabel,
+                    radioHeadsetPlugged = headset,
+                    radioHwFreqKhz = newFreq,
+                    radioHwSignal = sig,
+                    radioHwSeeking = false,
+                    radioHwSeekDir = 0,
+                    radioHwSeekProgress = -1,
+                    radioError = null
+                )
+                showToast(NokiaNativeBridge.radioFormatFreqMhz(newFreq), 900L)
+            } finally {
+                animJob.cancel()
+                radioSeekJob = null
+            }
+        }
     }
 
     fun refreshRadioStations() {
@@ -9019,9 +10252,19 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val m = _mediaState.value
         if (m.radioOfflineMode) {
             if (m.radioHwPlaying) {
+                radioSeekJob?.cancel()
+                radioSeekJob = null
                 com.example.engine.HardwareFmTuner.close()
                 NokiaNativeBridge.radioSetPlayState(NokiaNativeBridge.RADIO_STATE_STOPPED)
-                _mediaState.value = m.copy(radioHwPlaying = false, fmPlaying = false, fmBuffering = false, radioError = null)
+                _mediaState.value = m.copy(
+                    radioHwPlaying = false,
+                    fmPlaying = false,
+                    fmBuffering = false,
+                    radioHwSeeking = false,
+                    radioHwSeekDir = 0,
+                    radioHwSeekProgress = -1,
+                    radioError = null
+                )
                 return
             }
             val cap = com.example.engine.HardwareFmTuner.probe(getApplication())
@@ -9250,6 +10493,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     }
 
     fun toggleCameraLens() {
+        if (_mediaState.value.videoRecording) {
+            showToast("Stop recording first", 900L)
+            return
+        }
         val next = !_mediaState.value.cameraFrontLens
         if (NokiaNativeBridge.cameraSwitchLens(next)) {
             syncCameraFromNativeOs()
@@ -9610,6 +10857,18 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun flipEditImageV() {
         _imageEditState.value = NokiaImageEditor.toggleFlipV(_imageEditState.value)
         showToast(if (_imageEditState.value.flipV) "Flipped vertical" else "Flip V cleared", 700L)
+    }
+
+    fun cycleEditFilter() {
+        _imageEditState.value = NokiaImageEditor.cycleFilter(_imageEditState.value)
+        showToast("Filter: ${_imageEditState.value.filter.label}", 700L)
+    }
+
+    fun cycleEditBrightness() {
+        _imageEditState.value = NokiaImageEditor.cycleBrightness(_imageEditState.value)
+        val b = _imageEditState.value.brightness
+        val lbl = if (b > 0) "+$b" else "$b"
+        showToast("Brightness: $lbl", 700L)
     }
 
     fun setEditOverlayText(text: String) {
@@ -9985,6 +11244,94 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun deleteNote(note: NoteEntity) = viewModelScope.launch {
         repository.deleteNote(note)
         showToast("Note deleted")
+    }
+    fun setNoteEditFocusTitle(focusTitle: Boolean) {
+        if (currentScreen.value !is S40Screen.NoteEdit) return
+        if (_t9Digits.value.isNotEmpty()) commitT9Word()
+        _composeFocusRecipient.value = focusTitle
+        syncEditorStates()
+    }
+    fun hasUnsavedNoteChanges(screen: S40Screen.NoteEdit): Boolean {
+        val existing = screen.noteId?.let { id -> notes.value.find { it.id == id } }
+        val existingBody = existing?.body.orEmpty()
+        val existingTitle = existing?.title?.ifBlank { "Untitled" } ?: "Untitled"
+        val currentTitle = recipientEditor.snapshot().text.trim().ifBlank { "Untitled" }
+        return bodyEditor.snapshot().text != existingBody || currentTitle != existingTitle
+    }
+    fun exitNoteEdit(screen: S40Screen.NoteEdit) {
+        val doExit = {
+            recipientEditor.setText("", recordUndo = false)
+            bodyEditor.setText("", recordUndo = false)
+            _composeFocusRecipient.value = false
+            syncEditorStates()
+            navigateBack()
+        }
+        if (hasUnsavedNoteChanges(screen)) {
+            showDialog(
+                S40Dialog(
+                    title = "Exit without saving?",
+                    message = "Discard unsaved changes to this note?",
+                    isConfirm = true,
+                    leftSoftLabel = "Cancel",
+                    rightSoftLabel = "Exit",
+                    confirmOnRight = true,
+                    onConfirm = doExit
+                )
+            )
+        } else {
+            doExit()
+        }
+    }
+    fun buildNoteEditOptions(screen: S40Screen.NoteEdit): List<ContextOption> = listOf(
+        ContextOption("exit", "Exit") { exitNoteEdit(screen) }
+    )
+    fun buildNotesListOptions(selectedIdx: Int): List<ContextOption> {
+        val currentNotes = notes.value
+        val selectedNote = currentNotes.getOrNull(selectedIdx.coerceIn(0, (currentNotes.size - 1).coerceAtLeast(0)))
+        return buildList {
+            add(ContextOption("new", "New note") { navigateTo(S40Screen.NoteEdit()) })
+            if (selectedNote != null) {
+                val noteTitle = selectedNote.title.ifBlank { "Untitled" }
+                add(ContextOption("open", "Open") {
+                    navigateTo(S40Screen.NoteEdit(selectedNote.id, noteTitle))
+                })
+                add(ContextOption("copy", "Copy") {
+                    val content = selectedNote.body.ifBlank { noteTitle }
+                    val res = com.example.platform.NokiaClipboard.copyText(content, label = noteTitle)
+                    showToast(if (res.isSuccess) "Copied" else res.message, 900L)
+                })
+                add(ContextOption("share", "Share") {
+                    val content = selectedNote.body.ifBlank { noteTitle }
+                    val res = com.example.platform.NokiaShare.shareText(
+                        content,
+                        title = noteTitle
+                    )
+                    if (!res.isSuccess) showToast(res.message)
+                })
+                add(ContextOption("rename", "Edit title") {
+                    showDialog(
+                        S40Dialog(
+                            title = "Note title",
+                            message = "Enter title:",
+                            isInput = true,
+                            inputLabel = "Title",
+                            inputInitial = noteTitle,
+                            maxLength = com.example.engine.SmsMmsUtils.MAX_NOTE_TITLE_CHARS,
+                            onConfirmText = { raw ->
+                                val clean = raw.trim().ifBlank { "Untitled" }
+                                    .take(com.example.engine.SmsMmsUtils.MAX_NOTE_TITLE_CHARS)
+                                saveNote(selectedNote.copy(title = clean, updatedAt = System.currentTimeMillis()))
+                            }
+                        )
+                    )
+                })
+                add(ContextOption("del", "Delete note") {
+                    val nextMaxIdx = (currentNotes.size - 2).coerceAtLeast(0)
+                    deleteNote(selectedNote)
+                    if (selectedIdx > nextMaxIdx) setSelectedIndex(nextMaxIdx)
+                })
+            }
+        }
     }
     fun daysInCalendarMonth(
         year: Int = _organizerState.value.selectedCalYear,
@@ -10411,7 +11758,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             val existing = screen.noteId?.let { id -> notes.value.find { it.id == id } }
             val existingBody = existing?.body.orEmpty()
             val existingTitle = existing?.title?.ifBlank { "Untitled" } ?: "Untitled"
-            val currentTitle = screen.initialTitle.ifBlank { "Untitled" }
+            val currentTitle = recipientEditor.snapshot().text.trim().ifBlank { "Untitled" }
             bodyEditor.snapshot().text != existingBody || currentTitle != existingTitle
         }
         showDialog(
@@ -10428,7 +11775,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
                 confirmOnRight = true,
                 onConfirm = {
                     if (screen is S40Screen.NoteEdit) {
+                        recipientEditor.setText("", recordUndo = false)
                         bodyEditor.setText("", recordUndo = false)
+                        _composeFocusRecipient.value = false
                         syncEditorStates()
                     }
                     goHomeStandby()
@@ -11129,6 +12478,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             runCatching { getApplication<Application>().unregisterReceiver(usbEventReceiver) }
             usbReceiverRegistered = false
         }
+        radioSeekJob?.cancel()
+        radioSeekJob = null
         soundEngine.stopMelody()
         voiceRecorder.cancel()
         com.example.engine.HardwareFmTuner.close()

@@ -253,6 +253,7 @@ enum class S40Wallpaper(val id: String, val displayName: String, val drawableRes
 enum class S40ProfileId(val id: String, val displayName: String) {
     GENERAL("general", "General"),
     SILENT("silent", "Silent"),
+    VIBRATION("vibration", "Vibration"),
     MEETING("meeting", "Meeting"),
     OUTDOOR("outdoor", "Outdoor"),
     PAGER("pager", "Pager");

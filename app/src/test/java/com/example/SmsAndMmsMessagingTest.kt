@@ -113,13 +113,15 @@ class SmsAndMmsMessagingTest {
         assertTrue(vm.messages.value.none { it.folder == "SENT" && it.body == "Hello Nokia" })
         vm.dismissDialog()
 
-        // Ready SIM + Flight mode -> blocked for SMS
+        // Ready SIM + Flight mode -> network rejection dialog & saved to DRAFTS for retry
         S40SystemActions.testSimOverride = DeviceSimInfo(DeviceSimStatus.READY, "Nokia GSM")
         vm.setSetting("flight_mode", "true")
         awaitCondition { vm.settings.value.flightMode }
         vm.sendComposedMessage(S40Screen.MessageCompose("SMS"))
-        assertEquals("Turn off Flight mode to send SMS", vm.toast.value)
+        awaitCondition { vm.dialog.value?.title == "Send failed" }
+        awaitCondition { vm.messages.value.any { it.folder == "DRAFTS" && it.body == "Hello Nokia" && it.deliveryStatus.contains("Flight mode on") } }
         assertTrue(vm.messages.value.none { it.folder == "SENT" && it.body == "Hello Nokia" })
+        vm.dismissDialog()
 
         // Flight mode off -> SMS sent & delivery report toast shown
         vm.setSetting("flight_mode", "false")
@@ -132,7 +134,7 @@ class SmsAndMmsMessagingTest {
     }
 
     @Test
-    fun mmsAutoConvertsFromSmsQueuesInOutboxWhenPacketDataOffAndResendsSuccessfully() {
+    fun mmsAutoConvertsFromSmsSavesRejectedInDraftsAndRetriesSuccessfully() {
         val vm = S40ViewModel(app)
         shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
         vm.skipBoot()
@@ -147,30 +149,33 @@ class SmsAndMmsMessagingTest {
         vm.setComposeSubject("Trip photo")
         assertEquals("MMS", vm.effectiveComposeType("SMS"))
 
-        // Reject attachments exceeding 300 KB
-        assertFalse(vm.attachMediaToCompose(photoFile.absolutePath, "Huge.jpg", "image/jpeg", 350))
-        assertEquals("Message too large", vm.dialog.value?.title)
+        // Reject oversized video/audio exceeding 300 KB
+        assertFalse(vm.attachMediaToCompose("/tmp/BigClip.mp4", "BigClip.mp4", "video/mp4", 350))
+        assertEquals("File is too large for MMS", vm.dialog.value?.title)
         vm.dismissDialog()
 
-        // Turn Packet Data OFF -> MMS queues in OUTBOX
+        // Turn Packet Data OFF -> network rejection saves MMS in DRAFTS with error dialog
         vm.setSetting("mobile_data_enabled", "false")
         awaitCondition { !vm.settings.value.mobileDataEnabled }
 
         vm.sendComposedMessage(smsScreen)
-        awaitCondition { vm.messages.value.any { it.folder == "OUTBOX" && it.attachmentName == photoFile.name } }
-        val queued = vm.messages.value.first { it.folder == "OUTBOX" && it.attachmentName == photoFile.name }
-        assertEquals("MMS", queued.type)
-        assertEquals("Trip photo", queued.subject)
-        assertTrue(queued.deliveryStatus.contains("Packet data off"))
+        awaitCondition { vm.dialog.value?.title == "Send failed" }
+        vm.dismissDialog()
+        awaitCondition { vm.messages.value.any { it.folder == "DRAFTS" && it.attachmentName == photoFile.name } }
+        val rejected = vm.messages.value.first { it.folder == "DRAFTS" && it.attachmentName == photoFile.name }
+        assertEquals("MMS", rejected.type)
+        assertEquals("Trip photo", rejected.subject)
+        assertTrue(rejected.deliveryStatus.contains("Packet data off"))
+        assertEquals(1, rejected.failedRecipientStatuses().size)
 
-        // Enable Packet Data ON & Resend from Outbox -> moves to SENT and bumps packet data counter
-        val kbBefore = vm.settings.value.packetDataKb
+        // Enable Packet Data ON & Retry failed -> moves to SENT and updates recipient status
         vm.setSetting("mobile_data_enabled", "true")
         awaitCondition { vm.settings.value.mobileDataEnabled }
 
-        vm.resendOutboxMessage(queued)
-        awaitCondition { vm.messages.value.any { it.id == queued.id && it.folder == "SENT" } }
-        awaitCondition { vm.settings.value.packetDataKb > kbBefore }
+        vm.retryFailedRecipients(rejected)
+        awaitCondition { vm.messages.value.any { it.id == rejected.id && it.folder == "SENT" } }
+        val retried = vm.messages.value.first { it.id == rejected.id }
+        assertTrue(retried.failedRecipientStatuses().isEmpty())
     }
 
     @Test
@@ -343,5 +348,219 @@ class SmsAndMmsMessagingTest {
         assertEquals(1, selectedTab)
         composeRule.onNodeWithTag("symbol_picker_cell_0").performClick()
         assertEquals(0, pickedCell)
+    }
+
+    @Test
+    fun multiRecipientDeduplicationCapChargeConfirmAndMmsLimitPresetsWork() {
+        val contacts = listOf(
+            ContactEntity(name = "Amit", phone = "9811111101"),
+            ContactEntity(name = "Neha", phone = "+91 98111 11102")
+        )
+        // Duplicate 9811111101 twice + cap at 10 unique recipients
+        val twelve = (1..12).joinToString(", ") { i ->
+            if (i <= 2) "9811111101" else "98111111%02d".format(i)
+        }
+        val parsed = com.example.data.MessageMetaUtils.parseUniqueRecipients(twelve, contacts)
+        assertEquals(10, parsed.size)
+        assertEquals("Amit", parsed.first().displayName)
+        assertEquals("10 recipients", com.example.data.MessageMetaUtils.formatRecipientCount(parsed.size))
+
+        // SMS charge calculation: 3 contacts * 2 GSM-7 parts = 6 SMS; Hindi/Unicode 2 parts (>70 chars)
+        assertEquals(
+            "Send to 3 contacts? 6 SMS will be charged.",
+            SmsMmsUtils.chargeConfirmMessage("SMS", 3, "a".repeat(165), "Full")
+        )
+        assertEquals(
+            "Send to 2 contacts? 4 SMS will be charged.",
+            SmsMmsUtils.chargeConfirmMessage("SMS", 2, "अ".repeat(75), "Full")
+        )
+        assertEquals(
+            "Send to 3 contacts? 3 MMS will be charged.",
+            SmsMmsUtils.chargeConfirmMessage("MMS", 3, "Photo")
+        )
+
+        // MMS limit preset cycle: 100 -> 300 -> 600 -> 1024 (1 MB) -> 100
+        assertEquals(300, SmsMmsUtils.nextMmsLimitKb(100))
+        assertEquals(600, SmsMmsUtils.nextMmsLimitKb(300))
+        assertEquals(1024, SmsMmsUtils.nextMmsLimitKb(600))
+        assertEquals(100, SmsMmsUtils.nextMmsLimitKb(1024))
+        assertEquals("1 MB", SmsMmsUtils.formatMmsLimitLabel(1024))
+
+        // Attachment & RecipientDeliveryStatus JSON round-trip
+        val attList = listOf(
+            com.example.data.MessageAttachmentEntry("/a.jpg", "a.jpg", "image/jpeg", 42, compressed = true),
+            com.example.data.MessageAttachmentEntry("/b.amr", "b.amr", "audio/amr", 18, compressed = false)
+        )
+        val decodedAtts = com.example.data.MessageMetaUtils.decodeAttachments(
+            com.example.data.MessageMetaUtils.encodeAttachments(attList)
+        )
+        assertEquals(2, decodedAtts.size)
+        assertTrue(decodedAtts[0].compressed)
+        assertEquals("b.amr", decodedAtts[1].name)
+
+        val msg = MessageEntity(
+            folder = "SENT",
+            senderOrRecipient = "Amit, Neha",
+            body = "Hi",
+            recipientStatusesJson = com.example.data.MessageMetaUtils.encodeRecipientStatuses(
+                listOf(
+                    com.example.data.RecipientDeliveryStatus("9811111101", "Amit", "Delivered"),
+                    com.example.data.RecipientDeliveryStatus("9811111102", "Neha", "Failed", "Network timeout")
+                )
+            )
+        )
+        assertEquals(1, msg.failedRecipientStatuses().size)
+        assertEquals("Neha", msg.failedRecipientStatuses().first().label)
+    }
+
+    @Test
+    fun composeSoftkeysConfirmMultiSendDraftAutoSavePickerAndImageCompressionWork() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        val compose = S40Screen.MessageCompose("SMS")
+        vm.navigateTo(compose)
+
+        // Empty body & empty recipient -> center OK hidden, right softkey is Back
+        assertEquals(Triple("Options", "", "Back"), vm.composeSoftkeys(compose))
+
+        // Focusing To row shows center OK = "Select"
+        vm.setComposeFocusRow(compose, 0)
+        assertEquals("Select", vm.composeSoftkeys(compose).second)
+
+        // Filling To + body shows center OK = "Send" when focused on BODY, right = "Clear"
+        vm.setComposeRecipient("9811111101, 9811111102")
+        vm.setComposeFocusRow(compose, 1)
+        vm.setTextBuffer("Hello friends")
+        assertEquals(Triple("Options", "Send", "Clear"), vm.composeSoftkeys(compose))
+
+        // Sending to 2 recipients shows charge confirmation dialog before sending
+        vm.sendComposedMessage(compose)
+        val confirm = vm.dialog.value
+        assertNotNull(confirm)
+        assertEquals("Confirm send", confirm?.title)
+        assertEquals("Send to 2 contacts? 2 SMS will be charged.", confirm?.message)
+        assertEquals("Cancel", confirm?.leftSoftLabel)
+        assertEquals("Send", confirm?.rightSoftLabel)
+        vm.dismissDialog()
+
+        // Pressing Back / exiting compose with unsent text auto-saves to Drafts
+        vm.exitComposeWithAutoDraft(compose)
+        awaitCondition { vm.messages.value.any { it.folder == "DRAFTS" && it.body == "Hello friends" } }
+
+        // Select file picker payload & folder navigation preserves pickMode and returns straight to compose
+        vm.navigateTo(S40Screen.MessageCompose("MMS", initialRecipient = "9811111101"))
+        vm.openComposeFilePicker()
+        val pickerScreen = vm.currentScreen.value as? S40Screen.FileManagerHome
+        assertNotNull(pickerScreen)
+        assertTrue(pickerScreen!!.pickMode)
+        val pickerPayload = com.example.ui.components.buildCppFbExtraPayload(
+            screen = pickerScreen,
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = emptyList(),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = com.example.viewmodel.MediaUiState(),
+            org = com.example.viewmodel.OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = com.example.viewmodel.ContactEditDraft(),
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone"
+        )
+        assertEquals("Select file", pickerPayload?.headerTitle)
+        assertEquals("Select", pickerPayload?.softLeft)
+
+        // Attaching oversized real photo shrinks non-destructively into MMS limit & attaches multiple files
+        val largeBmp = android.graphics.Bitmap.createBitmap(1200, 900, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(largeBmp)
+        c.drawColor(android.graphics.Color.rgb(40, 120, 210))
+        val rawPhoto = File(app.cacheDir, "big_photo_test.png")
+        try {
+            rawPhoto.outputStream().use { largeBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            largeBmp.recycle()
+            val fileEntity = com.example.data.FileItemEntity(
+                name = "big_photo_test.png",
+                folder = "Images",
+                mimeType = "image/png",
+                resourceKey = rawPhoto.absolutePath,
+                sizeKb = 650 // simulate >300 KB original reporting size
+            )
+            // Navigate back onto Compose before testing attachFileItemToComposeFromPicker flow
+            assertTrue(vm.attachFileItemToComposeFromPicker(fileEntity))
+            assertTrue(vm.currentScreen.value is S40Screen.MessageCompose)
+            assertEquals(1, vm.composeAttachments.value.size)
+
+            // Attach second small file directly -> multiple attachments preserved
+            assertTrue(vm.attachMediaToCompose("/tmp/voice.amr", "voice.amr", "audio/amr", 12))
+            assertEquals(2, vm.composeAttachments.value.size)
+
+            // Verify MessageCompose stacked payload structure
+            val composePayload = com.example.ui.components.buildCppFbExtraPayload(
+                screen = S40Screen.MessageCompose("MMS"),
+                settings = S40Settings(),
+                nowMillis = 0L,
+                contacts = emptyList(),
+                messages = emptyList(),
+                events = emptyList(),
+                notes = emptyList(),
+                files = emptyList(),
+                bookmarks = emptyList(),
+                j2meApps = emptyList(),
+                permRecords = emptyList(),
+                dialBuffer = "",
+                media = com.example.viewmodel.MediaUiState(),
+                org = com.example.viewmodel.OrganizerUiState(),
+                ussdCode = "",
+                textBuf = "Check photos",
+                composeRec = "9811111101, 9811111102",
+                composeSubj = "Trip",
+                composeAttachmentName = "big_photo_test.png",
+                composeFocusRec = false,
+                inputModeBadge = "Abc",
+                contactEditDraft = com.example.viewmodel.ContactEditDraft(),
+                browserAddressText = "",
+                fileSearchQuery = "",
+                fileMgrHomeRows = emptyList(),
+                fileMgrFolderEntries = emptyList(),
+                activeFileStorage = "Phone",
+                composeAttachments = vm.composeAttachments.value,
+                composeForcedMms = true
+            )
+            assertNotNull(composePayload)
+            assertTrue(composePayload!!.stackedForm)
+            assertEquals("New MMS", composePayload.headerTitle)
+            assertTrue(composePayload.rowSubtitles.contains("SUB:2 recipients"))
+            assertTrue(composePayload.rowSubtitles.contains("MULTILINE"))
+            assertTrue(composePayload.rowSubtitles.contains("CAPTION"))
+            assertEquals(2, composePayload.rowLabels.count { it == "Attachment" })
+        } finally {
+            rawPhoto.delete()
+        }
+
+        // MessageSendTo center softkey is Select and manual number entry appends deduplicated recipients cleanly
+        assertEquals("Select", S40Screen.MessageSendTo("SMS").centerSoftLabel)
+        val composeClean = S40Screen.MessageCompose("SMS", initialRecipient = "9811111101")
+        vm.navigateTo(composeClean)
+        assertFalse(vm.addComposeRecipientManual("   "))
+        assertFalse(vm.addComposeRecipientManual("9811111101")) // duplicate rejected
+        assertTrue(vm.addComposeRecipientManual("9822222202, 9833333303"))
+        assertEquals("9811111101, 9822222202, 9833333303", vm.composeRecipient.value)
     }
 }

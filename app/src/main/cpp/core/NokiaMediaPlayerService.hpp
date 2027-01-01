@@ -44,6 +44,7 @@ struct NokiaMusicPlayerState {
     uint64_t durationMs = 0ULL;
     uint8_t volumePercent = 80;
     bool repeatOn = false;
+    int32_t repeatMode = 0; // 0=Off, 1=All, 2=One
     bool shuffleOn = false;
     std::string lastError{};
 };
@@ -127,6 +128,9 @@ public:
     uint8_t adjustAudioVolume(const NokiaHalDevice& hal, int32_t delta);
     void setRepeat(bool enabled) noexcept;
     bool toggleRepeat() noexcept;
+    void setRepeatMode(int32_t mode) noexcept;
+    int32_t cycleRepeatMode() noexcept;
+    [[nodiscard]] int32_t repeatMode() const noexcept { return music_.repeatMode; }
     void setShuffle(bool enabled) noexcept;
     bool toggleShuffle() noexcept;
     void syncAudioState(

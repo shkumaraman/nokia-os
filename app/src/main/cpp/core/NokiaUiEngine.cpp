@@ -36,8 +36,8 @@ constexpr const char* kMainMenuRoutes[20] = {
     "sim_services"
 };
 
-// Matches SettingsScreens.kt SettingsHomeScreen() order (20 items)
-constexpr const char* kSettingsHomeRoutes[20] = {
+// Matches SettingsHome order (19 items; SW update lives directly inside Device info)
+constexpr const char* kSettingsHomeRoutes[19] = {
     "profiles_list",
     "tones_settings",
     "display_settings",
@@ -54,7 +54,6 @@ constexpr const char* kSettingsHomeRoutes[20] = {
     "accessibility_settings",
     "emergency_alerts_settings",
     "permission_manager",
-    "software_update",
     "memory_status",
     "device_info",
     "restore_factory"
@@ -90,10 +89,11 @@ constexpr const char* kCallRegisterHomeRoutes[7] = {
     "positioning_log"
 };
 
-// Matches PhoneModels.kt S40ProfileId.entries order (5 profiles)
-constexpr const char* kProfileIds[5] = {
+// Matches PhoneModels.kt S40ProfileId.entries order (6 profiles)
+constexpr const char* kProfileIds[6] = {
     "general",
     "silent",
+    "vibration",
     "meeting",
     "outdoor",
     "pager"
@@ -973,7 +973,7 @@ NokiaUiSoftkeys NokiaUiEngine::defaultSoftkeysFor(NokiaUiScreenId screenId) {
         case NokiaUiScreenId::DEVICE_INFO:
         case NokiaUiScreenId::CONTACT_MEMORY:
         case NokiaUiScreenId::POSITIONING_LOG:
-            return {"OK", "", "Back"};
+            return {"", "", "Back"};
         case NokiaUiScreenId::CONTACTS_LIST:
         case NokiaUiScreenId::CONTACT_GROUPS:
             return {"Options", "View", "Back"};
@@ -1065,7 +1065,7 @@ NokiaUiSoftkeys NokiaUiEngine::defaultSoftkeysFor(NokiaUiScreenId screenId) {
             return {"Options", "Install", "Back"};
         case NokiaUiScreenId::J2ME_COMPAT_REPORT:
         case NokiaUiScreenId::BROWSER_PAGE_INFO:
-            return {"OK", "", "Back"};
+            return {"", "", "Back"};
         case NokiaUiScreenId::APP_PERMISSION_DETAIL:
             return {"Options", "Change", "Back"};
         case NokiaUiScreenId::BROWSER_ADDRESS_BAR:

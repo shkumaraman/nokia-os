@@ -25,20 +25,21 @@ sealed class S40Screen(
         val initialAttachmentPath: String = "",
         val initialAttachmentName: String = "",
         val initialAttachmentMime: String = "",
-        val initialAttachmentSizeKb: Int = 0
+        val initialAttachmentSizeKb: Int = 0,
+        val initialAttachmentsJson: String = ""
     ) : S40Screen(
         when (type.uppercase()) {
-            "MMS" -> "Create MMS"
+            "MMS" -> "New MMS"
             "AUDIO" -> "Audio msg."
             "FLASH" -> "Flash msg."
             "EMAIL" -> "Write mail"
-            else -> "Create msg."
+            else -> "New SMS"
         },
         "Options",
-        "Send",
+        "",
         "Back"
     )
-    data class MessageSendTo(val type: String = "SMS") : S40Screen("Send to", "Options", "Send", "Back")
+    data class MessageSendTo(val type: String = "SMS") : S40Screen("Send to", "Options", "Select", "Back")
     data class MessageFolder(
         val folder: String,
         val filterType: String? = null
@@ -58,15 +59,21 @@ sealed class S40Screen(
     data object VoiceMailbox : S40Screen("Voice msg.", "Call", "Call", "Back")
 
     // B. Contacts
-    data object ContactsList : S40Screen("Contacts", "Options", "View", "Back")
+    data object ContactsList : S40Screen("Contacts", "Options", "New", "Back")
     data class ContactDetail(val contactId: Long) : S40Screen("Contact", "Options", "Call", "Back")
-    data class ContactEdit(val contactId: Long? = null) : S40Screen(
-        if (contactId == null) "Add contact" else "Edit contact", "Save", "Save", "Cancel"
+    data class ContactEdit(
+        val contactId: Long? = null,
+        val startWithNewNumber: Boolean = false
+    ) : S40Screen(
+        if (contactId == null) "New contact" else "Edit contact",
+        if (contactId == null) "Add" else "Save",
+        "OK",
+        "Back"
     )
     data object ContactGroups : S40Screen("Caller groups", "Options", "View", "Back")
     data object SpeedDial : S40Screen("Speed dials", "Assign", "Assign", "Back")
     data object BusinessCard : S40Screen("My card", "Options", "Send", "Back")
-    data object ContactMemory : S40Screen("Memory status", "OK", "", "Back")
+    data object ContactMemory : S40Screen("Memory status", "", "", "Back")
 
     // C. Call Register
     data object CallRegisterHome : S40Screen("Call register", "Options", "Select", "Back")
@@ -85,10 +92,10 @@ sealed class S40Screen(
     data object CallTimers : S40Screen("Call timers", "Reset", "Reset", "Back")
     data object DataCounters : S40Screen("Packet data", "Reset", "Reset", "Back")
     data object MessageLog : S40Screen("Message log", "Clear", "", "Back")
-    data object PositioningLog : S40Screen("Positioning", "OK", "", "Back")
+    data object PositioningLog : S40Screen("Positioning", "", "", "Back")
 
     // D. Settings
-    data object SettingsHome : S40Screen("Settings", "Select", "Select", "Back")
+    data object SettingsHome : S40Screen("Settings", "Select", "Open", "Back")
     data object ProfilesList : S40Screen("Profiles", "Options", "Activate", "Back")
     data class ProfileEdit(val profileId: String) : S40Screen("Personalise", "Save", "Change", "Back")
     data object TonesSettings : S40Screen("Tones", "Select", "Change", "Back")
@@ -122,7 +129,10 @@ sealed class S40Screen(
     data object PhoneSettings : S40Screen("Phone settings", "Select", "Change", "Back")
     data object LanguagePicker : S40Screen("Language", "Select", "Select", "Back")
     data object EnhancementsSettings : S40Screen("Enhancements", "Select", "Toggle", "Back")
-    data object ConfigSettings : S40Screen("Configuration", "Select", "Change", "Back")
+    data object ConfigSettings : S40Screen("APNs", "Options", "Edit", "Back")
+    data class ApnEditor(val apnId: String? = null) : S40Screen(
+        if (apnId == null) "New APN" else "Edit APN", "Options", "Edit", "Back"
+    )
     data object SecuritySettings : S40Screen("Security", "Select", "Open", "Back")
     data object AccessCodesSettings : S40Screen("Access codes", "Select", "Change", "Back")
     data object AccessibilitySettings : S40Screen("Accessibility", "Select", "Toggle", "Back")
@@ -130,7 +140,7 @@ sealed class S40Screen(
     data object BootSettings : S40Screen("Boot & Power", "Select", "Change", "Back")
     data object ThemePicker : S40Screen("Themes", "Options", "Apply", "Back")
     data object WallpaperPicker : S40Screen("Wallpaper", "Options", "Apply", "Back")
-    data object DeviceInfo : S40Screen("Device info", "OK", "", "Back")
+    data object DeviceInfo : S40Screen("Device info", "", "", "Back")
     data object SoftwareUpdate : S40Screen("SW update", "Check", "Check", "Back")
     data object MemoryStatus : S40Screen("Memory & storage", "Clean", "Select", "Back")
     data object SimServices : S40Screen("SIM services", "Options", "Select", "Back")
@@ -142,19 +152,32 @@ sealed class S40Screen(
     data object GalleryHome : S40Screen("Gallery", "Options", "Open", "Back")
     data class GalleryFolder(val folder: String, val storage: String = "All") :
         S40Screen(folder, "Options", "Open", "Back")
-    data object FileManagerHome : S40Screen("Files", "Options", "Open", "Back")
-    data class FileManagerFolder(val folder: String, val storage: String = "Phone") :
-        S40Screen(folder, "Options", "Open", "Back")
+    data class FileManagerHome(val pickMode: Boolean = false) :
+        S40Screen(if (pickMode) "Select file" else "Files", if (pickMode) "Select" else "Options", "Open", "Back")
+    data class FileManagerFolder(
+        val folder: String,
+        val storage: String = "Phone",
+        val pickMode: Boolean = false
+    ) : S40Screen(
+        if (pickMode) "Select file" else folder,
+        if (pickMode) "Select" else "Options",
+        if (pickMode) "Select" else "Open",
+        "Back"
+    )
     data class FileDetail(val fileId: Long) : S40Screen("Photo", "Options", "Zoom+", "Back")
     data class ImageEditor(val fileId: Long) : S40Screen("Image editor", "Options", "Apply", "Back")
     data class Slideshow(val startFileId: Long? = null) : S40Screen("Slideshow", "Options", "Pause", "Back")
 
     // F. Media
-    data object MediaHome : S40Screen("Media", "Options", "Play", "Back")
+    data object MediaHome : S40Screen("Videos", "Options", "Play", "Back")
+    data object MusicSongs : S40Screen("Music", "Options", "Play", "Back")
+    data object Playlists : S40Screen("Playlists", "Options", "Open", "Back")
+    data class PlaylistDetail(val playlistId: Long, val playlistName: String = "Playlist") :
+        S40Screen(playlistName, "Options", "Play", "Back")
     data object CameraApp : S40Screen("Camera", "Options", "Capture", "Back")
     data object VideoRecorder : S40Screen("Video", "Options", "Record", "Back")
     data class VideoPlayer(val fileId: Long) : S40Screen("Video player", "Options", "Pause", "Back")
-    data object MusicPlayer : S40Screen("Music player", "Options", "Play", "Back")
+    data object MusicPlayer : S40Screen("Now playing", "Options", "Play", "Back")
     data object EqualizerSettings : S40Screen("Equalizer", "Select", "Apply", "Back")
     data object FmRadio : S40Screen("Live Radio", "Options", "Play", "Back")
     data object RadioCountryPicker : S40Screen("Country", "Cancel", "Select", "")
@@ -180,9 +203,9 @@ sealed class S40Screen(
         S40Screen("Apps", "Options", "Open", "Back")
     data class J2meRunner(val appId: String) : S40Screen("MIDlet", "Options", "Action", "Pause")
     data object J2meInstaller : S40Screen("Install app", "Options", "Install", "Back")
-    data object J2meCompatReport : S40Screen("Java info", "OK", "", "Back")
-    data object PermissionManagerScreen : S40Screen("Apps", "Options", "Manage", "Back")
-    data class AppPermissionDetail(val appId: String) : S40Screen("App info", "Options", "Change", "Back")
+    data object J2meCompatReport : S40Screen("Java info", "", "", "Back")
+    data object PermissionManagerScreen : S40Screen("Applications", "Options", "Manage", "Back")
+    data class AppPermissionDetail(val appId: String) : S40Screen("App info", "Options", "Select", "Back")
     data object PermissionHistory : S40Screen("Access log", "Clear", "", "Back")
 
     // I. Browser (Classic Nokia S40 Softkeys: Left = Options/Select, Right = Back)
@@ -196,7 +219,7 @@ sealed class S40Screen(
     data class BookmarksList(val folder: String = "Bookmarks") : S40Screen(folder, "Options", "Open", "Back")
     data object BrowserDownloads : S40Screen("Downloads", "Options", "Open", "Back")
     data object BrowserTabs : S40Screen("Tabs", "Options", "Open", "Back")
-    data object BrowserPageInfo : S40Screen("Page info", "OK", "", "Back")
+    data object BrowserPageInfo : S40Screen("Page info", "", "", "Back")
     data object BrowserSettings : S40Screen("Settings", "Select", "Toggle", "Back")
 }
 

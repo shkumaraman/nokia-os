@@ -43,8 +43,11 @@ struct NokiaFbRenderState {
     int32_t activeRowIndex = -1;
     bool showRadioDots = false;
     bool showMainMenuIcons = false;
+    bool showChevrons = false;
+    bool stackedForm = false;
     std::vector<std::string> rowLabels;
     std::vector<std::string> rowValues;
+    std::vector<std::string> rowSubtitles;
     std::vector<int32_t> rowIcons;       // Optional NokiaRowIcon int per row (0/absent = none)
     std::vector<int32_t> rowBarPercents; // Optional usage bar per row (-1/absent = hidden, 0..100 = bar)
     std::vector<std::string> contextLabels;

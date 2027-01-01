@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,11 +41,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
@@ -49,6 +57,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerticalAlignCenter
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +70,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
@@ -77,11 +88,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FileItemEntity
 import com.example.engine.DeviceStorageVolume
+import com.example.engine.EditorFilter
 import com.example.engine.EditorTextPosition
 import com.example.engine.EditorTool
 import com.example.engine.FileStorageEngine
 import com.example.engine.ImageEditState
 import com.example.engine.JarIconExtractor
+import com.example.engine.MediaMetadataCache
+import com.example.engine.NokiaImageEditor
 import com.example.engine.S40Settings
 import com.example.model.S40ThemePreset
 import com.example.model.S40Wallpaper
@@ -450,20 +464,31 @@ fun ImageEditorScreen(
         if (editState.rotationDeg != 0) add("${editState.rotationDeg}°")
         if (editState.flipH) add("H")
         if (editState.flipV) add("V")
+        if (editState.filter != EditorFilter.NORMAL) add(editState.filter.label)
+        if (editState.brightness != 0) {
+            val b = if (editState.brightness > 0) "+${editState.brightness}" else "${editState.brightness}"
+            add("B:$b")
+        }
         if (editState.overlayText.isNotBlank()) add("TXT")
     }
     val statusBadge = if (editState.isSaving) "Saving..." else badgeParts.joinToString(" • ").ifEmpty { "Original" }
+    val liveColorFilter = remember(editState.filter, editState.brightness) {
+        NokiaImageEditor.colorMatrixArrayFor(editState.filter, editState.brightness)?.let {
+            ColorFilter.colorMatrix(ColorMatrix(it))
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF06070A))
     ) {
-        // Slim top status strip
+        // Slim top status strip aligned with active Nokia theme
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF10141C))
+                .background(settings.theme.headerBgBottom.copy(alpha = 0.28f))
+                .border(0.6.dp, settings.theme.dividerColor.copy(alpha = 0.35f))
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -538,6 +563,7 @@ fun ImageEditorScreen(
                         bitmap = realBmp,
                         contentDescription = file.name,
                         contentScale = ContentScale.Fit,
+                        colorFilter = liveColorFilter,
                         modifier = imgModifier
                     )
                     file.resourceKey.isNotEmpty() &&
@@ -548,6 +574,7 @@ fun ImageEditorScreen(
                             painter = painterResource(id = wall.drawableRes),
                             contentDescription = file.name,
                             contentScale = ContentScale.Fit,
+                            colorFilter = liveColorFilter,
                             modifier = imgModifier
                         )
                     }
@@ -613,6 +640,8 @@ fun ImageEditorScreen(
                     EditorTool.ROTATE_180 -> Icons.Filled.Sync
                     EditorTool.FLIP_H -> Icons.Filled.Flip
                     EditorTool.FLIP_V -> Icons.Filled.SwapVert
+                    EditorTool.FILTER -> Icons.Filled.AutoFixHigh
+                    EditorTool.BRIGHT -> Icons.Filled.Brightness6
                     EditorTool.TEXT -> Icons.Filled.TextFields
                     EditorTool.COLOR -> Icons.Filled.Palette
                     EditorTool.POS -> Icons.Filled.VerticalAlignCenter
@@ -877,7 +906,6 @@ fun CameraViewfinderScreen(
     onPhotoCaptured: (java.io.File) -> Unit = {},
     onVideoSaved: (java.io.File) -> Unit = {},
     onCameraError: (String) -> Unit = {},
-    onRequestCameraPermission: () -> Unit = {},
     onLaunchCapture: () -> Unit = {},
     onCameraClosed: () -> Unit = {}
 ) {
@@ -910,13 +938,13 @@ fun CameraViewfinderScreen(
         ) {
             Icon(
                 imageVector = Icons.Filled.CameraAlt,
-                contentDescription = "Camera permission required",
+                contentDescription = "Camera permission denied",
                 tint = theme.highlightTop,
                 modifier = Modifier.size(40.dp)
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Camera permission needed",
+                text = "Camera permission denied",
                 color = Color.White,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
@@ -924,28 +952,11 @@ fun CameraViewfinderScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Allow camera access to use the viewfinder.",
+                text = if (isVideo) "Press Record to allow Camera." else "Press Capture to allow Camera.",
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 11.5.sp,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(theme.accent)
-                    .clickable { onRequestCameraPermission() }
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-                    .testTag("grant_camera_permission_btn"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Allow camera",
-                    color = Color.White,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
         }
         return
     }
@@ -969,7 +980,6 @@ fun CameraViewfinderScreen(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
-            .clickable { onLaunchCapture() }
             .background(Color.Black)
     ) {
         NokiaOsCameraPreview(
@@ -1057,7 +1067,7 @@ fun CameraViewfinderScreen(
                 Text(
                     text = if (isVideo) {
                         if (media.videoRecording) "● REC ${S40ViewModel.formatDuration(media.videoSeconds)}"
-                        else "VIDEO • QCIF"
+                        else "VIDEO • MP4"
                     } else {
                         val sizeShort = media.cameraSize.substringBefore(" ")
                         "$sizeShort • ${media.cameraQuality}"
@@ -1156,7 +1166,7 @@ fun CameraViewfinderScreen(
             }
         } else {
             Text(
-                text = if (isVideo) "QCIF" else "WB: ${media.cameraWhiteBalance}",
+                text = if (isVideo) "MP4" else "WB: ${media.cameraWhiteBalance}",
                 fontSize = 9.5.sp,
                 color = Color.White.copy(alpha = 0.45f),
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
@@ -1170,6 +1180,197 @@ fun CameraViewfinderScreen(
                     .fillMaxSize()
                     .background(Color.White.copy(alpha = flashAlpha.value))
             )
+        }
+    }
+}
+
+@Composable
+fun GalleryGridScreen(
+    items: List<FileItemEntity>,
+    selectedIndex: Int,
+    settings: S40Settings,
+    onSelectIndex: (Int) -> Unit,
+    onActivateIndex: (Int) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val gridState = rememberLazyGridState()
+    val safeIdx = if (items.isEmpty()) 0 else selectedIndex.coerceIn(0, items.lastIndex)
+
+    LaunchedEffect(safeIdx, items.size) {
+        if (items.isNotEmpty()) {
+            val vis = gridState.layoutInfo.visibleItemsInfo
+            val fullyVis = vis.any { it.index == safeIdx }
+            if (!fullyVis) {
+                gridState.animateScrollToItem(safeIdx)
+            }
+        }
+    }
+
+    if (items.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(settings.theme.screenBg)
+                .padding(16.dp)
+                .testTag("gallery_grid_empty"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Image,
+                    contentDescription = "No photos or videos",
+                    tint = settings.theme.textSecondary,
+                    modifier = Modifier.size(36.dp)
+                )
+                Text(
+                    text = "No photos or videos",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = settings.theme.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        return
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(3),
+        state = gridState,
+        contentPadding = PaddingValues(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(settings.theme.screenBg)
+            .testTag("gallery_grid")
+    ) {
+        itemsIndexed(items, key = { idx, item -> "${item.id}_$idx" }) { idx, item ->
+            val isSelected = idx == safeIdx
+            val isVideo = FileStorageEngine.isVideoFile(item.name, item.mimeType, item.folder)
+            val thumbBmp by produceState<ImageBitmap?>(
+                initialValue = MediaMetadataCache.peekBitmap(
+                    if (isVideo) "vid:${item.resourceKey}" else "img:${item.resourceKey}"
+                )?.asImageBitmap(),
+                item.id,
+                item.resourceKey,
+                isVideo
+            ) {
+                if (item.resourceKey.isNotEmpty() && item.resourceKey != "camera_vga_black") {
+                    value = if (isVideo) {
+                        MediaMetadataCache.getOrLoadVideoInfo(context, item.resourceKey).second?.asImageBitmap()
+                    } else {
+                        MediaMetadataCache.getOrLoadImageThumbnail(context, item.resourceKey)?.asImageBitmap()
+                    }
+                }
+            }
+            val shape = RoundedCornerShape(10.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(shape)
+                    .background(if (isSelected) settings.theme.accent.copy(alpha = 0.14f) else settings.theme.headerBgBottom.copy(alpha = 0.08f))
+                    .border(
+                        width = if (isSelected) 2.5.dp else 1.dp,
+                        color = if (isSelected) settings.theme.accent else settings.theme.dividerColor.copy(alpha = 0.45f),
+                        shape = shape
+                    )
+                    .clickable {
+                        if (isSelected) {
+                            onActivateIndex(idx)
+                        } else {
+                            onSelectIndex(idx)
+                        }
+                    }
+                    .testTag("gallery_grid_item_$idx"),
+                contentAlignment = Alignment.Center
+            ) {
+                val presetWp = if (!isVideo && !FileStorageEngine.isRealFilePath(item.resourceKey) && item.resourceKey.startsWith("wp:")) {
+                    S40Wallpaper.fromId(item.resourceKey)
+                } else null
+                when {
+                    thumbBmp != null -> {
+                        Image(
+                            bitmap = thumbBmp!!,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    presetWp != null -> {
+                        Image(
+                            painter = painterResource(id = presetWp.drawableRes),
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isVideo) Icons.Filled.PlayArrow else Icons.Filled.Image,
+                                contentDescription = item.name,
+                                tint = settings.theme.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = item.name.substringBeforeLast('.'),
+                                fontSize = 9.sp,
+                                color = settings.theme.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                if (isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xA80F172A)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Video",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Color(0x9E0F172A))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = item.name,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -363,6 +363,12 @@ int32_t NokiaMediaPlayerService::nextIndexOnAudioComplete(uint64_t randomSeed) {
     }
     const int32_t count = static_cast<int32_t>(music_.playlist.size());
     const int32_t cur = std::clamp(music_.currentIndex, 0, count - 1);
+    if (music_.repeatMode == 2) {
+        music_.currentIndex = cur;
+        music_.activeFileId = music_.playlist[static_cast<size_t>(cur)].id;
+        music_.positionMs = 0ULL;
+        return cur;
+    }
     if (music_.shuffleOn && count > 1) {
         int32_t offset = 1 + static_cast<int32_t>(randomSeed % static_cast<uint64_t>(count - 1));
         const int32_t next = (cur + offset) % count;
@@ -378,7 +384,7 @@ int32_t NokiaMediaPlayerService::nextIndexOnAudioComplete(uint64_t randomSeed) {
         music_.positionMs = 0ULL;
         return next;
     }
-    if (music_.repeatOn) {
+    if (music_.repeatMode == 1 || music_.repeatOn) {
         music_.currentIndex = 0;
         music_.activeFileId = music_.playlist[0].id;
         music_.positionMs = 0ULL;
@@ -402,12 +408,23 @@ uint8_t NokiaMediaPlayerService::adjustAudioVolume(const NokiaHalDevice& hal, in
 }
 
 void NokiaMediaPlayerService::setRepeat(bool enabled) noexcept {
-    music_.repeatOn = enabled;
+    setRepeatMode(enabled ? 1 : 0);
 }
 
 bool NokiaMediaPlayerService::toggleRepeat() noexcept {
-    music_.repeatOn = !music_.repeatOn;
+    setRepeatMode((music_.repeatMode == 0 && !music_.repeatOn) ? 1 : 0);
     return music_.repeatOn;
+}
+
+void NokiaMediaPlayerService::setRepeatMode(int32_t mode) noexcept {
+    const int32_t normalized = (mode < 0 || mode > 2) ? 0 : mode;
+    music_.repeatMode = normalized;
+    music_.repeatOn = (normalized != 0);
+}
+
+int32_t NokiaMediaPlayerService::cycleRepeatMode() noexcept {
+    setRepeatMode((music_.repeatMode + 1) % 3);
+    return music_.repeatMode;
 }
 
 void NokiaMediaPlayerService::setShuffle(bool enabled) noexcept {
@@ -709,9 +726,9 @@ MediaKeyAction NokiaMediaPlayerService::handleVideoKey(
         case NOKIA_KEY_SELECT: return MediaKeyAction::TOGGLE_PLAY_PAUSE;
         case NOKIA_KEY_SOFT_LEFT: return MediaKeyAction::OPEN_OPTIONS;
         case NOKIA_KEY_SOFT_RIGHT: return MediaKeyAction::BACK;
-        case NOKIA_KEY_LEFT:
+        case NOKIA_KEY_LEFT: return MediaKeyAction::PREV_ITEM;
+        case NOKIA_KEY_RIGHT: return MediaKeyAction::NEXT_ITEM;
         case NOKIA_KEY_NUM_4: return MediaKeyAction::SEEK_BACK;
-        case NOKIA_KEY_RIGHT:
         case NOKIA_KEY_NUM_6: return MediaKeyAction::SEEK_FORWARD;
         case NOKIA_KEY_UP: return MediaKeyAction::VOLUME_UP;
         case NOKIA_KEY_DOWN: return MediaKeyAction::VOLUME_DOWN;

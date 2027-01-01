@@ -9,11 +9,14 @@ import com.example.data.J2meAppEntity
 import com.example.data.MessageEntity
 import com.example.data.NoteEntity
 import com.example.data.PermissionRecordEntity
+import com.example.data.PlaylistEntity
+import com.example.data.PlaylistTrackEntity
 import com.example.engine.DeviceStorageStats
 import com.example.engine.DeviceStorageVolume
 import com.example.engine.FileBrowserEntry
 import com.example.engine.FileStorageEngine
 import com.example.engine.J2meCanvasSnapshot
+import com.example.engine.MediaMetadataCache
 import com.example.engine.MidletState
 import com.example.engine.PermissionManager
 import com.example.engine.S40Settings
@@ -24,7 +27,9 @@ import com.example.model.InCallState
 import com.example.model.S40Screen
 import com.example.ui.screens.FileManagerHomeRow
 import com.example.viewmodel.ContactEditDraft
+import com.example.viewmodel.FileSortMode
 import com.example.viewmodel.MediaUiState
+import com.example.viewmodel.MusicSortMode
 import com.example.viewmodel.OrganizerUiState
 import java.io.File
 import java.text.SimpleDateFormat
@@ -233,7 +238,21 @@ fun buildCppFbExtraPayload(
     phoneStorageStats: DeviceStorageStats? = null,
     sdCard: DeviceStorageVolume? = null,
     folderItemCounts: Map<String, Int> = emptyMap(),
-    radioCountrySearch: String = ""
+    radioCountrySearch: String = "",
+    composeAttachments: List<com.example.viewmodel.S40ViewModel.ComposeAttachment> = emptyList(),
+    composeForcedMms: Boolean = false,
+    composeSoftkeys: Triple<String, String, String>? = null,
+    fileSortMode: FileSortMode = FileSortMode.DATE,
+    musicSortMode: MusicSortMode = MusicSortMode.NAME,
+    playlists: List<PlaylistEntity> = emptyList(),
+    playlistTracks: List<PlaylistTrackEntity> = emptyList(),
+    sortedVideoItems: List<FileItemEntity>? = null,
+    sortedMusicItems: List<FileItemEntity>? = null,
+    activeMusicQueue: List<FileItemEntity>? = null,
+    videoHudVisible: Boolean = true,
+    videoPrepared: Boolean = true,
+    videoErrorMsg: String? = null,
+    musicVolBarVisible: Boolean = false
 ): CppFbPayload? {
     fun list(
         title: String,
@@ -258,6 +277,23 @@ fun buildCppFbExtraPayload(
         return String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
     }
 
+    fun mediaIconPathFor(f: FileItemEntity): String {
+        if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) {
+            return f.resourceKey
+        }
+        if (FileStorageEngine.isVideoFile(f.name, f.mimeType, f.folder) && FileStorageEngine.isRealFilePath(f.resourceKey)) {
+            return "vid:${f.resourceKey}"
+        }
+        if (FileStorageEngine.isAudioFile(f.name, f.mimeType, f.folder) && FileStorageEngine.isRealFilePath(f.resourceKey)) {
+            return "aud:${f.resourceKey}"
+        }
+        val isImg = f.folder == "Images" || f.folder == "Graphics" || f.folder == "Themes" || f.mimeType.startsWith("image/")
+        if (isImg && f.resourceKey.isNotEmpty() && f.resourceKey != "camera_vga_black") {
+            return "img:${f.resourceKey}"
+        }
+        return ""
+    }
+
     return when (screen) {
         is S40Screen.Dialer -> {
             val matched = contacts.find {
@@ -275,36 +311,155 @@ fun buildCppFbExtraPayload(
             )
         }
         is S40Screen.MusicPlayer -> {
-            val tracks = files.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
-            val trackName = media.currentTrackName.ifBlank {
-                tracks.getOrNull(media.trackIdx.coerceIn(0, (tracks.size - 1).coerceAtLeast(0)))?.name ?: "No track"
-            }
+            val tracks = activeMusicQueue ?: files.filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
+            val activeFile = tracks.firstOrNull { it.id == media.activeMusicFileId }
+                ?: tracks.getOrNull(media.trackIdx.coerceIn(0, (tracks.size - 1).coerceAtLeast(0)))
+            val trackName = media.currentTrackName.ifBlank { activeFile?.name ?: "No track" }
+            val cachedMeta = activeFile?.let { MediaMetadataCache.peekMeta(it.resourceKey) }
+            val artist = cachedMeta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown"
             val pct = if (media.musicDurationMs > 0) ((media.musicPositionMs * 100L) / media.musicDurationMs).toInt().coerceIn(0, 100) else 0
+            val coverPath = if (activeFile != null && FileStorageEngine.isRealFilePath(activeFile.resourceKey)) {
+                "aud:${activeFile.resourceKey}"
+            } else ""
             CppFbPayload(
                 mode = 3,
-                headerTitle = "Music player",
+                headerTitle = "Now playing",
                 softLeft = screen.leftSoftLabel,
                 softCenter = if (media.isPlaying) "Pause" else "Play",
                 softRight = screen.rightSoftLabel,
                 heroStatus = if (media.isPlaying) "PLAYING" else if (media.musicPaused) "PAUSED" else "STOPPED",
-                heroValue = if (media.musicDurationMs > 0) "${fmtMmSs(media.musicPositionMs)}/${fmtMmSs(media.musicDurationMs)}" else "AUDIO",
+                heroValue = if (media.musicDurationMs > 0) "${fmtMmSs(media.musicPositionMs)}/${fmtMmSs(media.musicDurationMs)}" else "00:00/--:--",
                 heroSub = trackName.take(26),
                 heroProgress = pct,
                 heroBars = if (media.isPlaying) 5 else 0,
-                bodyText = "SHF=${if (media.shuffleOn) 1 else 0};RPT=${if (media.repeatOn) 1 else 0}"
+                bodyText = "SHF=${if (media.shuffleOn) 1 else 0};RPT=${media.repeatMode.coerceIn(0, 2)};VOL=${media.musicVolumePercent};VBAR=${if (musicVolBarVisible) 1 else 0};ART=${artist.replace(';', ',')}",
+                rowIconPaths = if (coverPath.isNotEmpty()) arrayOf(coverPath) else emptyArray()
+            )
+        }
+        is S40Screen.VideoPlayer -> {
+            val vFile = files.find { it.id == screen.fileId }
+            val title = vFile?.name ?: "Video player"
+            val pct = if (media.videoDurationMs > 0) ((media.videoPositionMs * 100L) / media.videoDurationMs).toInt().coerceIn(0, 100) else 0
+            val errFlag = if (!videoErrorMsg.isNullOrBlank()) 1 else 0
+            val prepFlag = if (videoPrepared) 1 else 0
+            val playFlag = if (media.videoPlaying) 1 else 0
+            val muteFlag = if (media.videoMuted || settings.isSilent) 1 else 0
+            val landFlag = if (media.videoLandscape) 1 else 0
+            val hudFlag = if (videoHudVisible) 1 else 0
+            val badge = when {
+                media.videoMuted || settings.isSilent -> "MUTE"
+                media.videoLandscape -> "LAND"
+                else -> ""
+            }
+            CppFbPayload(
+                mode = 3,
+                headerTitle = title.take(22),
+                headerBadge = badge,
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (media.videoPlaying) "Pause" else "Play",
+                softRight = screen.rightSoftLabel,
+                heroStatus = "VIDEO_PLAYER",
+                heroValue = if (media.videoDurationMs > 0) "${fmtMmSs(media.videoPositionMs)}/${fmtMmSs(media.videoDurationMs)}" else "00:00/--:--",
+                heroSub = videoErrorMsg ?: vFile?.name ?: "Video not found",
+                heroProgress = pct,
+                heroDarkSurface = true,
+                bodyText = "PLAY=$playFlag;MUTED=$muteFlag;VOL=${media.videoVolumePercent};LAND=$landFlag;HUD=$hudFlag;PREP=$prepFlag;ERR=$errFlag"
+            )
+        }
+        is S40Screen.MusicSongs -> {
+            val tracks = sortedMusicItems ?: files
+                .filter { FileStorageEngine.isAudioFile(it.name, it.mimeType, it.folder) }
+                .let { list ->
+                    when (musicSortMode) {
+                        MusicSortMode.NAME -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                        MusicSortMode.DATE -> list.sortedWith(compareByDescending<FileItemEntity> { it.createdAt }.thenBy { it.name.lowercase(Locale.US) })
+                        MusicSortMode.SIZE -> list.sortedWith(compareByDescending<FileItemEntity> { it.sizeKb }.thenBy { it.name.lowercase(Locale.US) })
+                        MusicSortMode.ARTIST -> list.sortedWith(
+                            compareBy<FileItemEntity, String>(String.CASE_INSENSITIVE_ORDER) {
+                                MediaMetadataCache.peekMeta(it.resourceKey)?.artist?.takeIf { a -> a.isNotBlank() } ?: "Unknown"
+                            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                        )
+                    }
+                }
+            val subs = Array(tracks.size) { i ->
+                val f = tracks[i]
+                val meta = MediaMetadataCache.peekMeta(f.resourceKey)
+                val artist = meta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown"
+                val durStr = MediaMetadataCache.formatDuration(meta?.durationMs ?: 0L)
+                "$artist, $durStr"
+            }
+            val vals = Array(tracks.size) { i ->
+                val f = tracks[i]
+                if (f.id == media.activeMusicFileId && media.isPlaying) "Playing" else ""
+            }
+            CppFbPayload(
+                mode = 1,
+                headerTitle = "Music",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (tracks.isNotEmpty()) "Play" else "",
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(tracks.size) { tracks[it].name },
+                rowValues = vals,
+                rowSubtitles = subs,
+                rowIcons = IntArray(tracks.size) { NokiaRowIconIds.FILE_AUDIO },
+                rowIconPaths = Array(tracks.size) { i ->
+                    val f = tracks[i]
+                    if (FileStorageEngine.isRealFilePath(f.resourceKey)) "aud:${f.resourceKey}" else ""
+                }
+            )
+        }
+        is S40Screen.Playlists -> {
+            CppFbPayload(
+                mode = 1,
+                headerTitle = "Playlists",
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (playlists.isNotEmpty()) "Open" else "New",
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(playlists.size) { playlists[it].name },
+                rowValues = Array(playlists.size) { i ->
+                    val cnt = playlistTracks.count { it.playlistId == playlists[i].id }
+                    if (cnt == 1) "1 song" else "$cnt songs"
+                },
+                rowIcons = IntArray(playlists.size) { NokiaRowIconIds.FOLDER_MUSIC },
+                showChevrons = true
+            )
+        }
+        is S40Screen.PlaylistDetail -> {
+            val byId = files.associateBy { it.id }
+            val plFiles = playlistTracks
+                .filter { it.playlistId == screen.playlistId }
+                .sortedWith(compareBy<PlaylistTrackEntity> { it.sortOrder }.thenBy { it.addedAt })
+                .mapNotNull { byId[it.fileId] }
+            val subs = Array(plFiles.size) { i ->
+                val f = plFiles[i]
+                val meta = MediaMetadataCache.peekMeta(f.resourceKey)
+                val artist = meta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown"
+                val durStr = MediaMetadataCache.formatDuration(meta?.durationMs ?: 0L)
+                "$artist, $durStr"
+            }
+            CppFbPayload(
+                mode = 1,
+                headerTitle = screen.playlistName.ifBlank { "Playlist" }.take(18),
+                softLeft = screen.leftSoftLabel,
+                softCenter = if (plFiles.isNotEmpty()) "Play" else "Add",
+                softRight = screen.rightSoftLabel,
+                rowLabels = Array(plFiles.size) { plFiles[it].name },
+                rowValues = Array(plFiles.size) { i ->
+                    if (plFiles[i].id == media.activeMusicFileId && media.isPlaying) "Playing" else ""
+                },
+                rowSubtitles = subs,
+                rowIcons = IntArray(plFiles.size) { NokiaRowIconIds.FILE_AUDIO },
+                rowIconPaths = Array(plFiles.size) { i ->
+                    val f = plFiles[i]
+                    if (FileStorageEngine.isRealFilePath(f.resourceKey)) "aud:${f.resourceKey}" else ""
+                }
             )
         }
         is S40Screen.FmRadio -> {
             if (media.radioOfflineMode) {
                 val freqMhz = com.example.nativeos.NokiaNativeBridge.radioFormatFreqMhz(media.radioHwFreqKhz)
-                val hwLabel = if (media.radioHwSupported) media.radioHwDriverName.ifBlank { "Ready" } else "No FM chip"
-                val antLabel = if (media.radioHeadsetPlugged) "Headset OK" else "Plug headset"
-                val rows = listOf(
-                    "Mode" to "Offline (HW)",
-                    "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
-                    "Hardware" to hwLabel,
-                    "Antenna" to antLabel
-                )
+                val seeking = media.radioHwSeeking
+                val seekStatus = if (media.radioHwSeekDir >= 0) "SEEKING >>" else "<< SEEKING"
                 CppFbPayload(
                     mode = 3,
                     headerTitle = "FM Radio",
@@ -313,31 +468,35 @@ fun buildCppFbExtraPayload(
                     softCenter = if (media.radioHwPlaying) "Stop" else "Play",
                     softRight = screen.rightSoftLabel,
                     heroStatus = when {
+                        seeking -> seekStatus
                         media.radioHwPlaying -> "ON AIR"
                         !media.radioHwSupported -> "NO HW TUNER"
                         !media.radioHeadsetPlugged -> "NO ANTENNA"
                         media.radioError != null -> "ERROR"
                         else -> "FM HW"
                     },
-                    heroValue = freqMhz.uppercase(Locale.US),
+                    heroValue = freqMhz,
                     heroSub = when {
-                        !media.radioHwSupported -> "Device has no FM chip"
+                        seeking -> if (media.radioHwSeekDir >= 0) "Tuning forward..." else "Tuning backward..."
+                        !media.radioHwSupported -> "No FM hardware chip"
                         !media.radioHeadsetPlugged -> "Connect wired headset"
                         media.radioHwPlaying -> "Hardware FM active"
                         media.radioError != null -> media.radioError.take(26)
-                        else -> "Ready"
+                        else -> "Hold L/R to auto-tune"
                     },
-                    heroBars = if (media.radioHwPlaying) media.radioHwSignal.coerceIn(1, 5) else 1,
-                    rowLabels = Array(rows.size) { rows[it].first },
-                    rowValues = Array(rows.size) { rows[it].second }
+                    heroProgress = if (seeking) media.radioHwSeekProgress.coerceIn(4, 96) else -1,
+                    heroBars = when {
+                        seeking -> ((media.radioHwSeekProgress / 20) % 5 + 1).coerceIn(1, 5)
+                        media.radioHwPlaying -> media.radioHwSignal.coerceIn(1, 5)
+                        media.radioHwSupported && media.radioHeadsetPlugged -> 2
+                        else -> 0
+                    }
                 )
             } else {
                 val station = media.radioStations.getOrNull(media.radioStationIndex.coerceIn(0, (media.radioStations.size - 1).coerceAtLeast(0)))
-                val rows = listOf(
-                    "Mode" to "Online",
-                    "Output" to if (media.fmLoudspeaker) "Speaker" else "Headset",
-                    "Stations" to if (media.radioLoadingStations) "Loading..." else "${media.radioStations.size} live"
-                )
+                val fmFreqInName = station?.name?.let { name ->
+                    Regex("""\b(8[7-9]|9\d|10[0-8])\.\d\b""").find(name)?.value?.let { "$it MHz" }
+                }
                 CppFbPayload(
                     mode = 3,
                     headerTitle = "Live Radio",
@@ -352,19 +511,18 @@ fun buildCppFbExtraPayload(
                         else -> "READY"
                     },
                     heroValue = when {
-                        media.radioLoadingStations -> "SYNC"
-                        station != null -> (if (station.bitrateKbps > 0) "${station.bitrateKbps}KBPS" else station.codec.ifBlank { "LIVE" })
-                        else -> "RADIO"
-                    }.take(8).uppercase(Locale.US),
+                        media.radioLoadingStations -> "Tuning..."
+                        fmFreqInName != null -> fmFreqInName
+                        station != null -> if (station.bitrateKbps > 0) "${station.bitrateKbps} kbps" else station.codec.ifBlank { "LIVE" }.uppercase(Locale.US)
+                        else -> "Live Radio"
+                    }.take(16),
                     heroSub = when {
                         media.radioLoadingStations -> "Fetching live stations..."
-                        station != null -> station.name.take(26)
-                        media.radioError != null -> media.radioError.take(26)
-                        else -> "Ready"
+                        station != null -> station.name.take(28)
+                        media.radioError != null -> media.radioError.take(28)
+                        else -> "Press Play"
                     },
-                    heroBars = if (media.fmPlaying) 5 else if (media.fmBuffering || media.radioLoadingStations) 3 else 2,
-                    rowLabels = Array(rows.size) { rows[it].first },
-                    rowValues = Array(rows.size) { rows[it].second }
+                    heroBars = if (media.fmPlaying) 5 else if (media.fmBuffering || media.radioLoadingStations) 3 else 2
                 )
             }
         }
@@ -516,51 +674,51 @@ fun buildCppFbExtraPayload(
                 calEventMask = mask
             )
         }
-        is S40Screen.GalleryHome -> {
-            val mediaItems = files.filter {
-                it.folder == "Images" || it.folder == "Videos" || it.folder == "Graphics" ||
-                    FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) ||
-                    it.mimeType.startsWith("image/")
-            }
-            CppFbPayload(
-                mode = 1,
-                headerTitle = "Gallery",
-                softLeft = screen.leftSoftLabel,
-                softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
-                rowLabels = Array(mediaItems.size) { mediaItems[it].name },
-                rowValues = Array(mediaItems.size) { FileStorageEngine.formatSize(mediaItems[it].sizeKb) },
-                rowIcons = IntArray(mediaItems.size) {
-                    val f = mediaItems[it]
-                    rowIconForFile(f.name, f.mimeType, f.folder)
-                },
-                rowIconPaths = Array(mediaItems.size) {
-                    val f = mediaItems[it]
-                    if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
-                }
-            )
-        }
+        is S40Screen.GalleryHome -> null
         is S40Screen.MediaHome -> {
-            val videoItems = files.filter {
-                FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder)
+            val videoItems = sortedVideoItems ?: files
+                .filter { FileStorageEngine.isVideoFile(it.name, it.mimeType, it.folder) }
+                .let { list ->
+                    when (fileSortMode) {
+                        FileSortMode.NAME -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                        FileSortMode.DATE -> list.sortedWith(compareByDescending<FileItemEntity> { it.createdAt }.thenBy { it.name.lowercase(Locale.US) })
+                        FileSortMode.SIZE -> list.sortedWith(compareByDescending<FileItemEntity> { it.sizeKb }.thenBy { it.name.lowercase(Locale.US) })
+                    }
+                }
+            val subs = Array(videoItems.size) { i ->
+                val f = videoItems[i]
+                val meta = MediaMetadataCache.peekMeta(f.resourceKey)
+                val durStr = MediaMetadataCache.formatDuration(meta?.durationMs ?: 0L)
+                val szStr = MediaMetadataCache.formatSizeLabel(f.sizeKb)
+                "$durStr, $szStr"
             }
             CppFbPayload(
                 mode = 1,
-                headerTitle = "Media",
+                headerTitle = "Videos",
                 softLeft = screen.leftSoftLabel,
-                softCenter = if (videoItems.isNotEmpty()) screen.centerSoftLabel else "",
+                softCenter = if (videoItems.isNotEmpty()) "Play" else "",
                 softRight = screen.rightSoftLabel,
                 rowLabels = Array(videoItems.size) { videoItems[it].name },
-                rowValues = Array(videoItems.size) { FileStorageEngine.formatSize(videoItems[it].sizeKb) },
+                rowValues = Array(videoItems.size) { "" },
+                rowSubtitles = subs,
                 rowIcons = IntArray(videoItems.size) {
                     val f = videoItems[it]
                     rowIconForFile(f.name, f.mimeType, f.folder)
+                },
+                rowIconPaths = Array(videoItems.size) { i ->
+                    val f = videoItems[i]
+                    if (FileStorageEngine.isRealFilePath(f.resourceKey)) "vid:${f.resourceKey}" else ""
                 }
             )
         }
         is S40Screen.GalleryFolder -> {
-            val items = files.filter {
+            val filtered = files.filter {
                 it.folder == screen.folder && (fileSearchQuery.isBlank() || it.name.contains(fileSearchQuery, ignoreCase = true))
+            }
+            val items = when (fileSortMode) {
+                FileSortMode.NAME -> filtered.sortedBy { it.name.lowercase(Locale.US) }
+                FileSortMode.DATE -> filtered.sortedByDescending { it.createdAt }
+                FileSortMode.SIZE -> filtered.sortedByDescending { it.sizeKb }
             }
             CppFbPayload(
                 mode = 1,
@@ -574,10 +732,7 @@ fun buildCppFbExtraPayload(
                     val f = items[it]
                     rowIconForFile(f.name, f.mimeType, f.folder)
                 },
-                rowIconPaths = Array(items.size) {
-                    val f = items[it]
-                    if (f.name.endsWith(".jar", true) && FileStorageEngine.isRealFilePath(f.resourceKey)) f.resourceKey else ""
-                }
+                rowIconPaths = Array(items.size) { mediaIconPathFor(items[it]) }
             )
         }
         is S40Screen.FileManagerHome -> {
@@ -625,7 +780,7 @@ fun buildCppFbExtraPayload(
             val effSdTitle = activeFileStorage == "MemoryCard" && (sdCard != null || fileMgrHomeRows.any { it is FileManagerHomeRow.StorageDrive && it.isRemovable })
             CppFbPayload(
                 mode = 1,
-                headerTitle = if (effSdTitle) "Files (SD)" else "Files",
+                headerTitle = if (screen.pickMode) "Select file" else if (effSdTitle) "Files (SD)" else "Files",
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
                 softRight = screen.rightSoftLabel,
@@ -665,16 +820,13 @@ fun buildCppFbExtraPayload(
             }
             val iconPaths = Array(fileMgrFolderEntries.size) { idx ->
                 val entry = fileMgrFolderEntries[idx]
-                if (entry is FileBrowserEntry.FileItem &&
-                    entry.entity.name.endsWith(".jar", ignoreCase = true) &&
-                    FileStorageEngine.isRealFilePath(entry.entity.resourceKey)
-                ) entry.entity.resourceKey else ""
+                if (entry is FileBrowserEntry.FileItem) mediaIconPathFor(entry.entity) else ""
             }
             CppFbPayload(
                 mode = 1,
-                headerTitle = title,
+                headerTitle = if (screen.pickMode) "Select file" else title,
                 softLeft = screen.leftSoftLabel,
-                softCenter = if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel,
+                softCenter = if (screen.pickMode) "Select" else if (highlightedIsJavaPkg) "Install" else screen.centerSoftLabel,
                 softRight = screen.rightSoftLabel,
                 rowLabels = labels,
                 rowValues = values,
@@ -747,9 +899,15 @@ fun buildCppFbExtraPayload(
         is S40Screen.AppPermissionDetail -> {
             val app = j2meApps.find { it.id == screen.appId }
             val perms = PermissionManager.declaredPermissionsFromManifest(app?.jadMeta.orEmpty())
-            val rows = perms.map { perm ->
-                val decision = permRecords.find { it.appId == screen.appId && it.permission == perm.id }?.decision ?: "PROMPT"
-                perm.label to decision
+            val rows = buildList {
+                perms.forEach { perm ->
+                    val decision = permRecords.find { it.appId == screen.appId && it.permission == perm.id }?.decision ?: "PROMPT"
+                    add(perm.label to decision)
+                }
+                if (app != null) {
+                    add("App details" to "${app.sizeKb} KB")
+                    add("Uninstall app" to "Remove")
+                }
             }
             list(title = app?.name ?: "App info", rows = rows)
         }
@@ -784,81 +942,156 @@ fun buildCppFbExtraPayload(
         }
         is S40Screen.MessageCompose -> {
             val effectiveType = when {
-                screen.type.equals("SMS", true) && (composeAttachmentName.isNotBlank() || composeSubj.isNotBlank()) -> "MMS"
+                screen.type.equals("SMS", true) && (composeForcedMms || composeAttachments.isNotEmpty() || composeAttachmentName.isNotBlank() || composeSubj.isNotBlank()) -> "MMS"
                 else -> screen.type.uppercase(Locale.US)
             }
-            val bodyLimit = com.example.engine.SmsMmsUtils.maxBodyCharsForType(
-                effectiveType,
-                textBuf,
-                settings.smsCharacterSupport
-            )
-            val lengthLabel = if (effectiveType in setOf("SMS", "FLASH")) {
-                val seg = com.example.engine.SmsMmsUtils.calculateSmsSegments(textBuf, settings.smsCharacterSupport)
-                if (seg.parts > 1) "${seg.totalChars}/$bodyLimit (${seg.parts}p)" else "${seg.totalChars} / $bodyLimit"
+            val isMmsOrEmail = effectiveType == "MMS" || effectiveType == "AUDIO" || effectiveType == "EMAIL"
+            val parsedRecs = com.example.data.MessageMetaUtils.parseUniqueRecipients(composeRec, contacts)
+            val recDisplay = if (composeRec.isBlank()) "" else composeRec
+            val recHint = when {
+                parsedRecs.size > 1 -> "SUB:${com.example.data.MessageMetaUtils.formatRecipientCount(parsedRecs.size)}"
+                composeRec.isBlank() -> "PLACEHOLDER"
+                else -> "PICKER_CHEV"
+            }
+
+            val labels = ArrayList<String>()
+            val values = ArrayList<String>()
+            val hints = ArrayList<String>()
+
+            labels.add("To")
+            values.add(if (recDisplay.isBlank()) "Select contact" else recDisplay)
+            hints.add(recHint)
+
+            if (isMmsOrEmail) {
+                labels.add("Subject")
+                values.add(composeSubj)
+                hints.add(if (composeSubj.isBlank()) "PLACEHOLDER" else "")
+            }
+
+            labels.add("Message")
+            values.add(textBuf)
+            hints.add("MULTILINE")
+
+            if (composeAttachments.isNotEmpty()) {
+                composeAttachments.forEach { att ->
+                    labels.add("Attachment")
+                    values.add("${att.name}, ${att.sizeKb} KB")
+                    hints.add("PICKER_CHEV")
+                }
+            } else if (composeAttachmentName.isNotBlank()) {
+                labels.add("Attachment")
+                values.add(composeAttachmentName)
+                hints.add("PICKER_CHEV")
+            }
+
+            val counterText = if (effectiveType == "MMS" || effectiveType == "AUDIO") {
+                val attsKb = if (composeAttachments.isNotEmpty()) composeAttachments.sumOf { it.sizeKb.coerceAtLeast(1) } else 0
+                val mmsKb = com.example.engine.SmsMmsUtils.estimateMmsSizeKb(composeSubj, textBuf, attsKb)
+                "$mmsKb / ${com.example.engine.SmsMmsUtils.formatMmsLimitLabel(settings.mmsMaxSizeKb)}"
+            } else if (effectiveType == "EMAIL") {
+                "${textBuf.length} / ${com.example.engine.SmsMmsUtils.MAX_EMAIL_BODY_CHARS}"
             } else {
-                "${textBuf.length} / $bodyLimit"
+                val seg = com.example.engine.SmsMmsUtils.calculateSmsSegments(textBuf, settings.smsCharacterSupport)
+                com.example.engine.SmsMmsUtils.formatSmsCounter(seg)
             }
-            val rows = buildList {
-                add((if (composeFocusRec) "> To" else "To") to composeRec.ifBlank { "(Tap Options)" })
-                if (composeSubj.isNotBlank() || screen.type.equals("MMS", true) || screen.type.equals("EMAIL", true)) {
-                    val subjLimit = com.example.engine.SmsMmsUtils.maxSubjectCharsForType(effectiveType)
-                    val subjDisp = if (composeSubj.isBlank()) "(empty)" else "${composeSubj.take(14)} (${composeSubj.length}/$subjLimit)"
-                    add("Subject" to subjDisp)
-                }
-                if (composeAttachmentName.isNotBlank()) {
-                    add("Attach" to composeAttachmentName.take(18))
-                }
-                add("Length" to lengthLabel)
+            labels.add(counterText)
+            values.add("")
+            hints.add("CAPTION")
+
+            val headerTitle = when (effectiveType) {
+                "MMS" -> "New MMS"
+                "AUDIO" -> "Audio msg."
+                "FLASH" -> "Flash msg."
+                "EMAIL" -> "Write mail"
+                else -> "New SMS"
             }
+            val (skLeft, skCenter, skRight) = composeSoftkeys ?: Triple(
+                "Options",
+                if (parsedRecs.isNotEmpty() && (textBuf.isNotBlank() || composeAttachments.isNotEmpty() || composeAttachmentName.isNotBlank())) "Send" else "",
+                if (textBuf.isNotEmpty() || composeFocusRec && composeRec.isNotEmpty()) "Clear" else "Back"
+            )
             CppFbPayload(
-                mode = 3,
-                headerTitle = screen.title,
+                mode = 1,
+                headerTitle = headerTitle,
                 headerBadge = inputModeBadge,
-                softLeft = screen.leftSoftLabel,
-                softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
-                heroStatus = screen.type.uppercase(Locale.US),
-                heroValue = textBuf.ifBlank { "Empty" }.take(22),
-                heroSub = if (composeFocusRec) "Editing recipient" else "Editing message (Options to type)",
-                rowLabels = Array(rows.size) { rows[it].first },
-                rowValues = Array(rows.size) { rows[it].second }
+                softLeft = skLeft,
+                softCenter = skCenter,
+                softRight = skRight,
+                rowLabels = labels.toTypedArray(),
+                rowValues = values.toTypedArray(),
+                rowSubtitles = hints.toTypedArray(),
+                stackedForm = true
             )
         }
         is S40Screen.NoteEdit -> {
-            val existing = notes.find { it.id == screen.noteId }
-            val noteTitle = screen.initialTitle.ifBlank { existing?.title?.ifBlank { "Untitled" } ?: "Untitled" }
+            val activeFieldText = if (composeFocusRec) composeRec else textBuf
             CppFbPayload(
                 mode = 3,
-                headerTitle = noteTitle,
+                headerTitle = "Notes",
                 headerBadge = inputModeBadge,
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
-                softRight = if (textBuf.isNotEmpty()) "Clear" else "Back",
-                heroStatus = if (existing == null) "NEW NOTE" else "EDIT",
-                heroValue = "${textBuf.length} / ${com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS}",
-                heroSub = "Use keypad or Options -> Write",
-                bodyText = textBuf.ifBlank { "(Empty note - start typing)" }
+                softRight = if (activeFieldText.isNotEmpty()) "Clear" else "Back",
+                heroStatus = if (composeFocusRec) "NOTE_EDIT_TITLE" else "NOTE_EDIT_BODY",
+                heroValue = composeRec,
+                heroSub = "${textBuf.length}/${com.example.engine.SmsMmsUtils.MAX_NOTE_CHARS}",
+                bodyText = textBuf
             )
         }
         is S40Screen.ContactEdit -> {
-            val fields = listOf(
-                "Name" to contactEditDraft.name.ifBlank { "(required)" },
-                "Phone" to contactEditDraft.phone.ifBlank { "(required)" },
-                "Email" to contactEditDraft.email.ifBlank { "(optional)" },
-                "Group" to contactEditDraft.group,
-                "Storage" to contactEditDraft.storage
-            )
+            val labels = ArrayList<String>()
+            val values = ArrayList<String>()
+            val hints = ArrayList<String>()
+
+            labels.add("Name")
+            values.add(contactEditDraft.name)
+            hints.add(if (contactEditDraft.name.isBlank()) "PLACEHOLDER" else "")
+
+            contactEditDraft.numbers.forEach { entry ->
+                labels.add(entry.type)
+                values.add(entry.number)
+                hints.add("TYPE_CHEV")
+            }
+
+            if (contactEditDraft.canAddNumber) {
+                labels.add("+ Add number")
+                values.add("")
+                hints.add("ACTION")
+            }
+
+            labels.add("Email")
+            values.add(contactEditDraft.email)
+            hints.add("")
+
+            labels.add("Group")
+            values.add(contactEditDraft.group)
+            hints.add("PICKER_CHEV")
+
+            labels.add("Storage")
+            values.add(contactEditDraft.storage)
+            hints.add("PICKER_CHEV")
+
+            val focused = contactEditDraft.focusedField.coerceIn(0, (contactEditDraft.totalRows - 1).coerceAtLeast(0))
+            val numIdx = contactEditDraft.numberIndexForRow(focused)
+            val dynamicRight = when {
+                focused == 0 && contactEditDraft.name.isNotEmpty() -> "Clear"
+                numIdx != null && contactEditDraft.numbers[numIdx].number.isNotEmpty() -> "Clear"
+                numIdx != null && contactEditDraft.numbers.size > 1 -> "Remove"
+                focused == contactEditDraft.emailRowIndex && contactEditDraft.email.isNotEmpty() -> "Clear"
+                else -> screen.rightSoftLabel
+            }
+
             CppFbPayload(
                 mode = 1,
                 headerTitle = screen.title,
                 headerBadge = inputModeBadge,
                 softLeft = screen.leftSoftLabel,
                 softCenter = screen.centerSoftLabel,
-                softRight = screen.rightSoftLabel,
-                rowLabels = Array(fields.size) { i ->
-                    if (i == contactEditDraft.focusedField) "> ${fields[i].first}" else fields[i].first
-                },
-                rowValues = Array(fields.size) { fields[it].second }
+                softRight = dynamicRight,
+                rowLabels = labels.toTypedArray(),
+                rowValues = values.toTypedArray(),
+                rowSubtitles = hints.toTypedArray(),
+                stackedForm = true
             )
         }
         is S40Screen.BrowserAddressBar -> {

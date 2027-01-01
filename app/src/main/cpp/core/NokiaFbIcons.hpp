@@ -46,7 +46,26 @@ enum class NokiaRowIcon : int32_t {
     FILE_ARCHIVE = 15,
     FILE_OTHER = 16,
     APP_JAVA = 17,
-    APP_GAME = 18
+    APP_GAME = 18,
+    SET_PROFILES = 19,
+    SET_TONES = 20,
+    SET_DISPLAY = 21,
+    SET_DATETIME = 22,
+    SET_SHORTCUTS = 23,
+    SET_CONNECTIVITY = 24,
+    SET_LOCATION = 25,
+    SET_CALL = 26,
+    SET_DUAL_SIM = 27,
+    SET_PHONE = 28,
+    SET_ENHANCEMENTS = 29,
+    SET_CONFIG = 30,
+    SET_SECURITY = 31,
+    SET_ACCESSIBILITY = 32,
+    SET_EMERGENCY = 33,
+    SET_PERMISSIONS = 34,
+    SET_MEMORY = 35,
+    SET_DEVICE_INFO = 36,
+    SET_RESTORE = 37
 };
 
 /**

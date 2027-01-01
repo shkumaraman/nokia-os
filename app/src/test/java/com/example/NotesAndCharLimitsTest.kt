@@ -108,13 +108,13 @@ class NotesAndCharLimitsTest {
         )
         val p = checkNotNull(payload)
         assertEquals("Untitled", p.headerTitle)
-        assertEquals(3, p.rowLabels.size)
-        assertEquals("+ New note", p.rowLabels[0])
-        assertEquals("Create", p.rowValues[0])
-        assertEquals("Untitled", p.rowLabels[1])
-        assertEquals("5 ch", p.rowValues[1])
-        assertEquals("Shopping", p.rowLabels[2])
-        assertEquals("9 ch", p.rowValues[2])
+        assertEquals(2, p.rowLabels.size)
+        assertEquals("Untitled", p.rowLabels[0])
+        assertEquals("Hello", p.rowSubtitles[0])
+        assertEquals("Shopping", p.rowLabels[1])
+        assertEquals("Milk, Tea", p.rowSubtitles[1])
+        assertTrue(p.showChevrons)
+        assertEquals("Open", p.softCenter)
     }
 
     @Test
@@ -149,8 +149,10 @@ class NotesAndCharLimitsTest {
             activeFileStorage = "Phone"
         )
         assertNotNull(payload)
-        assertEquals("Untitled", payload?.headerTitle)
-        assertEquals("4 / ${SmsMmsUtils.MAX_NOTE_CHARS}", payload?.heroValue)
+        assertEquals("Notes", payload?.headerTitle)
+        assertEquals("NOTE_EDIT_BODY", payload?.heroStatus)
+        assertEquals("", payload?.heroValue)
+        assertEquals("4/${SmsMmsUtils.MAX_NOTE_CHARS}", payload?.heroSub)
     }
 
     @Test
@@ -288,7 +290,9 @@ class NotesAndCharLimitsTest {
             activeFileStorage = "Phone"
         )
         assertNotNull(smsPayload)
-        assertTrue(smsPayload!!.rowValues.any { it.contains("5 / ${SmsMmsUtils.MAX_SMS_CHARS}") })
+        assertTrue(smsPayload!!.stackedForm)
+        assertEquals("New SMS", smsPayload.headerTitle)
+        assertTrue(smsPayload.rowLabels.any { it.contains("5/160 (1 SMS)") })
 
         val emailPayload = buildCppFbExtraPayload(
             screen = S40Screen.MessageCompose(type = "EMAIL"),
@@ -320,8 +324,10 @@ class NotesAndCharLimitsTest {
             activeFileStorage = "Phone"
         )
         assertNotNull(emailPayload)
-        assertTrue(emailPayload!!.rowValues.any { it.contains("9 / ${SmsMmsUtils.MAX_EMAIL_BODY_CHARS}") })
-        assertTrue(emailPayload.rowValues.any { it.contains("(2/${SmsMmsUtils.MAX_EMAIL_SUBJECT_CHARS})") })
+        assertTrue(emailPayload!!.stackedForm)
+        assertEquals("Write mail", emailPayload.headerTitle)
+        assertTrue(emailPayload.rowLabels.any { it.contains("9 / ${SmsMmsUtils.MAX_EMAIL_BODY_CHARS}") })
+        assertTrue(emailPayload.rowValues.contains("Hi"))
     }
 
     @Test
@@ -397,6 +403,7 @@ class NotesAndCharLimitsTest {
         assertEquals("Back", NokiaNativeBridge.uiCurrentSoftkeys().right)
 
         // Title-only change warns about unsaved changes on END_POWER
+        vm.setComposeRecipient("My Title")
         vm.replaceCurrentScreen(S40Screen.NoteEdit(noteId = null, initialTitle = "My Title"))
         vm.onKeyPress(S40Key.END_POWER)
         assertTrue(vm.dialog.value?.message?.contains("Unsaved") == true)
@@ -417,6 +424,143 @@ class NotesAndCharLimitsTest {
         assertNotNull(saved)
         assertEquals("Untitled", saved?.title)
         assertEquals(SmsMmsUtils.MAX_NOTE_CHARS, saved?.body?.length)
+    }
+
+    @Test
+    fun notesListOptionsPutNewFirstAndSelectedOpenSecondWhenNotesExist() {
+        val vm = newReadyViewModel()
+        vm.navigateTo(S40Screen.NotesList)
+
+        // Ensure notes list is empty first (clear any seeded notes)
+        val clearDeadline = System.currentTimeMillis() + 3000L
+        while (vm.notes.value.isNotEmpty() && System.currentTimeMillis() < clearDeadline) {
+            vm.notes.value.toList().forEach { vm.deleteNote(it) }
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(vm.notes.value.isEmpty())
+
+        // When no notes exist yet, only "New note" is shown
+        val emptyOpts = vm.buildNotesListOptions(0)
+        assertEquals(listOf("New note"), emptyOpts.map { it.label })
+
+        // Save two notes so existing notes are present
+        vm.saveNote(NoteEntity(title = "First Note", body = "Alpha"))
+        vm.saveNote(NoteEntity(title = "Second Note", body = "Beta"))
+        val deadline = System.currentTimeMillis() + 3000L
+        while (vm.notes.value.size < 2 && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(vm.notes.value.size >= 2)
+
+        val opts = vm.buildNotesListOptions(selectedIdx = 1)
+        assertEquals(
+            listOf("New note", "Open", "Copy", "Share", "Edit title", "Delete note"),
+            opts.map { it.label }
+        )
+
+        // Clicking index 1 ("Open") opens the currently highlighted note (index 1)
+        val expectedNote = vm.notes.value[1]
+        opts[1].action()
+        val opened = vm.currentScreen.value as? S40Screen.NoteEdit
+        assertNotNull(opened)
+        assertEquals(expectedNote.id, opened?.noteId)
+    }
+
+    @Test
+    fun noteEditOptionsOnlyHasExitAndSupportsDirectFocusAndUnsavedGuard() {
+        val vm = newReadyViewModel()
+        vm.navigateTo(S40Screen.NotesList)
+        vm.navigateTo(S40Screen.NoteEdit())
+        val editScreen = vm.currentScreen.value as S40Screen.NoteEdit
+
+        // Options inside NoteEdit contains ONLY "Exit"
+        val opts = vm.buildNoteEditOptions(editScreen)
+        assertEquals(listOf("Exit"), opts.map { it.label })
+
+        // New note initializes recipientEditor cleanly to "" (so Right softkey is Back, placeholder is Untitled)
+        assertEquals("", vm.composeRecipient.value)
+        assertEquals("", vm.textBuffer.value)
+        assertEquals("Back", NokiaNativeBridge.uiCurrentSoftkeys().right)
+
+        // Direct focus switching between Title and Body
+        assertFalse(vm.composeFocusRecipient.value)
+        vm.setNoteEditFocusTitle(true)
+        assertTrue(vm.composeFocusRecipient.value)
+        vm.setNoteEditFocusTitle(false)
+        assertFalse(vm.composeFocusRecipient.value)
+
+        // Clean Exit returns directly to NotesList without confirmation dialog
+        opts.single().action()
+        assertNull(vm.dialog.value)
+        assertEquals(S40Screen.NotesList, vm.currentScreen.value)
+
+        // Unsaved Title change while Body is focused & empty: SOFT_RIGHT ("Back") still warns instead of losing title
+        vm.navigateTo(S40Screen.NoteEdit())
+        vm.setNoteEditFocusTitle(true)
+        vm.setComposeRecipient("Grocery")
+        vm.setNoteEditFocusTitle(false)
+        assertEquals("Back", NokiaNativeBridge.uiCurrentSoftkeys().right)
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        val confirmDlg = vm.dialog.value
+        assertNotNull(confirmDlg)
+        assertEquals("Exit without saving?", confirmDlg?.title)
+        assertEquals("Cancel", confirmDlg?.leftSoftLabel)
+        assertEquals("Exit", confirmDlg?.rightSoftLabel)
+
+        // Confirming Exit clears buffers and returns to NotesList
+        vm.onKeyPress(S40Key.SOFT_RIGHT)
+        assertNull(vm.dialog.value)
+        assertEquals(S40Screen.NotesList, vm.currentScreen.value)
+        assertEquals("", vm.composeRecipient.value)
+        assertEquals("", vm.textBuffer.value)
+    }
+
+    @Test
+    fun contactEditPayloadShowsDynamicRightSoftkey() {
+        fun buildContactPayload(draft: ContactEditDraft) = buildCppFbExtraPayload(
+            screen = S40Screen.ContactEdit(),
+            settings = S40Settings(),
+            nowMillis = 0L,
+            contacts = emptyList(),
+            messages = emptyList(),
+            events = emptyList(),
+            notes = emptyList(),
+            files = emptyList(),
+            bookmarks = emptyList(),
+            j2meApps = emptyList(),
+            permRecords = emptyList(),
+            dialBuffer = "",
+            media = MediaUiState(),
+            org = OrganizerUiState(),
+            ussdCode = "",
+            textBuf = "",
+            composeRec = "",
+            composeSubj = "",
+            composeAttachmentName = "",
+            composeFocusRec = false,
+            inputModeBadge = "Abc",
+            contactEditDraft = draft,
+            browserAddressText = "",
+            fileSearchQuery = "",
+            fileMgrHomeRows = emptyList(),
+            fileMgrFolderEntries = emptyList(),
+            activeFileStorage = "Phone"
+        )!!
+
+        assertEquals("Back", buildContactPayload(ContactEditDraft(name = "", focusedField = 0)).softRight)
+        assertEquals("Clear", buildContactPayload(ContactEditDraft(name = "Amit", focusedField = 0)).softRight)
+        assertEquals(
+            "Remove",
+            buildContactPayload(
+                ContactEditDraft(
+                    numbers = listOf(
+                        com.example.data.ContactPhoneEntry("Mobile", "9800"),
+                        com.example.data.ContactPhoneEntry("Work", "")
+                    ),
+                    focusedField = 2
+                )
+            ).softRight
+        )
     }
 }
 

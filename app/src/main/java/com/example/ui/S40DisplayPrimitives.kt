@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.NotificationsPaused
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.ContentCopy
@@ -64,7 +65,10 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
@@ -93,6 +97,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
@@ -139,7 +144,16 @@ fun S40StatusBar(
     modifier: Modifier = Modifier
 ) {
     val theme = settings.theme
-    val bg = if (transparentOnStandby) Color.Black.copy(alpha = 0.34f) else theme.statusBarBg
+    val isDarkTheme = theme.screenBg.luminance() < 0.35f
+    val bg = if (isDarkTheme) {
+        lerp(theme.screenBg, Color.White, 0.04f)
+    } else {
+        lerp(theme.screenBg, Color.White, 0.5f)
+    }
+    val fg = theme.textPrimary
+    val dividerCol = if (isDarkTheme) lerp(theme.screenBg, Color.White, 0.14f) else lerp(theme.screenBg, theme.accent, 0.12f)
+    val warnTint = if (isDarkTheme) Color(0xFFFFD54F) else Color(0xFFB45309)
+    val muteTint = if (isDarkTheme) Color(0xFFFF8A80) else Color(0xFFD93025)
     val timePattern = if (settings.time24h) "HH:mm" else "h:mm a"
     val timeStr = remember(nowMillis, settings.time24h, settings.timeZone) {
         val sdf = SimpleDateFormat(timePattern, Locale.US)
@@ -160,87 +174,92 @@ fun S40StatusBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(30.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (effectiveAirplane) {
-                    Icon(Icons.Filled.Flight, contentDescription = "Flight mode", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Filled.Flight, contentDescription = "Flight mode", tint = fg, modifier = Modifier.size(16.dp))
                     if (effectiveNetLabel == "Wi-Fi") {
                         Text(
                             text = "Wi-Fi",
-                            fontSize = 10.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = fg.copy(alpha = 0.90f),
                             fontFamily = S40Mono
                         )
                     }
                 } else if (settings.simPukBlocked || simStatus != com.example.engine.DeviceSimStatus.READY) {
-                    SignalBars(bars = 0)
+                    SignalBars(bars = 0, fg = fg)
                     Text(
                         text = when {
                             settings.simPukBlocked || simStatus == com.example.engine.DeviceSimStatus.PUK_LOCKED -> "PUK"
                             simStatus == com.example.engine.DeviceSimStatus.PIN_LOCKED -> "PIN"
                             else -> "No SIM"
                         },
-                        fontSize = 10.5.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFFD54F),
+                        color = warnTint,
                         fontFamily = S40Mono
                     )
                     if (effectiveNetLabel == "Wi-Fi") {
                         Text(
                             text = "Wi-Fi",
-                            fontSize = 10.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = fg.copy(alpha = 0.85f),
                             fontFamily = S40Mono
                         )
                     }
                 } else {
-                    SignalBars(bars = effectiveSignalBars)
+                    SignalBars(bars = effectiveSignalBars, fg = fg)
                     if (effectiveNetLabel.isNotEmpty()) {
                         Text(
                             text = effectiveNetLabel,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.94f),
+                            color = fg.copy(alpha = 0.94f),
                             fontFamily = S40Mono
                         )
                     }
                     if (settings.hasAnyCallDivert) {
                         Text(
                             text = "↪",
-                            fontSize = 11.sp,
-                            color = Color(0xFFFFD54F)
+                            fontSize = 12.sp,
+                            color = warnTint
                         )
                     }
                 }
                 if (settings.bluetoothOn) {
-                    Icon(Icons.Filled.Bluetooth, contentDescription = "Bluetooth on", tint = Color(0xFF7EC8FF), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Bluetooth, contentDescription = "Bluetooth on", tint = theme.accent, modifier = Modifier.size(15.dp))
                 }
                 if (settings.wifiHotspotOn) {
-                    Icon(Icons.Filled.WifiTethering, contentDescription = "Hotspot on", tint = Color(0xFF80FFBA), modifier = Modifier.size(15.dp))
+                    Icon(Icons.Filled.WifiTethering, contentDescription = "Hotspot on", tint = if (isDarkTheme) Color(0xFF80FFBA) else Color(0xFF047857), modifier = Modifier.size(16.dp))
                 }
                 if (unreadCount > 0) {
-                    Icon(Icons.Filled.Mail, contentDescription = "Unread message", tint = Color(0xFFFFD54F), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Mail, contentDescription = "Unread message", tint = warnTint, modifier = Modifier.size(15.dp))
                 }
                 if (hasActiveAlarm) {
-                    Icon(Icons.Filled.Alarm, contentDescription = "Alarm active", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Alarm, contentDescription = "Alarm active", tint = fg, modifier = Modifier.size(15.dp))
                 }
-                if (settings.isSilent) {
-                    Icon(Icons.Filled.NotificationsOff, contentDescription = "Silent profile", tint = Color(0xFFFF8A80), modifier = Modifier.size(14.dp))
+                when (settings.activeProfile) {
+                    S40ProfileId.GENERAL -> Unit // No icon for General per classic S40 behavior
+                    S40ProfileId.SILENT -> Icon(Icons.Filled.NotificationsOff, contentDescription = "Silent profile", tint = muteTint, modifier = Modifier.size(15.dp))
+                    S40ProfileId.VIBRATION -> Icon(Icons.Filled.Vibration, contentDescription = "Vibration profile", tint = fg, modifier = Modifier.size(15.dp))
+                    S40ProfileId.MEETING -> Icon(Icons.Filled.NotificationsPaused, contentDescription = "Meeting profile", tint = fg, modifier = Modifier.size(15.dp))
+                    S40ProfileId.OUTDOOR -> Icon(Icons.Filled.VolumeUp, contentDescription = "Outdoor profile", tint = fg, modifier = Modifier.size(15.dp))
+                    S40ProfileId.PAGER -> Icon(Icons.Filled.Smartphone, contentDescription = "Pager profile", tint = fg, modifier = Modifier.size(15.dp))
                 }
                 if (keyguardLocked) {
-                    Icon(Icons.Filled.Lock, contentDescription = "Keyguard locked", tint = Color(0xFFFFD54F), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Lock, contentDescription = "Keyguard locked", tint = warnTint, modifier = Modifier.size(15.dp))
                 }
                 if (torchOn) {
-                    Icon(Icons.Filled.FlashlightOn, contentDescription = "Flashlight on", tint = Color(0xFFFFF176), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.FlashlightOn, contentDescription = "Flashlight on", tint = warnTint, modifier = Modifier.size(15.dp))
                 }
                 if (usbConnected) {
-                    Icon(Icons.Filled.Usb, contentDescription = "USB connected", tint = Color(0xFF80D8FF), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Filled.Usb, contentDescription = "USB connected", tint = theme.accent, modifier = Modifier.size(15.dp))
                 }
             }
 
@@ -248,29 +267,36 @@ fun S40StatusBar(
                 if (!transparentOnStandby) {
                     Text(
                         text = timeStr,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = fg,
                         fontFamily = S40Mono
                     )
                 }
                 if (effectiveCharging || settings.batterySaver || radioState?.isOsPowerSaveMode == true) {
-                    Text("⚡", fontSize = 10.sp, color = Color(0xFFFFEB3B))
+                    Text("⚡", fontSize = 12.sp, color = warnTint)
                 }
-                BatteryBars(bars = effectiveBatteryBars)
+                BatteryBars(bars = effectiveBatteryBars, fg = fg, isDarkTheme = isDarkTheme)
             }
         }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(dividerCol)
+        )
     }
 }
 
 @Composable
-private fun SignalBars(bars: Int) {
+private fun SignalBars(bars: Int, fg: Color) {
     Canvas(modifier = Modifier.size(width = 18.dp, height = 12.dp)) {
         val barW = size.width / 5.6f
         val gap = (size.width - barW * 4f) / 3f
         for (i in 0 until 4) {
             val h = size.height * (0.28f + i * 0.24f)
-            val color = if (i < bars) Color.White else Color.White.copy(alpha = 0.28f)
+            val color = if (i < bars) fg else fg.copy(alpha = 0.26f)
             drawRect(
                 color = color,
                 topLeft = Offset(i * (barW + gap), size.height - h),
@@ -281,24 +307,24 @@ private fun SignalBars(bars: Int) {
 }
 
 @Composable
-private fun BatteryBars(bars: Int) {
+private fun BatteryBars(bars: Int, fg: Color, isDarkTheme: Boolean) {
     Canvas(modifier = Modifier.size(width = 22.dp, height = 11.dp)) {
         val bodyW = size.width - 3.5f
         drawRect(
-            color = Color.White,
+            color = fg,
             topLeft = Offset(0f, 1f),
             size = Size(bodyW, size.height - 2f),
             style = Stroke(width = 1.6f)
         )
         drawRect(
-            color = Color.White,
+            color = fg,
             topLeft = Offset(bodyW, size.height * 0.28f),
             size = Size(3.5f, size.height * 0.44f)
         )
         val innerPad = 3.2f
         val gap = 1.4f
         val innerW = (bodyW - innerPad * 2f - gap * 3f) / 4f
-        val fill = if (bars == 1) Color(0xFFFF5252) else Color(0xFF76FF03)
+        val fill = if (bars == 1) Color(0xFFFF5252) else if (isDarkTheme) Color(0xFF69F0AE) else Color(0xFF16A34A)
         for (i in 0 until bars.coerceIn(0, 4)) {
             drawRect(
                 color = fill,
@@ -372,10 +398,14 @@ fun S40SoftkeyBar(
     onCenterClick: () -> Unit,
     onRightClick: () -> Unit
 ) {
+    val isDarkTheme = (theme.screenBg.red + theme.screenBg.green + theme.screenBg.blue) / 3f < 0.35f
+    val barBg = if (isDarkTheme) theme.screenBg else Color.White
+    val barDivider = if (isDarkTheme) Color(0xFF334155) else Color(0xFFD5DCEB)
+    val barText = if (transparentOnStandby) theme.softkeyText else if (isDarkTheme) Color(0xFFF4F7FC) else Color(0xFF17223B)
     val bgBrush = if (transparentOnStandby) {
         Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.68f)))
     } else {
-        Brush.verticalGradient(listOf(theme.softkeyBgTop, theme.softkeyBgBottom))
+        Brush.verticalGradient(listOf(barBg, barBg))
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         if (!transparentOnStandby) {
@@ -383,7 +413,7 @@ fun S40SoftkeyBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.22f))
+                    .background(barDivider)
             )
         }
         Row(
@@ -391,7 +421,7 @@ fun S40SoftkeyBar(
                 .fillMaxWidth()
                 .height(48.dp)
                 .background(bgBrush)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -400,15 +430,15 @@ fun S40SoftkeyBar(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = leftLabel.isNotBlank()) { onLeftClick() }
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 6.dp)
                     .testTag("softkey_left"),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = leftLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = theme.softkeyText.copy(alpha = 0.96f),
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = barText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -425,9 +455,9 @@ fun S40SoftkeyBar(
             ) {
                 Text(
                     text = centerLabel,
-                    fontSize = 14.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = theme.softkeyText,
+                    color = barText,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -439,15 +469,15 @@ fun S40SoftkeyBar(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = rightLabel.isNotBlank()) { onRightClick() }
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 6.dp)
                     .testTag("softkey_right"),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Text(
                     text = rightLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = theme.softkeyText.copy(alpha = 0.96f),
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = barText,
                     textAlign = TextAlign.End,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -467,24 +497,33 @@ fun S40ListRow(
     fontScale: Float = 1f,
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
+    showChevron: Boolean = false,
     onClick: () -> Unit = {}
 ) {
-    val bg = if (selected) {
-        Brush.verticalGradient(listOf(theme.highlightTop, theme.highlightBottom))
+    val isDarkTheme = (theme.screenBg.red + theme.screenBg.green + theme.screenBg.blue) / 3f < 0.35f
+    val focusBg = if (selected) {
+        theme.accent.copy(alpha = if (isDarkTheme) 0.24f else 0.14f)
     } else {
-        Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        Color.Transparent
     }
+    val focusBorder = if (selected) {
+        theme.accent.copy(alpha = if (isDarkTheme) 0.45f else 0.28f)
+    } else {
+        Color.Transparent
+    }
+    val titleColor = if (selected && isDarkTheme) Color.White else theme.textPrimary
+    val subColor = if (selected && isDarkTheme) theme.textSecondary.copy(alpha = 0.95f) else theme.textSecondary
     Column(modifier = Modifier.fillMaxWidth().then(modifier)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(bg)
+                .clip(RoundedCornerShape(12.dp))
+                .background(focusBg)
                 .border(
                     width = if (selected) 1.dp else 0.dp,
-                    color = if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp)
+                    color = focusBorder,
+                    shape = RoundedCornerShape(12.dp)
                 )
                 .clickable { onClick() }
                 .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -499,7 +538,7 @@ fun S40ListRow(
                     text = title,
                     fontSize = (14.5f * fontScale).sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (selected) theme.highlightText else theme.textPrimary,
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -509,7 +548,7 @@ fun S40ListRow(
                     Text(
                         text = sub,
                         fontSize = (11.5f * fontScale).sp,
-                        color = if (selected) theme.highlightText.copy(alpha = 0.88f) else theme.textSecondary,
+                        color = subColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -520,10 +559,7 @@ fun S40ListRow(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (selected) Color.White.copy(alpha = 0.20f)
-                            else theme.accent.copy(alpha = 0.10f)
-                        )
+                        .background(theme.accent.copy(alpha = if (isDarkTheme) 0.22f else 0.10f))
                         .padding(horizontal = 7.dp, vertical = 2.5.dp)
                 ) {
                     Text(
@@ -531,10 +567,20 @@ fun S40ListRow(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = S40Mono,
-                        color = if (selected) theme.highlightText else theme.accent,
+                        color = if (isDarkTheme && selected) Color.White else theme.accent,
                         maxLines = 1
                     )
                 }
+            }
+            if (showChevron) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "\u203A",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = if (selected) theme.accent else theme.textSecondary.copy(alpha = 0.7f),
+                    maxLines = 1
+                )
             }
         }
         if (!selected) {
@@ -1276,52 +1322,42 @@ fun S40ContextMenuOverlay(
     LaunchedEffect(safeIdx, options.size) {
         listState.ensureVisibleItem(safeIdx)
     }
+    val isDarkTheme = (theme.screenBg.red + theme.screenBg.green + theme.screenBg.blue) / 3f < 0.35f
+    val sheetBg = if (isDarkTheme) theme.screenBg.copy(alpha = 0.98f) else Color.White
+    val gripCol = if (isDarkTheme) Color(0xFF536076) else Color(0xFFC5CCDA)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.50f))
+            .background(Color.Black.copy(alpha = 0.54f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onDismiss() },
-        contentAlignment = Alignment.BottomStart
+        contentAlignment = Alignment.BottomCenter
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .padding(start = 6.dp, end = 6.dp)
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                .background(theme.screenBg)
-                .border(
-                    width = 1.dp,
-                    color = theme.dividerColor.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-                )
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(sheetBg)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {}
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(theme.dividerColor.copy(alpha = 0.22f))
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(top = 8.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "Options",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = theme.textPrimary
-                )
-                Text(
-                    text = "${safeIdx + 1}/${options.size}",
-                    fontFamily = S40Mono,
-                    fontSize = 10.sp,
-                    color = theme.textSecondary
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(gripCol)
                 )
             }
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -1330,7 +1366,7 @@ fun S40ContextMenuOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 264.dp)
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 2.dp)
                 ) {
                     itemsIndexed(options) { idx, opt ->
                         S40ListRow(
@@ -1764,19 +1800,19 @@ fun S40DialogOverlay(
                 else -> theme.accent
             }
 
-            val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            val sheetShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(sheetShape)
                     .background(theme.screenBg)
-                    .border(1.dp, theme.dividerColor.copy(alpha = 0.85f), sheetShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {}
                     .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .testTag("s40_bottom_sheet_dialog")
+                    .testTag("s40_bottom_sheet_dialog"),
+                horizontalAlignment = if (d.isInput) Alignment.Start else Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
@@ -1786,46 +1822,70 @@ fun S40DialogOverlay(
                         .clip(RoundedCornerShape(2.dp))
                         .background(theme.dividerColor.copy(alpha = 0.85f))
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(if (d.isInput) 10.dp else 14.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(badgeTint.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
+                if (d.isInput) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = badgeIcon,
-                            contentDescription = null,
-                            tint = badgeTint,
-                            modifier = Modifier.size(19.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(badgeTint.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = badgeIcon,
+                                contentDescription = null,
+                                tint = badgeTint,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = d.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    if (d.message.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = d.message,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = if (d.isError) Color(0xFFD32F2F) else theme.textSecondary
+                        )
+                    }
+                } else {
                     Text(
                         text = d.title,
-                        fontSize = 15.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = theme.textPrimary,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
-                }
-
-                if (d.message.isNotBlank()) {
+                    if (d.message.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = d.message,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = if (d.isError) Color(0xFFD32F2F) else theme.textSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = d.message,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = if (d.isError) Color(0xFFD32F2F) else theme.textSecondary
-                    )
                 }
 
                 if (d.isInput) {

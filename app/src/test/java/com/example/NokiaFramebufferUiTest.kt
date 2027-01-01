@@ -311,8 +311,10 @@ class NokiaFramebufferUiTest {
         assertEquals("", dial?.bodyText)
         assertEquals("Clear", dial?.softRight)
 
+        val vid = buildFor(S40Screen.VideoPlayer(1L))
+        assertEquals(3, vid?.mode)
+        assertEquals("VIDEO_PLAYER", vid?.heroStatus)
         assertNull(buildFor(S40Screen.CameraApp))
-        assertNull(buildFor(S40Screen.VideoPlayer(1L)))
         assertNull(buildFor(S40Screen.WebBrowserView("https://example.com")))
     }
 
@@ -851,7 +853,7 @@ class NokiaFramebufferUiTest {
             com.example.ui.screens.FileManagerHomeRow.FolderRow("MyDocs", "MyDocs", isCustom = true)
         )
         val fmHome = buildCppFbExtraPayload(
-            screen = S40Screen.FileManagerHome,
+            screen = S40Screen.FileManagerHome(),
             settings = st,
             nowMillis = 1_767_123_900_000L,
             contacts = emptyList(),

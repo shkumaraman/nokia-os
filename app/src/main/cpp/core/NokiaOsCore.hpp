@@ -137,6 +137,9 @@ public:
     uint8_t musicAdjustVolume(int32_t delta);
     void musicSetRepeat(bool enabled);
     bool musicToggleRepeat();
+    void musicSetRepeatMode(int32_t mode);
+    int32_t musicCycleRepeatMode();
+    [[nodiscard]] int32_t musicRepeatMode() const;
     void musicSetShuffle(bool enabled);
     bool musicToggleShuffle();
     void musicSyncState(NokiaMediaState state, uint64_t positionMs, uint64_t durationMs, const std::string& error = "");

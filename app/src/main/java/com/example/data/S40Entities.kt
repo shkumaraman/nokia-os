@@ -3,6 +3,73 @@ package com.example.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+data class ContactPhoneEntry(
+    val type: String = "Mobile", // Mobile, Work, Home
+    val number: String = ""
+)
+
+object ContactPhoneUtils {
+    val NUMBER_TYPES = listOf("Mobile", "Work", "Home")
+    val GROUP_OPTIONS = listOf("None", "Family", "Friends", "Work")
+    const val MAX_PHONE_NUMBERS = 5
+    const val MAX_SIM_NUMBERS = 1
+
+    fun maxNumbersForStorage(storage: String): Int =
+        if (storage.equals("SIM", ignoreCase = true)) MAX_SIM_NUMBERS else MAX_PHONE_NUMBERS
+
+    fun nextType(cur: String): String {
+        val idx = NUMBER_TYPES.indexOfFirst { it.equals(cur, ignoreCase = true) }
+        return if (idx < 0) NUMBER_TYPES[0] else NUMBER_TYPES[(idx + 1) % NUMBER_TYPES.size]
+    }
+
+    fun nextUnusedType(existing: List<ContactPhoneEntry>): String {
+        val used = existing.map { it.type }.toSet()
+        return NUMBER_TYPES.firstOrNull { it !in used } ?: "Mobile"
+    }
+
+    fun encode(entries: List<ContactPhoneEntry>): String {
+        val cleaned = entries.map {
+            ContactPhoneEntry(
+                type = NUMBER_TYPES.firstOrNull { t -> t.equals(it.type, ignoreCase = true) } ?: "Mobile",
+                number = it.number.trim()
+            )
+        }.filter { it.number.isNotEmpty() }
+        if (cleaned.isEmpty()) return ""
+        val arr = org.json.JSONArray()
+        for (e in cleaned) {
+            val obj = org.json.JSONObject()
+            obj.put("t", e.type)
+            obj.put("n", e.number)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun decode(json: String, fallbackPhone: String = "", fallbackPhone2: String = ""): List<ContactPhoneEntry> {
+        if (json.isNotBlank()) {
+            val parsed = runCatching {
+                val arr = org.json.JSONArray(json)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val num = obj.optString("n").trim()
+                        if (num.isNotEmpty()) {
+                            val rawType = obj.optString("t", "Mobile")
+                            val t = NUMBER_TYPES.firstOrNull { it.equals(rawType, ignoreCase = true) } ?: "Mobile"
+                            add(ContactPhoneEntry(type = t, number = num))
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        return buildList {
+            if (fallbackPhone.isNotBlank()) add(ContactPhoneEntry("Mobile", fallbackPhone.trim()))
+            if (fallbackPhone2.isNotBlank()) add(ContactPhoneEntry("Work", fallbackPhone2.trim()))
+        }
+    }
+}
+
 @Entity(tableName = "contacts")
 data class ContactEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -10,10 +77,210 @@ data class ContactEntity(
     val phone: String,
     val phone2: String = "",
     val email: String = "",
-    val groupName: String = "Family",
+    val groupName: String = "None",
     val speedDialKey: Int? = null,
-    val storage: String = "Phone" // Phone or SIM
+    val storage: String = "Phone", // Phone or SIM
+    val extraPhonesJson: String = ""
+) {
+    fun allNumbers(): List<ContactPhoneEntry> =
+        ContactPhoneUtils.decode(extraPhonesJson, phone, phone2)
+
+    fun matchesQuery(query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        return name.contains(q, ignoreCase = true) || allNumbers().any { it.number.contains(q) }
+    }
+}
+
+data class MessageAttachmentEntry(
+    val path: String,
+    val name: String,
+    val mimeType: String,
+    val sizeKb: Int,
+    val compressed: Boolean = false
 )
+
+data class RecipientDeliveryStatus(
+    val number: String,
+    val displayName: String = "",
+    val status: String = "Pending", // Pending, Sent, Delivered, Failed
+    val errorReason: String = ""
+) {
+    val label: String get() = displayName.ifBlank { number }
+}
+
+data class ParsedRecipient(
+    val number: String,
+    val displayName: String = ""
+) {
+    val displayText: String get() = displayName.ifBlank { number }
+}
+
+object MessageMetaUtils {
+    const val MAX_RECIPIENTS = 10
+
+    fun normalizeNumber(raw: String): String {
+        val trimmed = raw.trim()
+        val hasPlus = trimmed.startsWith("+")
+        val digits = trimmed.filter { it.isDigit() }
+        return if (digits.isNotEmpty()) (if (hasPlus) "+$digits" else digits) else trimmed.lowercase()
+    }
+
+    /**
+     * Parses comma-separated recipients (names or numbers), resolves matching contacts,
+     * removes duplicates by normalized number/email, and caps at [MAX_RECIPIENTS].
+     */
+    fun parseUniqueRecipients(
+        raw: String,
+        contacts: List<ContactEntity> = emptyList(),
+        maxCount: Int = MAX_RECIPIENTS
+    ): List<ParsedRecipient> {
+        if (raw.isBlank()) return emptyList()
+        val tokens = raw.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<ParsedRecipient>()
+        for (token in tokens) {
+            if (result.size >= maxCount) break
+            // Support "Name (number)" format if present
+            val parenMatch = Regex("^(.+?)\\s*\\(([^)]+)\\)$").matchEntire(token)
+            val candidateName = parenMatch?.groupValues?.get(1)?.trim().orEmpty()
+            val candidateVal = parenMatch?.groupValues?.get(2)?.trim().orEmpty().ifBlank { token }
+
+            val matched = contacts.firstOrNull { c ->
+                c.name.equals(token, ignoreCase = true) ||
+                    c.allNumbers().any { normalizeNumber(it.number) == normalizeNumber(candidateVal) } ||
+                    (c.email.isNotBlank() && c.email.equals(candidateVal, ignoreCase = true))
+            }
+            val number = when {
+                matched != null && token.equals(matched.name, ignoreCase = true) ->
+                    matched.allNumbers().firstOrNull()?.number.orEmpty().ifBlank { token }
+                else -> candidateVal
+            }
+            val displayName = when {
+                candidateName.isNotBlank() -> candidateName
+                matched != null -> matched.name
+                else -> ""
+            }
+            val key = if (number.contains("@")) number.lowercase() else normalizeNumber(number)
+            if (key.isEmpty() || !seen.add(key)) continue
+            result.add(ParsedRecipient(number = number, displayName = displayName))
+        }
+        return result
+    }
+
+    fun formatRecipientCount(count: Int): String = when {
+        count <= 0 -> ""
+        count == 1 -> "1 recipient"
+        else -> "$count recipients"
+    }
+
+    fun encodeAttachments(list: List<MessageAttachmentEntry>): String {
+        if (list.isEmpty()) return ""
+        return try {
+            val arr = org.json.JSONArray()
+            list.forEach { item ->
+                val obj = org.json.JSONObject()
+                obj.put("path", item.path)
+                obj.put("name", item.name)
+                obj.put("mime", item.mimeType)
+                obj.put("sizeKb", item.sizeKb.coerceAtLeast(1))
+                obj.put("compressed", item.compressed)
+                arr.put(obj)
+            }
+            arr.toString()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun decodeAttachments(
+        json: String,
+        fallbackPath: String = "",
+        fallbackName: String = "",
+        fallbackMime: String = "",
+        fallbackSizeKb: Int = 0
+    ): List<MessageAttachmentEntry> {
+        if (json.isNotBlank()) {
+            try {
+                val arr = org.json.JSONArray(json)
+                val out = ArrayList<MessageAttachmentEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    val path = obj.optString("path", "").trim()
+                    if (name.isEmpty() && path.isEmpty()) continue
+                    out.add(
+                        MessageAttachmentEntry(
+                            path = path,
+                            name = name.ifBlank { "attachment" },
+                            mimeType = obj.optString("mime", "application/octet-stream"),
+                            sizeKb = obj.optInt("sizeKb", 1).coerceAtLeast(1),
+                            compressed = obj.optBoolean("compressed", false)
+                        )
+                    )
+                }
+                if (out.isNotEmpty()) return out
+            } catch (_: Throwable) {
+                // Fall through to legacy single attachment fields
+            }
+        }
+        return if (fallbackName.isNotBlank() || fallbackPath.isNotBlank()) {
+            listOf(
+                MessageAttachmentEntry(
+                    path = fallbackPath,
+                    name = fallbackName.ifBlank { "attachment" },
+                    mimeType = fallbackMime.ifBlank { "application/octet-stream" },
+                    sizeKb = fallbackSizeKb.coerceAtLeast(1),
+                    compressed = false
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    fun encodeRecipientStatuses(list: List<RecipientDeliveryStatus>): String {
+        if (list.isEmpty()) return ""
+        return try {
+            val arr = org.json.JSONArray()
+            list.forEach { item ->
+                val obj = org.json.JSONObject()
+                obj.put("number", item.number)
+                obj.put("name", item.displayName)
+                obj.put("status", item.status)
+                obj.put("error", item.errorReason)
+                arr.put(obj)
+            }
+            arr.toString()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun decodeRecipientStatuses(json: String): List<RecipientDeliveryStatus> {
+        if (json.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            val out = ArrayList<RecipientDeliveryStatus>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val number = obj.optString("number", "").trim()
+                if (number.isEmpty()) continue
+                out.add(
+                    RecipientDeliveryStatus(
+                        number = number,
+                        displayName = obj.optString("name", ""),
+                        status = obj.optString("status", "Pending"),
+                        errorReason = obj.optString("error", "")
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+}
 
 @Entity(tableName = "messages")
 data class MessageEntity(
@@ -30,8 +297,19 @@ data class MessageEntity(
     val attachmentMime: String = "",
     val attachmentSizeKb: Int = 0,
     val deliveryStatus: String = "Delivered", // Sent, Delivered, Pending, Failed: ..., Draft, Saved, Received
-    val simSlot: String = ""
-)
+    val simSlot: String = "",
+    val attachmentsJson: String = "",
+    val recipientStatusesJson: String = ""
+) {
+    fun allAttachments(): List<MessageAttachmentEntry> =
+        MessageMetaUtils.decodeAttachments(attachmentsJson, attachmentPath, attachmentName, attachmentMime, attachmentSizeKb)
+
+    fun allRecipientStatuses(): List<RecipientDeliveryStatus> =
+        MessageMetaUtils.decodeRecipientStatuses(recipientStatusesJson)
+
+    fun failedRecipientStatuses(): List<RecipientDeliveryStatus> =
+        allRecipientStatuses().filter { it.status.startsWith("Failed", ignoreCase = true) }
+}
 
 @Entity(tableName = "call_logs")
 data class CallLogEntity(
@@ -209,4 +487,19 @@ data class PermissionLogEntity(
 data class SettingsEntity(
     @PrimaryKey val key: String,
     val value: String
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "fileId"])
+data class PlaylistTrackEntity(
+    val playlistId: Long,
+    val fileId: Long,
+    val sortOrder: Int = 0,
+    val addedAt: Long = System.currentTimeMillis()
 )

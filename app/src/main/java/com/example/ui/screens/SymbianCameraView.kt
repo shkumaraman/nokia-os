@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -11,6 +12,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -30,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -90,6 +93,9 @@ fun NokiaOsCameraPreview(
     var videoCaptureRef by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
+    // Track already-seen triggers so re-entering or switching modes never fires a stale action.
+    var handledCaptureTrigger by remember { mutableIntStateOf(captureTrigger) }
+    var handledVideoTrigger by remember { mutableIntStateOf(videoToggleTrigger) }
 
     val previewView = remember(context) {
         PreviewView(context).apply {
@@ -102,11 +108,12 @@ fun NokiaOsCameraPreview(
     DisposableEffect(lifecycleOwner, isVideo, useFrontCamera) {
         var disposed = false
         var boundProvider: ProcessCameraProvider? = null
+        var boundUseCases: List<UseCase> = emptyList()
         previewError = null
 
         val future = try {
             ProcessCameraProvider.getInstance(context)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             previewError = "Camera unavailable"
             latestOnError("Camera unavailable")
             null
@@ -140,18 +147,34 @@ fun NokiaOsCameraPreview(
 
                 provider.unbindAll()
                 val bound = if (isVideo) {
-                    val recorder = Recorder.Builder()
+                    val primaryRecorder = Recorder.Builder()
                         .setQualitySelector(
-                            QualitySelector.from(
-                                Quality.SD,
-                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                            QualitySelector.fromOrderedList(
+                                listOf(Quality.HD, Quality.SD, Quality.FHD, Quality.LOWEST),
+                                FallbackStrategy.higherQualityOrLowerThan(Quality.LOWEST)
                             )
                         )
                         .build()
-                    val vc = VideoCapture.withOutput(recorder)
-                    imageCaptureRef = null
-                    videoCaptureRef = vc
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    val primaryVc = VideoCapture.withOutput(primaryRecorder)
+                    try {
+                        val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, primaryVc)
+                        imageCaptureRef = null
+                        videoCaptureRef = primaryVc
+                        boundUseCases = listOf(preview, primaryVc)
+                        cam
+                    } catch (_: Exception) {
+                        provider.unbindAll()
+                        val fallbackRecorder = Recorder.Builder().build()
+                        val fallbackVc = VideoCapture.withOutput(fallbackRecorder)
+                        val fallbackPreview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
+                        val cam = provider.bindToLifecycle(lifecycleOwner, selector, fallbackPreview, fallbackVc)
+                        imageCaptureRef = null
+                        videoCaptureRef = fallbackVc
+                        boundUseCases = listOf(fallbackPreview, fallbackVc)
+                        cam
+                    }
                 } else {
                     val jpegQ = when (cameraQuality) {
                         "Basic" -> 68
@@ -164,6 +187,7 @@ fun NokiaOsCameraPreview(
                         .build()
                     videoCaptureRef = null
                     imageCaptureRef = ic
+                    boundUseCases = listOf(preview, ic)
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
                 }
                 cameraRef = bound
@@ -174,8 +198,9 @@ fun NokiaOsCameraPreview(
                 if (bound.cameraInfo.hasFlashUnit() && !useFrontCamera) {
                     runCatching { bound.cameraControl.enableTorch(latestTorchEnabled) }
                 }
-            } catch (_: Exception) {
-                previewError = "Unable to start camera preview"
+            } catch (e: Exception) {
+                val detail = e.localizedMessage?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                previewError = "Unable to start camera preview$detail"
                 latestOnError("Unable to start camera preview")
             }
         }
@@ -184,18 +209,19 @@ fun NokiaOsCameraPreview(
 
         onDispose {
             disposed = true
-            try {
-                activeRecording?.stop()
-            } catch (_: Exception) {
-            }
+            val rec = activeRecording
             activeRecording = null
+            if (rec != null) {
+                runCatching { rec.stop() }
+            }
             latestOnRecording(false)
             cameraRef = null
             imageCaptureRef = null
             videoCaptureRef = null
-            try {
-                boundProvider?.unbindAll()
-            } catch (_: Exception) {
+            runCatching {
+                if (boundUseCases.isNotEmpty()) {
+                    boundProvider?.unbind(*boundUseCases.toTypedArray())
+                }
             }
             latestOnCameraClosed()
         }
@@ -231,7 +257,9 @@ fun NokiaOsCameraPreview(
     }
 
     LaunchedEffect(captureTrigger) {
-        if (captureTrigger <= 0 || isVideo) return@LaunchedEffect
+        if (captureTrigger <= handledCaptureTrigger) return@LaunchedEffect
+        handledCaptureTrigger = captureTrigger
+        if (isVideo) return@LaunchedEffect
         val ic = imageCaptureRef ?: run {
             latestOnError("Camera not ready")
             return@LaunchedEffect
@@ -270,7 +298,9 @@ fun NokiaOsCameraPreview(
     }
 
     LaunchedEffect(videoToggleTrigger) {
-        if (videoToggleTrigger <= 0 || !isVideo) return@LaunchedEffect
+        if (videoToggleTrigger <= handledVideoTrigger) return@LaunchedEffect
+        handledVideoTrigger = videoToggleTrigger
+        if (!isVideo) return@LaunchedEffect
         val currentRec = activeRecording
         if (currentRec != null) {
             runCatching { currentRec.stop() }
@@ -282,30 +312,63 @@ fun NokiaOsCameraPreview(
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val dir = FileStorageEngine.folderDir(context, "Videos")
+        if (!dir.exists()) dir.mkdirs()
         val outFile = FileStorageEngine.uniqueFile(dir, "VID_$stamp.mp4")
         val fileOpts = FileOutputOptions.Builder(outFile).build()
-        try {
-            val recording = vc.output
-                .prepareRecording(context, fileOpts)
-                .start(mainExecutor) { event ->
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        fun startRecording(enableAudio: Boolean): Boolean {
+            return try {
+                var pending = vc.output.prepareRecording(context, fileOpts)
+                if (enableAudio) {
+                    pending = try {
+                        pending.withAudioEnabled()
+                    } catch (_: SecurityException) {
+                        vc.output.prepareRecording(context, fileOpts)
+                    }
+                }
+                val recording = pending.start(mainExecutor) { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> latestOnRecording(true)
                         is VideoRecordEvent.Finalize -> {
                             activeRecording = null
                             latestOnRecording(false)
-                            if (!event.hasError() && outFile.exists() && outFile.length() > 0L) {
+                            val err = event.error
+                            val acceptableFinalize = !event.hasError() ||
+                                err == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
+                                err == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED ||
+                                err == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
+                            if (acceptableFinalize && outFile.exists() && outFile.length() > 0L) {
                                 latestOnVideo(outFile)
                             } else {
                                 outFile.delete()
                                 if (event.hasError()) {
-                                    latestOnError("Video recording failed")
+                                    val msg = when (err) {
+                                        VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "Storage full"
+                                        VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "Video encoder failed"
+                                        VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "No video data captured"
+                                        VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR -> "Recorder unavailable"
+                                        VideoRecordEvent.Finalize.ERROR_INVALID_OUTPUT_OPTIONS -> "Invalid video output path"
+                                        else -> "Video recording failed (code $err)"
+                                    }
+                                    latestOnError(msg)
                                 }
                             }
                         }
                     }
                 }
-            activeRecording = recording
-        } catch (_: Exception) {
+                activeRecording = recording
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        val started = startRecording(hasMicPermission) || (hasMicPermission && startRecording(false))
+        if (!started) {
             outFile.delete()
             latestOnRecording(false)
             latestOnError("Unable to start video recording")

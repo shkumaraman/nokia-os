@@ -170,4 +170,38 @@ interface S40Dao {
 
     @Query("DELETE FROM j2me_apps WHERE isBuiltIn = 1 OR id IN ('snake_xenzia', 'space_impact', 'unit_converter', 'sensor_world')")
     suspend fun deleteLegacyBuiltInApps()
+
+    // Playlists
+    @Query("SELECT * FROM playlists ORDER BY createdAt ASC, id ASC")
+    fun getPlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlist_tracks ORDER BY sortOrder ASC, addedAt ASC")
+    fun getAllPlaylistTracks(): Flow<List<PlaylistTrackEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Update
+    suspend fun updatePlaylist(playlist: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylistById(playlistId: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deleteTracksForPlaylist(playlistId: Long)
+
+    @Query("DELETE FROM playlist_tracks WHERE fileId = :fileId")
+    suspend fun deletePlaylistEntriesForFile(fileId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity): Long
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND fileId = :fileId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, fileId: Long)
+
+    @Query("DELETE FROM playlist_tracks")
+    suspend fun clearAllPlaylistTracks()
+
+    @Query("DELETE FROM playlists")
+    suspend fun clearAllPlaylists()
 }

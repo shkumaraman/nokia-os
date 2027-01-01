@@ -822,6 +822,8 @@ int main() {
     // Nokia S40 OS Sound Profile Service (Pure C++20)
     const auto silentProf = nokia::NokiaProfileService::defaultsFor("silent");
     assert(silentProf.ringVolume == 0 && !silentProf.vibratingAlert && silentProf.ringingType == "Silent");
+    const auto vibProf = nokia::NokiaProfileService::defaultsFor("vibration");
+    assert(vibProf.ringVolume == 0 && vibProf.vibratingAlert && vibProf.ringingType == "Silent" && !vibProf.warningTones);
     const auto meetingProf = nokia::NokiaProfileService::defaultsFor("meeting");
     assert(meetingProf.ringVolume == 1 && meetingProf.vibratingAlert && meetingProf.ringingType == "Beep once");
     const auto outdoorProf = nokia::NokiaProfileService::defaultsFor("outdoor");
@@ -899,7 +901,7 @@ int main() {
     assert(nokia::NokiaOsCore::mediaClassifyKind("movie.mkv", "", "Others") == NOKIA_MEDIA_VIDEO);
     assert(nokia::NokiaOsCore::mediaClassifyKind("memo.amr", "", "Recordings") == NOKIA_MEDIA_AUDIO);
 
-    // Keypad bindings: tap Left/Right skips in Music & seeks in Video; HOLD Left/Right seeks & UP/DOWN adjust volume in BOTH!
+    // Keypad bindings: tap Left/Right skips in BOTH Music & Video; HOLD Left/Right seeks & UP/DOWN adjust volume in BOTH!
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::PREV_ITEM);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_RIGHT, false, false) == nokia::MediaKeyAction::NEXT_ITEM);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_LEFT, true, false) == nokia::MediaKeyAction::SEEK_BACK);
@@ -908,7 +910,9 @@ int main() {
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_DOWN, false, false) == nokia::MediaKeyAction::VOLUME_DOWN);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_UP, true, true) == nokia::MediaKeyAction::VOLUME_UP);
     assert(nokia::NokiaOsCore::mediaHandleMusicKey(NOKIA_KEY_DOWN, true, true) == nokia::MediaKeyAction::VOLUME_DOWN);
-    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::SEEK_BACK);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_LEFT, false, false) == nokia::MediaKeyAction::PREV_ITEM);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_RIGHT, false, false) == nokia::MediaKeyAction::NEXT_ITEM);
+    assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_LEFT, true, false) == nokia::MediaKeyAction::SEEK_BACK);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_RIGHT, true, true) == nokia::MediaKeyAction::SEEK_FORWARD);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_UP, false, false) == nokia::MediaKeyAction::VOLUME_UP);
     assert(nokia::NokiaOsCore::mediaHandleVideoKey(NOKIA_KEY_DOWN, false, false) == nokia::MediaKeyAction::VOLUME_DOWN);
@@ -982,6 +986,9 @@ int main() {
     assert(mediaCore.musicNextIndexOnComplete(7) == -1);
     assert(mediaCore.musicToggleRepeat());
     assert(mediaCore.musicNextIndexOnComplete(7) == 0);
+    assert(mediaCore.musicCycleRepeatMode() == 2); // Repeat One
+    assert(mediaCore.musicNextIndexOnComplete(7) == 0);
+    assert(mediaCore.musicCycleRepeatMode() == 0); // Repeat Off
     assert(mediaCore.musicToggleShuffle());
     assert(mediaCore.musicNextIndexOnComplete(13) != 0);
 

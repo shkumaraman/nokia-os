@@ -58,7 +58,10 @@ data class CppFbPayload(
     val j2meBitmap: android.graphics.Bitmap? = null,
     val rowIcons: IntArray = IntArray(0),
     val rowBarPercents: IntArray = IntArray(0),
-    val rowIconPaths: Array<String> = emptyArray()
+    val rowIconPaths: Array<String> = emptyArray(),
+    val rowSubtitles: Array<String> = emptyArray(),
+    val showChevrons: Boolean = false,
+    val stackedForm: Boolean = false
 ) {
     fun extraInts(): IntArray = intArrayOf(
         heroProgress,
@@ -68,7 +71,7 @@ data class CppFbPayload(
         calSelectedDay,
         calTodayDay,
         calEventMask,
-        0,
+        (if (showChevrons) 1 else 0) or (if (stackedForm) 2 else 0),
         j2meScaleMode,
         j2meTargetW,
         j2meTargetH,
@@ -99,6 +102,25 @@ object NokiaRowIconIds {
     const val FILE_OTHER = 16
     const val APP_JAVA = 17
     const val APP_GAME = 18
+    const val SET_PROFILES = 19
+    const val SET_TONES = 20
+    const val SET_DISPLAY = 21
+    const val SET_DATETIME = 22
+    const val SET_SHORTCUTS = 23
+    const val SET_CONNECTIVITY = 24
+    const val SET_LOCATION = 25
+    const val SET_CALL = 26
+    const val SET_DUAL_SIM = 27
+    const val SET_PHONE = 28
+    const val SET_ENHANCEMENTS = 29
+    const val SET_CONFIG = 30
+    const val SET_SECURITY = 31
+    const val SET_ACCESSIBILITY = 32
+    const val SET_EMERGENCY = 33
+    const val SET_PERMISSIONS = 34
+    const val SET_MEMORY = 35
+    const val SET_DEVICE_INFO = 36
+    const val SET_RESTORE = 37
 }
 
 fun rowIconForFolderKey(folderKey: String): Int {
@@ -230,7 +252,10 @@ fun buildCppFbPayload(
     standbySoftLeft: String = "Go to",
     standbySoftCenter: String = "Menu",
     standbySoftRight: String = "Names",
-    selectedIndex: Int = 0
+    selectedIndex: Int = 0,
+    apnProfiles: List<com.example.engine.ApnProfile> = emptyList(),
+    activeApnId: String = "",
+    apnDraft: com.example.engine.ApnProfile? = null
 ): CppFbPayload? {
     fun list(
         title: String,
@@ -241,7 +266,11 @@ fun buildCppFbPayload(
         badge: String = "",
         activeRow: Int = -1,
         radio: Boolean = false,
-        menuIcons: Boolean = false
+        menuIcons: Boolean = false,
+        rowIcons: IntArray = IntArray(0),
+        rowSubtitles: List<String> = emptyList(),
+        showChevrons: Boolean = false,
+        stackedForm: Boolean = false
     ) = CppFbPayload(
         mode = 1,
         headerTitle = title,
@@ -253,7 +282,11 @@ fun buildCppFbPayload(
         showRadioDots = radio,
         showMainMenuIcons = menuIcons,
         rowLabels = Array(rows.size) { rows[it].first },
-        rowValues = Array(rows.size) { rows[it].second }
+        rowValues = Array(rows.size) { rows[it].second },
+        rowIcons = rowIcons,
+        rowSubtitles = if (rowSubtitles.isEmpty()) emptyArray() else Array(rowSubtitles.size) { rowSubtitles[it] },
+        showChevrons = showChevrons,
+        stackedForm = stackedForm
     )
 
     fun doc(
@@ -302,16 +335,38 @@ fun buildCppFbPayload(
                 "Dual SIM" to settings.dualSimMode,
                 "Phone" to settings.language.englishName,
                 "Enhancements" to "",
-                "Configuration" to settings.configApn,
+                "Configuration" to (apnProfiles.find { it.id == activeApnId }?.name ?: settings.configApn),
                 "Security" to (if (settings.pinRequest) "PIN On" else "Open"),
                 "Accessibility" to "",
                 "Emergency alerts" to onOff(settings.emergencyExtremeAlerts),
-                "Permissions" to "",
-                "SW update" to "",
+                "Applications" to "${j2meApps.size}",
                 "Memory" to "",
                 "Device info" to settings.modelProfile.displayName,
                 "Restore factory" to ""
-            )
+            ),
+            rowSubtitles = listOf(
+                "Sound & alert modes",
+                "Ringtone, volume, vibrate",
+                "Theme, wallpaper, brightness",
+                "Clock format & time zone",
+                "Softkeys & navi keys",
+                "Wi-Fi, Bluetooth, hotspot",
+                "Positioning & SUPL",
+                "Divert, barring, waiting",
+                "SIM names & defaults",
+                "Language, flight, power",
+                "Headset & charger",
+                "Mobile APN profiles",
+                "PIN, guard, access codes",
+                "Contrast & focus cues",
+                "Broadcast threat alerts",
+                "Permissions & uninstall",
+                "Storage & drive status",
+                "Model, OS & SW update",
+                "Reset settings or data"
+            ),
+            rowIcons = IntArray(19) { NokiaRowIconIds.SET_PROFILES + it },
+            showChevrons = true
         )
         is S40Screen.DisplaySettings -> list(
             title = "Display",
@@ -374,7 +429,16 @@ fun buildCppFbPayload(
                 "Mobile data" to onOff(settings.mobileDataEnabled),
                 "Flight mode" to onOff(settings.flightMode),
                 "USB mode" to settings.usbMode
-            )
+            ),
+            rowSubtitles = listOf(
+                "Pair & share nearby",
+                "Wireless networks",
+                "Tethering & gateway",
+                "Cellular packet data",
+                "Disable wireless radios",
+                "Cable connection mode"
+            ),
+            showChevrons = true
         )
         is S40Screen.BluetoothManager -> {
             val pairedCount = btDevices.count { it.paired }
@@ -597,20 +661,35 @@ fun buildCppFbPayload(
                 "Loopset" to onOff(settings.loopsetConnected)
             )
         )
-        is S40Screen.ConfigSettings -> list(
-            title = "Configuration",
-            rows = listOf(
-                "Default config" to settings.configDefaultName,
-                "APN" to settings.configApn,
-                "Proxy" to settings.configProxy.ifBlank { "None" },
-                "Proxy port" to settings.configProxyPort.toString(),
-                "Username" to settings.configApnUser.ifBlank { "None" },
-                "Auth type" to settings.configApnAuth,
-                "Browser" to settings.configPreferredBrowser,
-                "TLS required" to onOff(settings.configTlsRequired),
-                "Active" to onOff(settings.configActive)
+        is S40Screen.ConfigSettings -> {
+            val effectiveActiveId = activeApnId.ifBlank { apnProfiles.firstOrNull()?.id.orEmpty() }
+            list(
+                title = "APNs",
+                rows = apnProfiles.map { p ->
+                    val marker = if (p.id == effectiveActiveId) "Active" else ""
+                    val label = if (p.id == effectiveActiveId) "* ${p.name}" else p.name
+                    label to marker.ifBlank { p.apn }
+                }
             )
-        )
+        }
+        is S40Screen.ApnEditor -> {
+            val draft = apnDraft ?: com.example.engine.ApnProfile()
+            val rows = com.example.engine.ApnManager.editorRows(draft)
+            val pickerLabels = setOf("Auth type", "APN protocol", "Roaming proto", "Bearer", "MVNO type")
+            val hints = rows.map { (lbl, value) ->
+                when {
+                    lbl in pickerLabels -> "PICKER_CHEV"
+                    value == "Not set" -> "PLACEHOLDER"
+                    else -> ""
+                }
+            }
+            list(
+                title = if (screen.apnId == null) "New APN" else "Edit APN",
+                rows = rows,
+                rowSubtitles = hints,
+                stackedForm = true
+            )
+        }
         is S40Screen.SecuritySettings -> list(
             title = "Security",
             rows = listOf(
@@ -742,17 +821,20 @@ fun buildCppFbPayload(
         is S40Screen.ProfileEdit -> {
             val pid = S40ProfileId.entries.find { it.id == screen.profileId } ?: settings.activeProfile
             val cfg = profileDraft?.takeIf { it.first == pid }?.second ?: settings.profileConfig(pid)
+            val rows = listOf(
+                "Ringtone" to cfg.ringtone,
+                "Ringing type" to cfg.ringingType,
+                "Ring volume" to "${cfg.ringVolume}/5",
+                "Vibrate" to onOff(cfg.vibratingAlert),
+                "Message tone" to cfg.messageTone,
+                "Keypad tones" to "Lv ${cfg.keypadToneLevel}",
+                "Warning tones" to onOff(cfg.warningTones)
+            )
             list(
                 title = pid.displayName,
-                rows = listOf(
-                    "Ringtone" to cfg.ringtone,
-                    "Ringing type" to cfg.ringingType,
-                    "Ring volume" to "${cfg.ringVolume}/5",
-                    "Vibrate" to onOff(cfg.vibratingAlert),
-                    "Message tone" to cfg.messageTone,
-                    "Keypad tones" to "Lv ${cfg.keypadToneLevel}",
-                    "Warning tones" to onOff(cfg.warningTones)
-                )
+                rows = rows,
+                rowSubtitles = List(rows.size) { "PICKER_CHEV" },
+                stackedForm = true
             )
         }
         is S40Screen.DeviceInfo -> list(title = "Device info", rows = deviceInfoRows)
@@ -783,7 +865,25 @@ fun buildCppFbPayload(
                 "Templates" to "7",
                 "Service cmds" to "USSD",
                 "Msg settings" to ""
-            )
+            ),
+            rowSubtitles = listOf(
+                "Write a new SMS",
+                "Received messages",
+                "Messages you sent",
+                "Saved unfinished drafts",
+                "Queued to send",
+                "Archived messages",
+                "Photo & media message",
+                "Record voice clip",
+                "Email inbox & SMTP",
+                "Instant screen alert",
+                "Quick conversations",
+                "Listen to voicemails",
+                "Quick reply phrases",
+                "Carrier short codes",
+                "Delivery & SMS centre"
+            ),
+            showChevrons = true
         )
         is S40Screen.MailHome -> list(
             title = "Mail",
@@ -816,16 +916,44 @@ fun buildCppFbPayload(
                 title = screen.title,
                 rows = filtered.map { m ->
                     val prefix = if (!m.isRead && m.folder == "INBOX") "* " else ""
-                    "$prefix${m.senderOrRecipient.ifBlank { m.type }}" to m.body.take(18)
-                }
+                    val rightTag = when {
+                        !m.isRead && m.folder == "INBOX" -> "New"
+                        m.type.equals("MMS", ignoreCase = true) -> "MMS"
+                        else -> ""
+                    }
+                    "$prefix${m.senderOrRecipient.ifBlank { m.type }}" to rightTag
+                },
+                rowSubtitles = filtered.map { m ->
+                    m.body.replace('\n', ' ').trim().ifBlank { m.subject.ifBlank { m.type } }
+                },
+                showChevrons = true
             )
         }
         is S40Screen.MessageRead -> {
             val msg = messages.find { it.id == screen.messageId }
             val text = if (msg == null) "Message not found." else buildString {
-                append("From: ${msg.senderOrRecipient}\n")
-                if (msg.subject.isNotBlank()) append("Subj: ${msg.subject}\n")
-                append("Status: ${msg.deliveryStatus}\n\n")
+                val recs = msg.allRecipientStatuses()
+                val atts = msg.allAttachments()
+                append("${if (msg.folder == "INBOX") "From" else "To"}: ${msg.senderOrRecipient}\n")
+                if (msg.subject.isNotBlank()) append("Subject: ${msg.subject}\n")
+                append("Status: ${msg.deliveryStatus}\n")
+                if (atts.isNotEmpty()) {
+                    append("\nAttachments (${atts.size}):\n")
+                    atts.forEach { att ->
+                        append("- ${att.name}, ${att.sizeKb} KB")
+                        if (att.compressed) append(" (resized)")
+                        append("\n")
+                    }
+                }
+                if (recs.size > 1) {
+                    append("\nRecipients (${recs.size}):\n")
+                    recs.forEach { r ->
+                        append("- ${r.label}: ${r.status}")
+                        if (r.errorReason.isNotBlank()) append(" (${r.errorReason})")
+                        append("\n")
+                    }
+                }
+                append("\n")
                 append(msg.body)
             }
             doc(title = msg?.senderOrRecipient?.take(16) ?: "Message", body = text)
@@ -843,15 +971,17 @@ fun buildCppFbPayload(
             ).map { it to "" }
         )
         is S40Screen.MessageSettings -> list(
-            title = "Msg settings",
+            title = "Msg. settings",
             rows = listOf(
                 "Delivery reports" to onOff(settings.smsDeliveryReports),
                 "Predictive text" to onOff(settings.predictiveText),
                 "SMS centre" to settings.smsCenter,
                 "Char support" to settings.smsCharacterSupport,
                 "MMS retrieval" to settings.mmsRetrievalMode,
-                "MMS reports" to onOff(settings.mmsDeliveryReports)
-            )
+                "MMS reports" to onOff(settings.mmsDeliveryReports),
+                "MMS size limit" to com.example.engine.SmsMmsUtils.formatMmsLimitLabel(settings.mmsMaxSizeKb)
+            ),
+            showChevrons = true
         )
         is S40Screen.MessageSendTo -> list(
             title = "Send to",
@@ -863,21 +993,29 @@ fun buildCppFbPayload(
         )
         is S40Screen.ContactsList -> {
             val filtered = if (contactSearch.isBlank()) contacts else contacts.filter {
-                it.name.contains(contactSearch, true) || it.phone.contains(contactSearch)
+                it.matchesQuery(contactSearch)
             }
             list(
                 title = if (contactSearch.isBlank()) "Contacts" else "Find: ${contactSearch.take(8)}",
-                rows = filtered.map { it.name to it.phone }
+                rows = filtered.map { it.name to "" },
+                rowSubtitles = filtered.map { c ->
+                    val primary = c.allNumbers().firstOrNull()?.number.orEmpty()
+                    if (primary.isNotBlank()) primary else c.groupName.takeUnless { it.equals("None", true) }.orEmpty()
+                },
+                showChevrons = true
             )
         }
         is S40Screen.ContactDetail -> {
             val c = contacts.find { it.id == screen.contactId }
             val body = if (c == null) "Contact not found." else buildString {
                 append("Name: ${c.name}\n")
-                append("Phone: ${c.phone}\n")
-                if (c.phone2.isNotBlank()) append("Phone 2: ${c.phone2}\n")
+                c.allNumbers().forEach { entry ->
+                    append("${entry.type}: ${entry.number}\n")
+                }
                 if (c.email.isNotBlank()) append("Email: ${c.email}\n")
-                append("Group: ${c.groupName}\n")
+                if (c.groupName.isNotBlank() && !c.groupName.equals("None", ignoreCase = true)) {
+                    append("Group: ${c.groupName}\n")
+                }
                 append("Storage: ${c.storage}\n")
                 if (c.speedDialKey != null) append("Speed dial: Key ${c.speedDialKey}\n")
             }
@@ -913,8 +1051,19 @@ fun buildCppFbPayload(
                 "Data counters" to "${settings.packetDataKb} KB",
                 "Message log" to "${messages.size}"
             )
-            if (settings.modelProfile.hasGpsPositioningLog) base.add("Positioning" to "")
-            list(title = "Call log", rows = base)
+            val subs = mutableListOf(
+                "Unanswered incoming",
+                "Answered calls",
+                "Outgoing history",
+                "Duration totals",
+                "Packet data usage",
+                "SMS & MMS totals"
+            )
+            if (settings.modelProfile.hasGpsPositioningLog) {
+                base.add("Positioning" to "")
+                subs.add("Location requests")
+            }
+            list(title = "Call log", rows = base, rowSubtitles = subs, showChevrons = true)
         }
         is S40Screen.CallLogList -> {
             val filtered = callLogs.filter {
@@ -922,7 +1071,11 @@ fun buildCppFbPayload(
             }
             list(
                 title = screen.title,
-                rows = filtered.map { it.name.ifBlank { it.number } to it.type.take(4) }
+                rows = filtered.map { it.name.ifBlank { it.number } to "" },
+                rowSubtitles = filtered.map {
+                    it.type.lowercase(java.util.Locale.US).replaceFirstChar { ch -> ch.uppercase() }
+                },
+                showChevrons = true
             )
         }
         is S40Screen.CallTimers -> list(
@@ -967,7 +1120,15 @@ fun buildCppFbPayload(
                 "Timer" to "",
                 "Stopwatch" to "",
                 "Flashlight" to ""
-            )
+            ),
+            rowSubtitles = listOf(
+                "Tasks & checklists",
+                "Quick text notes",
+                "Countdown alert",
+                "Lap time tracker",
+                "Toggle torch LED"
+            ),
+            showChevrons = true
         )
         is S40Screen.AlarmClock -> {
             val shown = if (settings.modelProfile.supportsMultipleAlarms) alarms else alarms.take(1)
@@ -1001,12 +1162,10 @@ fun buildCppFbPayload(
         )
         is S40Screen.NotesList -> list(
             title = "Untitled",
-            rows = buildList {
-                add("+ New note" to "Create")
-                notes.forEach { n ->
-                    add(n.title.ifBlank { "Untitled" } to "${n.body.length} ch")
-                }
-            }
+            rows = notes.map { n -> n.title.ifBlank { "Untitled" } to "" },
+            rowSubtitles = notes.map { n -> n.body.replace('\n', ' ').trim().ifBlank { "Empty note" } },
+            center = if (notes.isEmpty()) "New" else "Open",
+            showChevrons = true
         )
         is S40Screen.ApplicationsHome -> CppFbPayload(
             mode = 1,
@@ -1032,12 +1191,12 @@ fun buildCppFbPayload(
         )
         is S40Screen.PermissionManagerScreen -> CppFbPayload(
             mode = 1,
-            headerTitle = "Permissions",
+            headerTitle = "Applications",
             softLeft = screen.leftSoftLabel,
             softCenter = screen.centerSoftLabel,
             softRight = screen.rightSoftLabel,
             rowLabels = Array(j2meApps.size) { j2meApps[it].name },
-            rowValues = Array(j2meApps.size) { "Manage" },
+            rowValues = Array(j2meApps.size) { "${j2meApps[it].sizeKb}K" },
             rowIcons = IntArray(j2meApps.size) { rowIconForJ2meApp(j2meApps[it]) },
             rowIconPaths = Array(j2meApps.size) { jarIconPathForJ2meApp(j2meApps[it]) }
         )
@@ -1060,7 +1219,18 @@ fun buildCppFbPayload(
                 "Tabs" to "${tabs.size}",
                 "Settings" to "",
                 "Clear data" to ""
-            )
+            ),
+            rowSubtitles = listOf(
+                "Enter web URL",
+                "Resume browsing",
+                "Saved web pages",
+                "Recently visited",
+                "Saved files & apps",
+                "Open browser tabs",
+                "Privacy & display",
+                "Erase cache & history"
+            ),
+            showChevrons = true
         )
         is S40Screen.BookmarksList -> {
             val folderItems = bookmarks.filter { it.folder == screen.folder }

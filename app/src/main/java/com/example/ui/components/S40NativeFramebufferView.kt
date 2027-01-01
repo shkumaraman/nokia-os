@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.engine.FileStorageEngine
 import com.example.engine.JarIconExtractor
+import com.example.engine.MediaMetadataCache
 import com.example.engine.S40Settings
 import com.example.model.S40Key
 import com.example.nativeos.NokiaNativeBridge
@@ -136,13 +137,16 @@ fun S40NativeFramebufferView(
     onActivateMode3Row: ((Int) -> Unit)? = null,
     onMusicAction: ((String) -> Unit)? = null,
     onMusicSeekFraction: ((Float) -> Unit)? = null,
+    onVideoAction: ((String) -> Unit)? = null,
+    onVideoSeekFraction: ((Float) -> Unit)? = null,
+    onSetNoteFocusTitle: ((Boolean) -> Unit)? = null,
     onTapScreen: (() -> Unit)? = null,
     onUserActivity: () -> Unit = {},
+    fbWidth: Int = 480,
+    fbHeight: Int = 600,
     modifier: Modifier = Modifier
 ) {
-    val fbWidth = 480
-    val fbHeight = 600
-    val fbBitmap = remember {
+    val fbBitmap = remember(fbWidth, fbHeight) {
         Bitmap.createBitmap(fbWidth, fbHeight, Bitmap.Config.ARGB_8888)
     }
     val paint = remember {
@@ -152,7 +156,7 @@ fun S40NativeFramebufferView(
             isDither = false
         }
     }
-    val srcRect = remember { Rect(0, 0, fbWidth, fbHeight) }
+    val srcRect = remember(fbWidth, fbHeight) { Rect(0, 0, fbWidth, fbHeight) }
     val dstRect = remember { Rect() }
     val iconDstRect = remember { RectF() }
     val iconBgPaint = remember {
@@ -168,6 +172,7 @@ fun S40NativeFramebufferView(
             strokeWidth = 2f
         }
     }
+    val context = LocalContext.current
     val iconPathsKey = remember(payload.rowIconPaths) { payload.rowIconPaths.joinToString("\n") }
     val loadedRowIcons by produceState<Pair<String, Map<Int, Bitmap>>>(
         initialValue = "" to emptyMap(),
@@ -178,13 +183,46 @@ fun S40NativeFramebufferView(
         if (paths.none { it.isNotBlank() }) {
             value = keySnapshot to emptyMap()
         } else {
+            val fastMap = buildMap {
+                for (i in paths.indices) {
+                    val p = paths[i]
+                    if (p.startsWith("vid:") || p.startsWith("aud:") || p.startsWith("img:")) {
+                        MediaMetadataCache.peekBitmap(p)?.let { bmp ->
+                            if (!bmp.isRecycled) put(i, bmp)
+                        }
+                    }
+                }
+            }
+            if (fastMap.isNotEmpty()) {
+                value = keySnapshot to fastMap
+            }
             val map = withContext(Dispatchers.IO) {
                 buildMap {
                     for (i in paths.indices) {
                         val p = paths[i]
-                        if (p.isNotBlank()) {
-                            JarIconExtractor.getIcon(p)?.let { bmp ->
-                                if (!bmp.isRecycled) put(i, bmp)
+                        when {
+                            p.startsWith("vid:") -> {
+                                val raw = p.removePrefix("vid:")
+                                MediaMetadataCache.getOrLoadVideoInfo(context, raw).second?.let { bmp ->
+                                    if (!bmp.isRecycled) put(i, bmp)
+                                }
+                            }
+                            p.startsWith("aud:") -> {
+                                val raw = p.removePrefix("aud:")
+                                MediaMetadataCache.getOrLoadAudioInfo(context, raw).second?.let { bmp ->
+                                    if (!bmp.isRecycled) put(i, bmp)
+                                }
+                            }
+                            p.startsWith("img:") -> {
+                                val raw = p.removePrefix("img:")
+                                MediaMetadataCache.getOrLoadImageThumbnail(context, raw)?.let { bmp ->
+                                    if (!bmp.isRecycled) put(i, bmp)
+                                }
+                            }
+                            p.isNotBlank() -> {
+                                JarIconExtractor.getIcon(p)?.let { bmp ->
+                                    if (!bmp.isRecycled) put(i, bmp)
+                                }
                             }
                         }
                     }
@@ -194,8 +232,18 @@ fun S40NativeFramebufferView(
         }
     }
     val extractedRowIcons = if (loadedRowIcons.first == iconPathsKey) loadedRowIcons.second else emptyMap()
-
-    val context = LocalContext.current
+    val videoPlayBadgeFill = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(150, 15, 23, 42)
+            style = Paint.Style.FILL
+        }
+    }
+    val videoPlayTrianglePaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.FILL
+        }
+    }
     val wallpaperKey = remember(settings.wallpaper.id, settings.customWallpaperPath) {
         if (settings.customWallpaperPath.isNotBlank()) "file:${settings.customWallpaperPath}"
         else "res:${settings.wallpaper.id}"
@@ -261,8 +309,15 @@ fun S40NativeFramebufferView(
     val latestOnActivateMode3Row by rememberUpdatedState(onActivateMode3Row)
     val latestOnMusicAction by rememberUpdatedState(onMusicAction)
     val latestOnMusicSeekFraction by rememberUpdatedState(onMusicSeekFraction)
+    val latestOnVideoAction by rememberUpdatedState(onVideoAction)
+    val latestOnVideoSeekFraction by rememberUpdatedState(onVideoSeekFraction)
+    val latestOnSetNoteFocusTitle by rememberUpdatedState(onSetNoteFocusTitle)
     val latestOnTapScreen by rememberUpdatedState(onTapScreen)
     val latestOnUserActivity by rememberUpdatedState(onUserActivity)
+
+    val isVideoScreen = payload.mode == 3 && payload.heroStatus == "VIDEO_PLAYER"
+    val isVideoLandscape = isVideoScreen && (payload.bodyText.contains("LAND=1") || fbWidth > fbHeight)
+    val isVideoHudVisible = !isVideoScreen || !payload.bodyText.contains("HUD=0")
 
     Box(
         modifier = modifier
@@ -272,7 +327,7 @@ fun S40NativeFramebufferView(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(fbWidth, fbHeight) {
                     detectTapGestures { offset ->
                         if (size.width <= 0 || size.height <= 0) return@detectTapGestures
                         if (latestOnTapScreen == null) {
@@ -280,7 +335,10 @@ fun S40NativeFramebufferView(
                         }
                         val fx = (offset.x / size.width.toFloat()) * fbWidth.toFloat()
                         val fy = (offset.y / size.height.toFloat()) * fbHeight.toFloat()
-                        val botY = fbHeight.toFloat() - 68f // height - softH
+                        val pCur = latestPayload
+                        val vidLand = pCur.mode == 3 && pCur.heroStatus == "VIDEO_PLAYER" && (pCur.bodyText.contains("LAND=1") || fbWidth > fbHeight)
+                        val softH = if (vidLand) 56f else 68f
+                        val botY = fbHeight.toFloat() - softH
 
                         if (latestContextSize > 0) {
                             if (fy >= botY) return@detectTapGestures
@@ -288,14 +346,17 @@ fun S40NativeFramebufferView(
                             val sel = latestContextSelected.coerceIn(0, count - 1)
                             val maxVis = kotlin.math.min(5, count)
                             val rowH = 64f
-                            val padY = 10f
-                            val cardH = maxVis * rowH + padY * 2f
-                            val cardW = 370f
-                            val cardX = 14f
-                            val cardY = kotlin.math.max(54f, botY - cardH - 10f)
-                            if (fx in cardX..(cardX + cardW) && fy in cardY..(cardY + cardH)) {
-                                val listStartY = cardY + padY
-                                if (fy >= listStartY) {
+                            val gripTop = 16f
+                            val gripH = 8f
+                            val gripGap = 16f
+                            val rowsBottomGap = 10f
+                            val divH = 2f
+                            val keysBarH = 64f
+                            val sheetH = gripTop + gripH + gripGap + maxVis * rowH + rowsBottomGap + divH + keysBarH
+                            val sheetY = kotlin.math.max(54f, fbHeight.toFloat() - sheetH)
+                            if (fy >= sheetY) {
+                                val listStartY = sheetY + gripTop + gripH + gripGap
+                                if (fy >= listStartY && fy < listStartY + maxVis * rowH) {
                                     var first = 0
                                     if (sel >= maxVis) first = sel - maxVis + 1
                                     val slot = ((fy - listStartY) / rowH).toInt()
@@ -316,7 +377,46 @@ fun S40NativeFramebufferView(
                             return@detectTapGestures
                         }
                         val p = latestPayload
-                        val topY = if (p.mode == 3 && p.headerTitle.isEmpty() && (p.heroDarkSurface || p.heroStatus == "DIALER" || p.heroStatus == "ALARM_RINGING")) 50f else (50f + 66f)
+                        if (p.mode == 3 && p.heroStatus == "VIDEO_PLAYER") {
+                            val hudVisible = !p.bodyText.contains("HUD=0")
+                            if (!hudVisible) {
+                                latestOnVideoAction?.invoke("toggle_hud")
+                                return@detectTapGestures
+                            }
+                            val headerTop = if (vidLand) 54f else (54f + 66f)
+                            val ctrlH = if (vidLand) 114f else 148f
+                            val ctrlTopY = kotlin.math.max(headerTop + 80f, botY - ctrlH)
+                            if (fy < ctrlTopY) {
+                                latestOnVideoAction?.invoke("toggle_hud")
+                                return@detectTapGestures
+                            }
+                            if (fy >= botY) return@detectTapGestures
+                            val sidePad = 20f
+                            val pbW = fbWidth - sidePad * 2f
+                            val pbY = ctrlTopY + if (vidLand) 14f else 20f
+                            if (fy in ctrlTopY..(pbY + 34f) && fx in (sidePad - 8f)..(fbWidth - sidePad + 8f)) {
+                                val frac = ((fx - sidePad) / pbW).coerceIn(0f, 1f)
+                                latestOnVideoSeekFraction?.invoke(frac)
+                                return@detectTapGestures
+                            }
+                            val ctrlCy = botY - if (vidLand) 34f else 42f
+                            if (fy in (ctrlCy - 36f)..(ctrlCy + 36f)) {
+                                val cx = fbWidth * 0.5f
+                                val stepX = if (vidLand) 148f else 124f
+                                val action = when {
+                                    kotlin.math.abs(fx - (cx - stepX)) <= 44f -> "prev"
+                                    kotlin.math.abs(fx - cx) <= 44f -> "play_pause"
+                                    kotlin.math.abs(fx - (cx + stepX)) <= 44f -> "next"
+                                    else -> null
+                                }
+                                if (action != null) {
+                                    latestOnVideoAction?.invoke(action)
+                                }
+                            }
+                            return@detectTapGestures
+                        }
+
+                        val topY = if (p.mode == 3 && p.headerTitle.isEmpty() && (p.heroDarkSurface || p.heroStatus == "DIALER" || p.heroStatus == "ALARM_RINGING")) 54f else (54f + 66f)
                         if (fy < topY || fy >= botY) return@detectTapGestures
                         if (p.mode == 4) {
                             val pad = 18f
@@ -343,9 +443,10 @@ fun S40NativeFramebufferView(
                         }
 
                         if (p.mode == 5) {
-                            val padX = 14f
-                            val cellW = (fbWidth - padX * 2f) / 7f
-                            val gridTop = topY + 42f
+                            val padX = 12f
+                            val cellW = ((fbWidth - padX * 2f) / 7f).toInt().toFloat()
+                            val gridX0 = (fbWidth - cellW * 7f) / 2f
+                            val gridTop = topY + 44f
                             val cal = java.util.Calendar.getInstance().apply {
                                 set(java.util.Calendar.YEAR, p.calYear)
                                 set(java.util.Calendar.MONTH, p.calMonth.coerceIn(0, 11))
@@ -355,14 +456,18 @@ fun S40NativeFramebufferView(
                             val sun0 = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
                             val firstDow = (sun0 + 6) % 7 // 0=Mon..6=Sun
                             val weeks = (firstDow + dim + 6) / 7
-                            val cellH = if (weeks >= 6) 40f else 46f
-                            if (fy >= gridTop && fy < gridTop + weeks * cellH && fx >= padX && fx < fbWidth - padX) {
-                                val col = ((fx - padX) / cellW).toInt().coerceIn(0, 6)
+                            val cellH = when {
+                                weeks >= 6 -> 48f
+                                weeks == 5 -> 56f
+                                else -> 62f
+                            }
+                            if (fy >= gridTop && fy < gridTop + weeks * cellH && fx >= gridX0 && fx < gridX0 + cellW * 7f) {
+                                val col = ((fx - gridX0) / cellW).toInt().coerceIn(0, 6)
                                 val row = ((fy - gridTop) / cellH).toInt().coerceIn(0, weeks - 1)
                                 val day = row * 7 + col - firstDow + 1
                                 if (day in 1..dim) latestOnSelectCalDay(day)
                             } else {
-                                val listTop = gridTop + weeks * cellH + 10f
+                                val listTop = gridTop + weeks * cellH + 8f
                                 val count = latestItemCount
                                 if (fy >= listTop && fy < botY && count > 0) {
                                     val sel = latestSelected.coerceIn(0, count - 1)
@@ -380,26 +485,32 @@ fun S40NativeFramebufferView(
                             return@detectTapGestures
                         }
 
-                        // Modern Music Player direct touch controls (seekbar + 5 transport icons)
-                        if (p.mode == 3 && p.headerTitle == "Music player") {
+                        // Modern Now Playing touch controls (shuffle/repeat labels, seekbar, 3 transport buttons)
+                        if (p.mode == 3 && (p.headerTitle == "Music player" || p.headerTitle == "Now playing")) {
                             val sidePad = 20f
                             val pbW = fbWidth - sidePad * 2f
-                            if (fy in (topY + 260f)..(topY + 308f) && fx in (sidePad - 8f)..(fbWidth - sidePad + 8f)) {
+                            if (fy in (topY + 250f)..(topY + 284f)) {
+                                if (fx < fbWidth * 0.45f) {
+                                    latestOnMusicAction?.invoke("shuffle")
+                                    return@detectTapGestures
+                                } else if (fx > fbWidth * 0.55f) {
+                                    latestOnMusicAction?.invoke("repeat")
+                                    return@detectTapGestures
+                                }
+                            }
+                            if (fy in (topY + 284f)..(topY + 324f) && fx in (sidePad - 8f)..(fbWidth - sidePad + 8f)) {
                                 val frac = ((fx - sidePad) / pbW).coerceIn(0f, 1f)
                                 latestOnMusicSeekFraction?.invoke(frac)
                                 return@detectTapGestures
                             }
-                            val ctrlCy = botY - 52f
-                            if (fy in (ctrlCy - 40f)..(ctrlCy + 40f)) {
+                            val ctrlCy = botY - 44f
+                            if (fy in (ctrlCy - 42f)..(ctrlCy + 42f)) {
                                 val cx = fbWidth * 0.5f
-                                val outerStep = 158f
-                                val innerStep = 86f
+                                val stepX = 124f
                                 val action = when {
-                                    kotlin.math.abs(fx - (cx - outerStep)) <= 36f -> "shuffle"
-                                    kotlin.math.abs(fx - (cx - innerStep)) <= 34f -> "prev"
-                                    kotlin.math.abs(fx - cx) <= 42f -> "play_pause"
-                                    kotlin.math.abs(fx - (cx + innerStep)) <= 34f -> "next"
-                                    kotlin.math.abs(fx - (cx + outerStep)) <= 36f -> "repeat"
+                                    kotlin.math.abs(fx - (cx - stepX)) <= 44f -> "prev"
+                                    kotlin.math.abs(fx - cx) <= 44f -> "play_pause"
+                                    kotlin.math.abs(fx - (cx + stepX)) <= 44f -> "next"
                                     else -> null
                                 }
                                 if (action != null) {
@@ -407,6 +518,11 @@ fun S40NativeFramebufferView(
                                     return@detectTapGestures
                                 }
                             }
+                            return@detectTapGestures
+                        }
+
+                        if (p.mode == 3 && (p.heroStatus == "NOTE_EDIT_TITLE" || p.heroStatus == "NOTE_EDIT_BODY")) {
+                            latestOnSetNoteFocusTitle?.invoke(fy < topY + 86f)
                             return@detectTapGestures
                         }
 
@@ -437,6 +553,66 @@ fun S40NativeFramebufferView(
                                     latestOnSelect(idx)
                                 }
                             }
+                        } else if (p.mode == 1 && p.stackedForm) {
+                            val padY = 6f
+                            val baseRowH = 68f
+                            val availH = kotlin.math.max(baseRowH, (botY - topY) - padY * 2f)
+                            val rowHeights = FloatArray(count) { i ->
+                                val h = p.rowSubtitles.getOrNull(i).orEmpty()
+                                when {
+                                    h == "MULTILINE" -> 176f
+                                    h == "CAPTION" -> 30f
+                                    h.startsWith("SUB:") -> 84f
+                                    else -> baseRowH
+                                }
+                            }
+                            val hasSpecial = p.rowSubtitles.any { it == "MULTILINE" || it == "CAPTION" || it.startsWith("SUB:") }
+                            val startY = topY + padY
+                            var first = 0
+                            var lastExclusive = count
+                            if (!hasSpecial) {
+                                val maxVis = kotlin.math.max(1, (availH / baseRowH).toInt())
+                                val fixedH = kotlin.math.min(kotlin.math.max(baseRowH, availH / maxVis.toFloat()), 78f)
+                                for (i in 0 until count) rowHeights[i] = fixedH
+                                if (sel >= maxVis) first = sel - maxVis + 1
+                                if (first + maxVis > count) first = (count - maxVis).coerceAtLeast(0)
+                                lastExclusive = (first + maxVis).coerceAtMost(count)
+                            } else {
+                                val totalH = rowHeights.sum()
+                                if (totalH > availH) {
+                                    val targetEnd = if (sel + 1 < count && p.rowSubtitles.getOrNull(sel + 1) == "CAPTION") sel + 1 else sel
+                                    var used = rowHeights[targetEnd]
+                                    first = targetEnd
+                                    while (first > 0 && used + rowHeights[first - 1] <= availH) {
+                                        used += rowHeights[first - 1]
+                                        first--
+                                    }
+                                    if (first > sel) first = sel
+                                    var sum = 0f
+                                    lastExclusive = first
+                                    while (lastExclusive < count && sum + rowHeights[lastExclusive] <= availH) {
+                                        sum += rowHeights[lastExclusive]
+                                        lastExclusive++
+                                    }
+                                    if (lastExclusive <= first) lastExclusive = (first + 1).coerceAtMost(count)
+                                }
+                            }
+                            var curY = startY
+                            for (idx in first until lastExclusive) {
+                                val rh = rowHeights[idx]
+                                if (fy in curY..(curY + rh)) {
+                                    val hint = p.rowSubtitles.getOrNull(idx).orEmpty()
+                                    if (hint != "CAPTION") {
+                                        if (idx == sel) {
+                                            latestOnKey(S40Key.SELECT)
+                                        } else {
+                                            latestOnSelect(idx)
+                                        }
+                                    }
+                                    break
+                                }
+                                curY += rh
+                            }
                         } else if (p.mode == 1 || (p.showMainMenuIcons && !p.isGridScreen)) {
                             val (maxVis, rowH, listStartY) = computeFbListMetrics(topY, botY)
                             var first = 0
@@ -454,7 +630,7 @@ fun S40NativeFramebufferView(
                         } else if (p.mode == 3 && p.rowLabels.isNotEmpty()) {
                             val totalH = botY - topY
                             val showcaseH = when (p.headerTitle) {
-                                "Live Radio", "Music player", "Stopwatch" -> kotlin.math.min(totalH - 148f, 260f)
+                                "Live Radio", "FM Radio", "Music player", "Stopwatch" -> kotlin.math.min(totalH - 148f, 260f)
                                 else -> kotlin.math.min(totalH - 140f, 190f)
                             }
                             val listTop = topY + showcaseH
@@ -484,6 +660,8 @@ fun S40NativeFramebufferView(
         ) {
             @Suppress("UNUSED_EXPRESSION")
             stateKey
+            @Suppress("UNUSED_EXPRESSION")
+            loadedWallpaper.first
 
             val rendered = NokiaNativeBridge.uiRenderFramebuffer(
                 bitmap = fbBitmap,
@@ -525,7 +703,8 @@ fun S40NativeFramebufferView(
                 j2meBitmap = payload.j2meBitmap,
                 rowIcons = payload.rowIcons.takeIf { it.isNotEmpty() },
                 rowBarPercents = payload.rowBarPercents.takeIf { it.isNotEmpty() },
-                wallpaperBitmap = activeWallpaperBitmap
+                wallpaperBitmap = activeWallpaperBitmap,
+                rowSubtitles = payload.rowSubtitles.takeIf { it.isNotEmpty() }?.let { arr -> Array(arr.size) { sanitizeNokiaAscii(arr[it]) } }
             )
             if (rendered && !fbBitmap.isRecycled) {
                 val cw = size.width
@@ -534,7 +713,45 @@ fun S40NativeFramebufferView(
                 drawIntoCanvas { canvas ->
                     val nc = canvas.nativeCanvas
                     nc.drawBitmap(fbBitmap, srcRect, dstRect, paint)
-                    if (payload.mode == 1 &&
+                    if (payload.mode == 3 &&
+                        payload.heroStatus != "VIDEO_PLAYER" &&
+                        (payload.headerTitle == "Now playing" || payload.headerTitle == "Music player") &&
+                        contextLabels.isEmpty() &&
+                        !dialogOpen
+                    ) {
+                        val coverBmp = extractedRowIcons[0]
+                        if (coverBmp != null && !coverBmp.isRecycled) {
+                            val topY = 54f + 66f
+                            val coverSz = 192f
+                            val coverX = (fbWidth - coverSz) * 0.5f
+                            val coverY = topY + 14f
+                            val sx = cw / fbWidth.toFloat()
+                            val sy = ch / fbHeight.toFloat()
+                            val corner = 28f * kotlin.math.min(sx, sy)
+                            iconDstRect.set(
+                                coverX * sx,
+                                coverY * sy,
+                                (coverX + coverSz) * sx,
+                                (coverY + coverSz) * sy
+                            )
+                            val save = nc.save()
+                            val clipPath = android.graphics.Path().apply {
+                                addRoundRect(iconDstRect, corner, corner, android.graphics.Path.Direction.CW)
+                            }
+                            nc.clipPath(clipPath)
+                            val bw = coverBmp.width.toFloat().coerceAtLeast(1f)
+                            val bh = coverBmp.height.toFloat().coerceAtLeast(1f)
+                            val fit = kotlin.math.max(iconDstRect.width() / bw, iconDstRect.height() / bh)
+                            val dw = bw * fit
+                            val dh = bh * fit
+                            val dl = iconDstRect.centerX() - dw * 0.5f
+                            val dt = iconDstRect.centerY() - dh * 0.5f
+                            nc.drawBitmap(coverBmp, null, RectF(dl, dt, dl + dw, dt + dh), paint)
+                            nc.restoreToCount(save)
+                            iconBorderPaint.strokeWidth = (2f * kotlin.math.min(sx, sy)).coerceAtLeast(1f)
+                            nc.drawRoundRect(iconDstRect, corner, corner, iconBorderPaint)
+                        }
+                    } else if (payload.mode == 1 &&
                         contextLabels.isEmpty() &&
                         !dialogOpen &&
                         extractedRowIcons.isNotEmpty() &&
@@ -542,7 +759,7 @@ fun S40NativeFramebufferView(
                     ) {
                         val count = payload.rowLabels.size
                         val sel = selectedIndex.coerceIn(0, count - 1)
-                        val topY = 50f + 66f
+                        val topY = 54f + 66f
                         val botY = fbHeight.toFloat() - 68f
                         val (maxVis, rowH, listStartY) = computeFbListMetrics(topY, botY)
                         var first = 0
@@ -551,40 +768,66 @@ fun S40NativeFramebufferView(
                         val hasScroll = count > maxVis
                         val rightPad = if (hasScroll) 22f else 12f
                         val isRtl = NokiaNativeBridge.settingsIsRtlLanguage(settings.language.code)
-                        val iconSz = 50f
                         val sx = cw / fbWidth.toFloat()
                         val sy = ch / fbHeight.toFloat()
-                        val corner = 9f * kotlin.math.min(sx, sy)
-                        iconBorderPaint.strokeWidth = (1.6f * kotlin.math.min(sx, sy)).coerceAtLeast(1f)
+                        val minS = kotlin.math.min(sx, sy)
+                        iconBorderPaint.strokeWidth = (1.6f * minS).coerceAtLeast(1f)
                         for (slot in 0 until maxVis) {
                             val idx = first + slot
                             if (idx >= count) break
                             val bmp = extractedRowIcons[idx] ?: continue
                             if (bmp.isRecycled) continue
+                            val iconPath = payload.rowIconPaths.getOrNull(idx).orEmpty()
+                            val rawIcon = payload.rowIcons.getOrNull(idx) ?: 0
+                            val isVideoSlot = payload.headerTitle == "Videos" && rawIcon == NokiaRowIconIds.FILE_VIDEO
+                            val isMediaArt = iconPath.startsWith("vid:") || iconPath.startsWith("aud:") || iconPath.startsWith("img:")
+                            val slotW = if (isVideoSlot) 92f else 62f
+                            val thumbW = if (isVideoSlot) 88f else 50f
+                            val thumbH = if (isVideoSlot) 56f else 50f
                             val ry = listStartY + slot * rowH
-                            val icx = if (isRtl) (fbWidth - rightPad - 16f - iconSz * 0.5f) else (18f + iconSz * 0.5f)
+                            val icx = if (isRtl) (fbWidth - rightPad - 16f - slotW * 0.5f) else (18f + slotW * 0.5f)
                             val icy = ry + rowH * 0.5f
-                            val l = (icx - iconSz * 0.5f) * sx
-                            val t = (icy - iconSz * 0.5f) * sy
-                            val r = (icx + iconSz * 0.5f) * sx
-                            val b = (icy + iconSz * 0.5f) * sy
+                            val l = (icx - thumbW * 0.5f) * sx
+                            val t = (icy - thumbH * 0.5f) * sy
+                            val r = (icx + thumbW * 0.5f) * sx
+                            val b = (icy + thumbH * 0.5f) * sy
+                            val corner = (if (isVideoSlot) 11f else 9f) * minS
                             iconDstRect.set(l, t, r, b)
-                            nc.drawRoundRect(iconDstRect, corner, corner, iconBgPaint)
-                            val padPx = 3f * kotlin.math.min(sx, sy)
+                            if (!isMediaArt) {
+                                nc.drawRoundRect(iconDstRect, corner, corner, iconBgPaint)
+                            }
+                            val padPx = if (isMediaArt) 0f else (3f * minS)
                             val innerRect = RectF(l + padPx, t + padPx, r - padPx, b - padPx)
                             val save = nc.save()
                             val clipPath = android.graphics.Path().apply {
-                                addRoundRect(innerRect, corner * 0.7f, corner * 0.7f, android.graphics.Path.Direction.CW)
+                                addRoundRect(innerRect, corner * if (isMediaArt) 1f else 0.7f, corner * if (isMediaArt) 1f else 0.7f, android.graphics.Path.Direction.CW)
                             }
                             nc.clipPath(clipPath)
                             val bw = bmp.width.toFloat().coerceAtLeast(1f)
                             val bh = bmp.height.toFloat().coerceAtLeast(1f)
-                            val fit = kotlin.math.min(innerRect.width() / bw, innerRect.height() / bh)
+                            val fit = if (isMediaArt) {
+                                kotlin.math.max(innerRect.width() / bw, innerRect.height() / bh)
+                            } else {
+                                kotlin.math.min(innerRect.width() / bw, innerRect.height() / bh)
+                            }
                             val dw = bw * fit
                             val dh = bh * fit
                             val dl = innerRect.centerX() - dw * 0.5f
                             val dt = innerRect.centerY() - dh * 0.5f
                             nc.drawBitmap(bmp, null, RectF(dl, dt, dl + dw, dt + dh), paint)
+                            if (isVideoSlot || iconPath.startsWith("vid:")) {
+                                val badgeR = 11f * minS
+                                val cxPx = innerRect.centerX()
+                                val cyPx = innerRect.centerY()
+                                nc.drawCircle(cxPx, cyPx, badgeR, videoPlayBadgeFill)
+                                val triPath = android.graphics.Path().apply {
+                                    moveTo(cxPx - 3.6f * minS, cyPx - 5.5f * minS)
+                                    lineTo(cxPx + 5.8f * minS, cyPx)
+                                    lineTo(cxPx - 3.6f * minS, cyPx + 5.5f * minS)
+                                    close()
+                                }
+                                nc.drawPath(triPath, videoPlayTrianglePaint)
+                            }
                             nc.restoreToCount(save)
                             nc.drawRoundRect(iconDstRect, corner, corner, iconBorderPaint)
                         }
@@ -594,12 +837,12 @@ fun S40NativeFramebufferView(
         }
 
         // Transparent touch targets mapped over the taller C++20 softkey bar (minimum 48.dp)
-        if (payload.mode != 6) {
+        if (payload.mode != 6 && (!isVideoScreen || isVideoHudVisible || contextLabels.isNotEmpty() || dialogOpen)) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(if (isVideoLandscape) 48.dp else 52.dp)
             ) {
                 Box(
                     modifier = Modifier

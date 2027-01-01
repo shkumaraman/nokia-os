@@ -32,6 +32,7 @@ object SmsMmsUtils {
     const val MAX_EMAIL_SUBJECT_CHARS = 100
     const val MAX_EMAIL_BODY_CHARS = 4000
     const val MAX_NOTE_CHARS = 3000        // Classic Nokia Series 40 Notes limit
+    const val MAX_NOTE_TITLE_CHARS = 40    // Hidden Note title character limit
 
     fun maxBodyCharsForType(
         type: String,
@@ -111,6 +112,114 @@ object SmsMmsUtils {
 
     fun buildVCardPayload(contact: ContactEntity): String =
         NokiaNativeBridge.telBuildVCard(contact.name, contact.phone, contact.phone2, contact.email)
+
+    val MMS_SIZE_PRESETS_KB = listOf(100, 300, 600, 1024)
+
+    fun nextMmsLimitKb(currentKb: Int): Int {
+        val idx = MMS_SIZE_PRESETS_KB.indexOf(currentKb)
+        return MMS_SIZE_PRESETS_KB[(if (idx >= 0) idx + 1 else 1) % MMS_SIZE_PRESETS_KB.size]
+    }
+
+    fun formatMmsLimitLabel(kb: Int): String = if (kb >= 1024) "1 MB" else "$kb KB"
+
+    fun formatSmsCounter(seg: SmsSegmentInfo): String {
+        val limit = if (seg.parts <= 1) seg.singlePartLimit else seg.parts * seg.multiPartLimit
+        return "${seg.septetOrUnitCount}/$limit (${seg.parts} SMS)"
+    }
+
+    fun chargeConfirmMessage(
+        type: String,
+        recipientCount: Int,
+        body: String,
+        characterSupport: String = "Full"
+    ): String {
+        val isMms = type.equals("MMS", true) || type.equals("AUDIO", true)
+        return if (isMms) {
+            "Send to $recipientCount contacts? $recipientCount MMS will be charged."
+        } else {
+            val parts = calculateSmsSegments(body, characterSupport).parts.coerceAtLeast(1)
+            val totalSms = recipientCount * parts
+            "Send to $recipientCount contacts? $totalSms SMS will be charged."
+        }
+    }
+
+    fun isImageMimeOrName(mimeType: String, fileName: String): Boolean {
+        val lowerMime = mimeType.lowercase(Locale.US)
+        val lowerName = fileName.lowercase(Locale.US)
+        return lowerMime.startsWith("image/") ||
+            lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") ||
+            lowerName.endsWith(".png") || lowerName.endsWith(".webp") || lowerName.endsWith(".bmp")
+    }
+
+    fun isVideoOrAudioMimeOrName(mimeType: String, fileName: String): Boolean {
+        val lowerMime = mimeType.lowercase(Locale.US)
+        val lowerName = fileName.lowercase(Locale.US)
+        return lowerMime.startsWith("video/") || lowerMime.startsWith("audio/") ||
+            lowerName.endsWith(".mp4") || lowerName.endsWith(".3gp") || lowerName.endsWith(".mkv") ||
+            lowerName.endsWith(".mp3") || lowerName.endsWith(".amr") || lowerName.endsWith(".m4a") ||
+            lowerName.endsWith(".wav") || lowerName.endsWith(".ogg")
+    }
+
+    /**
+     * Non-destructively resizes and JPEG-compresses a local image file to fit inside [maxTargetKb].
+     * Returns pair(compressedFile, sizeKb) or null if the file cannot be decoded or shrunk to fit.
+     */
+    fun compressImageForMms(
+        context: android.content.Context,
+        sourcePath: String,
+        displayName: String,
+        maxTargetKb: Int
+    ): Pair<java.io.File, Int>? {
+        if (maxTargetKb <= 4 || sourcePath.isBlank()) return null
+        val src = java.io.File(sourcePath)
+        if (!src.exists() || !src.isFile) return null
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(src.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            val outDir = java.io.File(context.cacheDir, "mms_compressed").apply { mkdirs() }
+            val baseName = displayName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "photo" }
+            val outFile = java.io.File(outDir, "${baseName}_${System.currentTimeMillis()}.jpg")
+
+            val maxDims = listOf(1024, 800, 640, 480, 320, 240)
+            val qualities = listOf(82, 68, 54, 40, 28)
+            for (maxDim in maxDims) {
+                var sampleSize = 1
+                while ((bounds.outWidth / sampleSize) > maxDim * 2 || (bounds.outHeight / sampleSize) > maxDim * 2) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val decoded = android.graphics.BitmapFactory.decodeFile(src.absolutePath, decodeOpts) ?: continue
+                val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+                val scaled = if (scale < 0.99f) {
+                    val nw = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val nh = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    android.graphics.Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else decoded
+                try {
+                    for (q in qualities) {
+                        java.io.ByteArrayOutputStream().use { baos ->
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, baos)
+                            val bytes = baos.toByteArray()
+                            val kb = ((bytes.size + 1023) / 1024).coerceAtLeast(1)
+                            if (kb <= maxTargetKb) {
+                                outFile.writeBytes(bytes)
+                                return outFile to kb
+                            }
+                        }
+                    }
+                } finally {
+                    scaled.recycle()
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun attachmentLabelForMime(mimeType: String, fileName: String): String {
         val lowerMime = mimeType.lowercase(Locale.US)

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.FileItemEntity
+import com.example.engine.EditorFilter
 import com.example.engine.EditorTextColor
 import com.example.engine.EditorTextPosition
 import com.example.engine.ImageEditState
@@ -184,5 +185,57 @@ class ImageEditorTest {
         assertFalse(vm.slideshowState.value.shuffle)
         vm.toggleSlideshowShuffle()
         assertTrue(vm.slideshowState.value.shuffle)
+    }
+
+    @Test
+    fun filterAndBrightnessAdjustmentsRenderAndUndoCleanly() {
+        var state = ImageEditState(fileId = 77L)
+        assertEquals(null, NokiaImageEditor.colorMatrixArrayFor(state.filter, state.brightness))
+
+        state = NokiaImageEditor.cycleFilter(state)
+        assertEquals(EditorFilter.BW, state.filter)
+        assertTrue(state.hasChanges)
+        assertNotNull(NokiaImageEditor.colorMatrixArrayFor(state.filter, state.brightness))
+
+        state = NokiaImageEditor.cycleBrightness(state)
+        assertEquals(20, state.brightness)
+
+        state = NokiaImageEditor.cycleBrightness(state)
+        assertEquals(40, state.brightness)
+
+        state = NokiaImageEditor.cycleBrightness(state)
+        assertEquals(-40, state.brightness)
+
+        // Verify ColorMatrix arrays for B&W (identical RGB rows) and brightness offset (+30f for +20 step)
+        val bwMatrix = NokiaImageEditor.colorMatrixArrayFor(EditorFilter.BW, 0)!!
+        assertEquals(bwMatrix[0], bwMatrix[5], 0.001f)
+        assertEquals(bwMatrix[1], bwMatrix[6], 0.001f)
+        assertEquals(bwMatrix[2], bwMatrix[7], 0.001f)
+        assertEquals(1.0f, bwMatrix[0] + bwMatrix[1] + bwMatrix[2], 0.001f)
+
+        val briMatrix = NokiaImageEditor.colorMatrixArrayFor(EditorFilter.SEPIA, 20)!!
+        assertEquals(30f, briMatrix[4], 0.001f)
+        assertEquals(30f, briMatrix[9], 0.001f)
+        assertEquals(30f, briMatrix[14], 0.001f)
+
+        val src = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
+        }
+        val bwBmp = NokiaImageEditor.renderEditedBitmap(
+            src,
+            ImageEditState(fileId = 77L, filter = EditorFilter.BW, brightness = 20)
+        )
+        assertEquals(32, bwBmp.width)
+        assertEquals(32, bwBmp.height)
+        src.recycle()
+        bwBmp.recycle()
+
+        // Undo & resetAll restore Normal filter and 0 brightness
+        state = NokiaImageEditor.undo(state)
+        assertEquals(40, state.brightness)
+        state = NokiaImageEditor.resetAll(state)
+        assertEquals(EditorFilter.NORMAL, state.filter)
+        assertEquals(0, state.brightness)
+        assertFalse(state.hasChanges)
     }
 }

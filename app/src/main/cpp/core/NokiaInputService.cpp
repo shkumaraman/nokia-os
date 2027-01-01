@@ -85,7 +85,7 @@ int32_t NokiaInputService::nextMode(int32_t mode) noexcept {
     switch (mode) {
         case kModeAbcTitle: return kModeAbcLower;
         case kModeAbcLower: return kModeAbcUpper;
-        case kModeAbcUpper: return kModeT9Lower;
+        case kModeAbcUpper: return kModeNumeric;
         case kModeT9Lower: return kModeNumeric;
         default: return kModeAbcTitle;
     }

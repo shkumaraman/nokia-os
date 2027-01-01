@@ -841,8 +841,195 @@ void sampleRowIconPixel(NokiaRowIcon kind, float u, float v, float pxUnit, uint3
             paintLayer(outColor, outAlpha, sdCircle(u, v, 0.09f, 0.0f, 0.036f), aa, 0xFF64748Bu);
             break;
         }
-        default:
+        default: {
+            const int32_t rawId = static_cast<int32_t>(kind);
+            if (rawId < static_cast<int32_t>(NokiaRowIcon::SET_PROFILES) || rawId > static_cast<int32_t>(NokiaRowIcon::SET_RESTORE)) {
+                break;
+            }
+            struct SetPal { uint32_t top; uint32_t bot; uint32_t rim; };
+            static constexpr SetPal kSetPal[19] = {
+                {0xFF8B5CF6u, 0xFF5B21B6u, 0xFFDDD6FEu}, // 0 Profiles
+                {0xFFF43F5Eu, 0xFFBE123Cu, 0xFFFECDD3u}, // 1 Tones
+                {0xFF38BDF8u, 0xFF0369A1u, 0xFFBAE6FDu}, // 2 Display
+                {0xFF2DD4BFu, 0xFF0F766Eu, 0xFF99F6E4u}, // 3 Date & time
+                {0xFFFBBF24u, 0xFFD97706u, 0xFFFEF3C7u}, // 4 Shortcuts
+                {0xFF60A5FAu, 0xFF1D4ED8u, 0xFFBFDBFEu}, // 5 Connectivity
+                {0xFF34D399u, 0xFF047857u, 0xFFA7F3D0u}, // 6 Location
+                {0xFF4ADE80u, 0xFF15803Du, 0xFFBBF7D0u}, // 7 Call settings
+                {0xFF22D3EEu, 0xFF0E7490u, 0xFFA5F3FCu}, // 8 Dual SIM
+                {0xFF818CF8u, 0xFF3730A3u, 0xFFC7D2FEu}, // 9 Phone
+                {0xFFC084FCu, 0xFF7E22CEu, 0xFFE9D5FFu}, // 10 Enhancements
+                {0xFF64748Bu, 0xFF334155u, 0xFFCBD5E1u}, // 11 Configuration
+                {0xFFFB7185u, 0xFF9F1239u, 0xFFFFE4E6u}, // 12 Security
+                {0xFF3B82F6u, 0xFF1E3A8Au, 0xFFDBEAFEu}, // 13 Accessibility
+                {0xFFEF4444u, 0xFF991B1Bu, 0xFFFEE2E2u}, // 14 Emergency alerts
+                {0xFF6366F1u, 0xFF312E81u, 0xFFE0E7FFu}, // 15 Applications
+                {0xFFF59E0Bu, 0xFFB45309u, 0xFFFEF3C7u}, // 16 Memory
+                {0xFF0EA5E9u, 0xFF075985u, 0xFFE0F2FEu}, // 17 Device info
+                {0xFFFB923Cu, 0xFFC2410Cu, 0xFFFFEDD5u}, // 18 Restore factory
+            };
+            const int32_t sIdx = rawId - static_cast<int32_t>(NokiaRowIcon::SET_PROFILES);
+            const auto& pal = kSetPal[sIdx];
+            const float tile = sdRoundBox(u, v, 0.43f, 0.43f, 0.14f);
+            const float gy = std::clamp((v + 0.43f) / 0.86f, 0.0f, 1.0f);
+            paintLayer(outColor, outAlpha, tile, aa, lerpArgbF(pal.top, pal.bot, gy));
+            // Gloss top highlight sheen
+            const float gloss = std::max(tile + 0.03f, v + 0.04f);
+            if (gloss < aa) {
+                const float ga = cov(gloss, aa) * 0.24f * (1.0f - std::clamp((v + 0.43f) * 2.0f, 0.0f, 1.0f));
+                if (ga > 0.002f) {
+                    outColor = lerpArgbF(outColor, 0xFFFFFFFFu, ga);
+                }
+            }
+            paintLayer(outColor, outAlpha, std::fabs(tile + 0.015f) - 0.012f, aa, pal.rim);
+
+            constexpr uint32_t W = 0xFFFFFFFFu;
+            switch (kind) {
+                case NokiaRowIcon::SET_PROFILES: {
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.13f, 0.105f), aa, W);
+                    paintLayer(outColor, outAlpha, std::max(sdCircle(u, v, 0.0f, 0.23f, 0.22f), v - 0.23f), aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_TONES: {
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, -0.10f, 0.14f, 0.088f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.15f, 0.08f, 0.088f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.02f, 0.12f, -0.02f, -0.18f) - 0.030f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.23f, 0.06f, 0.23f, -0.23f) - 0.030f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.02f, -0.18f, 0.23f, -0.23f) - 0.042f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_DISPLAY: {
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.0f, 0.12f), aa, W);
+                    for (int32_t i = 0; i < 8; ++i) {
+                        const float ang = static_cast<float>(i) * (3.14159265f / 4.0f);
+                        const float ca = std::cos(ang), sa = std::sin(ang);
+                        paintLayer(outColor, outAlpha, sdSegment(u, v, ca * 0.19f, sa * 0.19f, ca * 0.27f, sa * 0.27f) - 0.026f, aa, W);
+                    }
+                    break;
+                }
+                case NokiaRowIcon::SET_DATETIME: {
+                    paintLayer(outColor, outAlpha, sdRing(u, v, 0.0f, 0.0f, 0.25f, 0.032f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.0f, 0.0f, -0.14f) - 0.028f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.0f, 0.12f, 0.05f) - 0.028f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_SHORTCUTS: {
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.05f, -0.26f, -0.12f, 0.03f) - 0.048f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.12f, 0.03f, 0.10f, 0.01f) - 0.042f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.10f, 0.01f, -0.05f, 0.26f) - 0.048f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_CONNECTIVITY: {
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.25f, 0.0f, 0.25f) - 0.028f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.25f, 0.16f, -0.11f) - 0.026f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.16f, -0.11f, -0.13f, 0.12f) - 0.026f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.25f, 0.16f, 0.11f) - 0.026f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.16f, 0.11f, -0.13f, -0.12f) - 0.026f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_LOCATION: {
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.09f, 0.17f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.10f, 0.03f, 0.0f, 0.26f) - 0.048f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.10f, 0.03f, 0.0f, 0.26f) - 0.048f, aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.09f, 0.07f), aa, pal.bot);
+                    break;
+                }
+                case NokiaRowIcon::SET_CALL: {
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.16f, -0.18f, -0.06f, -0.04f) - 0.056f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.08f, -0.06f, 0.06f, 0.08f) - 0.048f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.04f, 0.06f, 0.18f, 0.16f) - 0.056f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_DUAL_SIM: {
+                    paintLayer(outColor, outAlpha, sdRoundBox(u + 0.10f, v + 0.04f, 0.13f, 0.18f, 0.03f), aa, 0xFFE0F2FEu);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - 0.10f, v - 0.04f, 0.13f, 0.18f, 0.03f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - 0.10f, v - 0.04f, 0.06f, 0.08f, 0.015f), aa, pal.bot);
+                    break;
+                }
+                case NokiaRowIcon::SET_PHONE: {
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v, 0.17f, 0.27f, 0.055f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.08f, 0.12f, 0.11f, 0.02f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, -0.07f, 0.10f, 0.024f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.10f, 0.024f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.07f, 0.10f, 0.024f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, -0.07f, 0.18f, 0.024f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.18f, 0.024f), aa, pal.bot);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.07f, 0.18f, 0.024f), aa, pal.bot);
+                    break;
+                }
+                case NokiaRowIcon::SET_ENHANCEMENTS: {
+                    paintLayer(outColor, outAlpha, std::max(sdRing(u, v, 0.0f, 0.02f, 0.20f, 0.032f), v - 0.02f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u + 0.19f, v - 0.08f, 0.055f, 0.10f, 0.03f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - 0.19f, v - 0.08f, 0.055f, 0.10f, 0.03f), aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_CONFIG: {
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v + 0.12f, 0.23f, 0.025f, 0.012f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v, 0.23f, 0.025f, 0.012f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.12f, 0.23f, 0.025f, 0.012f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, -0.09f, -0.12f, 0.055f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.10f, 0.0f, 0.055f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, -0.04f, 0.12f, 0.055f), aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_SECURITY: {
+                    paintLayer(outColor, outAlpha, std::max(sdRing(u, v, 0.0f, -0.09f, 0.13f, 0.032f), v + 0.04f), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.09f, 0.20f, 0.15f, 0.045f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.08f, 0.042f), aa, pal.bot);
+                    break;
+                }
+                case NokiaRowIcon::SET_ACCESSIBILITY: {
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.19f, 0.068f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.22f, -0.04f, 0.22f, -0.04f) - 0.032f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.06f, 0.0f, 0.09f) - 0.036f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.09f, -0.12f, 0.25f) - 0.034f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, 0.09f, 0.12f, 0.25f) - 0.034f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_EMERGENCY: {
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.23f, -0.23f, 0.19f) - 0.032f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.23f, 0.23f, 0.19f) - 0.032f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, -0.23f, 0.19f, 0.23f, 0.19f) - 0.032f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.08f, 0.0f, 0.06f) - 0.034f, aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, 0.13f, 0.034f), aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_PERMISSIONS: {
+                    // Applications 2x2 rounded grid glyph
+                    const float sq = 0.092f;
+                    const float rad = 0.036f;
+                    const float off = 0.125f;
+                    paintLayer(outColor, outAlpha, sdRoundBox(u + off, v + off, sq, sq, rad), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - off, v + off, sq, sq, rad), aa, pal.rim);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u + off, v - off, sq, sq, rad), aa, W);
+                    paintLayer(outColor, outAlpha, sdRoundBox(u - off, v - off, sq, sq, rad), aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_MEMORY: {
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v, 0.18f, 0.23f, 0.04f), aa, W);
+                    for (int32_t i = -1; i <= 1; ++i) {
+                        paintLayer(outColor, outAlpha, sdRoundBox(u + i * 0.075f, v + 0.11f, 0.024f, 0.06f, 0.008f), aa, pal.bot);
+                    }
+                    paintLayer(outColor, outAlpha, sdRoundBox(u, v - 0.10f, 0.11f, 0.06f, 0.018f), aa, pal.bot);
+                    break;
+                }
+                case NokiaRowIcon::SET_DEVICE_INFO: {
+                    paintLayer(outColor, outAlpha, sdRing(u, v, 0.0f, 0.0f, 0.25f, 0.030f), aa, W);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, 0.0f, -0.11f, 0.038f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.0f, -0.02f, 0.0f, 0.14f) - 0.036f, aa, W);
+                    break;
+                }
+                case NokiaRowIcon::SET_RESTORE: {
+                    paintLayer(outColor, outAlpha, std::max(sdRing(u, v, 0.0f, 0.0f, 0.21f, 0.034f), (u > 0.05f && v < -0.05f) ? 1.0f : -1.0f), aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.04f, -0.20f, 0.19f, -0.19f) - 0.034f, aa, W);
+                    paintLayer(outColor, outAlpha, sdSegment(u, v, 0.04f, -0.20f, 0.09f, -0.07f) - 0.034f, aa, W);
+                    break;
+                }
+                default:
+                    break;
+            }
             break;
+        }
     }
 }
 
@@ -909,57 +1096,81 @@ void sampleHeroArtPixel(
 
     switch (kind) {
         case NokiaHeroArt::RADIO: {
-            // 1. Broadcast radio signal waves radiating beside antenna when active or ready
-            const uint32_t waveCol = active ? 0xFF22C55Eu : (darkSurface ? 0xFF94A3B8u : 0xFF64748Bu);
-            const float waveOp = active ? 0.95f : 0.45f;
-            const float antennaTipX = 0.23f;
-            const float antennaTipY = -0.35f;
-            const float arc1 = sdRing(u, v, antennaTipX, antennaTipY, 0.095f, 0.015f);
-            const float arc2 = sdRing(u, v, antennaTipX, antennaTipY, 0.165f, 0.014f);
+            // 1. Vibrant broadcast radio signal waves radiating from antenna tip
+            const uint32_t wavePrimary = active ? 0xFF22C55Eu : 0xFF38BDF8u;
+            const uint32_t waveSecondary = active ? 0xFFFACC15u : 0xFF818CF8u;
+            const float waveOp = active ? 0.96f : 0.62f;
+            const float antennaTipX = 0.24f;
+            const float antennaTipY = -0.36f;
+            const float arc1 = sdRing(u, v, antennaTipX, antennaTipY, 0.095f, 0.017f);
+            const float arc2 = sdRing(u, v, antennaTipX, antennaTipY, 0.168f, 0.015f);
             const float arcMaskR = std::max(-(u - antennaTipX + 0.01f), v - antennaTipY - 0.12f);
             const float arcMaskL = std::max(u - antennaTipX + 0.01f, v - antennaTipY - 0.12f);
-            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskR), aa, waveCol, waveOp);
-            paintLayer(outColor, outAlpha, std::max(arc2, arcMaskR), aa, waveCol, waveOp * 0.72f);
-            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskL), aa, waveCol, waveOp * 0.65f);
+            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskR), aa, wavePrimary, waveOp);
+            paintLayer(outColor, outAlpha, std::max(arc2, arcMaskR), aa, waveSecondary, waveOp * 0.85f);
+            paintLayer(outColor, outAlpha, std::max(arc1, arcMaskL), aa, wavePrimary, waveOp * 0.78f);
+            paintLayer(outColor, outAlpha, std::max(arc2, arcMaskL), aa, waveSecondary, waveOp * 0.55f);
 
-            // 2. Chrome telescoping antenna rod & rounded tip ball
-            const float ant = sdSegment(u, v, -0.17f, -0.07f, antennaTipX, antennaTipY) - 0.016f;
-            paintLayer(outColor, outAlpha, ant, aa, darkSurface ? 0xFFE2E8F0u : 0xFF475569u);
-            paintLayer(outColor, outAlpha, sdCircle(u, v, antennaTipX, antennaTipY, 0.032f), aa, active ? accentHi : 0xFF94A3B8u);
+            // 2. Chrome telescoping antenna rod & glossy amber/emerald tip orb
+            const float ant = sdSegment(u, v, -0.18f, -0.07f, antennaTipX, antennaTipY) - 0.018f;
+            paintLayer(outColor, outAlpha, ant, aa, 0xFFE2E8F0u);
+            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.18f, -0.07f, 0.03f, -0.215f) - 0.022f, aa, 0xFF94A3B8u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, antennaTipX, antennaTipY, 0.042f), aa, active ? 0xFFF97316u : 0xFF0EA5E9u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, antennaTipX - 0.012f, antennaTipY - 0.012f, 0.017f), aa, 0xFFFFFFFFu, 0.75f);
 
-            // 3. Sleek metallic Nokia pocket radio body
-            const float body = sdRoundBox(u, v - 0.11f, 0.34f, 0.22f, 0.072f);
-            const uint32_t bodyTop = darkSurface ? 0xFF334155u : 0xFF2B3A4Eu;
-            const uint32_t bodyBot = darkSurface ? 0xFF1E293Bu : 0xFF151E2Bu;
-            const uint32_t bodyCol = lerpArgbF(bodyTop, bodyBot, std::clamp((v + 0.11f) * 2.2f, 0.0f, 1.0f));
+            // 3. Soft drop shadow + colorful glossy Nokia S40 pocket radio body (royal blue -> vivid cyan-indigo)
+            const float shadow = sdRoundBox(u, v - 0.15f, 0.36f, 0.23f, 0.085f);
+            paintLayer(outColor, outAlpha, shadow, aa * 3.0f, 0xFF020617u, darkSurface ? 0.55f : 0.28f);
+            const float body = sdRoundBox(u, v - 0.11f, 0.36f, 0.23f, 0.082f);
+            const float bodyT = std::clamp((v + 0.12f) * 2.15f, 0.0f, 1.0f);
+            const uint32_t bodyTop = lerpArgbF(0xFF0EA5E9u, 0xFF3B82F6u, 0.35f);
+            const uint32_t bodyBot = lerpArgbF(0xFF1D4ED8u, 0xFF4F46E5u, 0.45f);
+            const uint32_t bodyCol = lerpArgbF(bodyTop, bodyBot, bodyT);
             paintLayer(outColor, outAlpha, body, aa, bodyCol);
-            const float rim = std::fabs(body + 0.012f) - 0.010f;
-            paintLayer(outColor, outAlpha, rim, aa, darkSurface ? 0xFF64748Bu : 0xFF475569u, 0.85f);
 
-            // 4. Illuminated FM tuning window on left half of radio
-            const float lcd = sdRoundBox(u + 0.075f, v + 0.005f, 0.175f, 0.072f, 0.024f);
-            const uint32_t lcdCol = active ? lerpArgbF(0xFF0EA5E9u, accentArgb, 0.35f) : 0xFF1E3A5Fu;
-            paintLayer(outColor, outAlpha, lcd, aa, lcdCol);
-            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.20f, 0.005f, 0.05f, 0.005f) - 0.006f, aa, 0xFFE0F2FEu, 0.55f);
+            // Warm coral-amber side accent band at bottom trim for playful modern color pop
+            const float trim = std::max(body, -(v - 0.285f));
+            paintLayer(outColor, outAlpha, trim, aa, 0xFFF97316u, 0.92f);
+            const float trimHi = std::max(body, std::fabs(v - 0.282f) - 0.010f);
+            paintLayer(outColor, outAlpha, trimHi, aa, 0xFFFDE047u, 0.85f);
+
+            // Crisp glossy top specular sheen & silver bezel rim
+            const float gloss = std::max(body + 0.025f, v + 0.015f);
+            paintLayer(outColor, outAlpha, gloss, aa * 2.2f, 0xFFFFFFFFu, 0.24f);
+            const float rim = std::fabs(body + 0.013f) - 0.012f;
+            paintLayer(outColor, outAlpha, rim, aa, 0xFFBAE6FDu, 0.90f);
+
+            // 4. Luminous aqua/sky FM tuning window on upper-left
+            const float lcdFrame = sdRoundBox(u + 0.082f, v + 0.012f, 0.195f, 0.088f, 0.032f);
+            paintLayer(outColor, outAlpha, lcdFrame, aa, 0xFF0F172Au);
+            const float lcd = sdRoundBox(u + 0.082f, v + 0.012f, 0.176f, 0.070f, 0.022f);
+            const uint32_t lcdTop = active ? 0xFF34D399u : 0xFF38BDF8u;
+            const uint32_t lcdBot = active ? 0xFF059669u : 0xFF0284C7u;
+            paintLayer(outColor, outAlpha, lcd, aa, lerpArgbF(lcdTop, lcdBot, std::clamp((v + 0.08f) * 7.0f, 0.0f, 1.0f)));
+            paintLayer(outColor, outAlpha, sdSegment(u, v, -0.215f, -0.008f, 0.05f, -0.008f) - 0.007f, aa, 0xFFFFFFFFu, 0.65f);
             for (int32_t ti = -2; ti <= 2; ++ti) {
-                const float tx = -0.075f + static_cast<float>(ti) * 0.055f;
-                paintLayer(outColor, outAlpha, sdSegment(u, v, tx, -0.03f, tx, 0.02f) - 0.006f, aa, 0xFFE0F2FEu, 0.70f);
+                const float tx = -0.082f + static_cast<float>(ti) * 0.056f;
+                const float thTop = (ti % 2 == 0) ? -0.048f : -0.030f;
+                paintLayer(outColor, outAlpha, sdSegment(u, v, tx, thTop, tx, 0.020f) - 0.007f, aa, 0xFFFFFFFFu, 0.85f);
             }
-            const float needle = sdSegment(u, v, -0.03f, -0.048f, -0.03f, 0.038f) - 0.011f;
-            paintLayer(outColor, outAlpha, needle, aa, active ? 0xFFFDE047u : 0xFFF97316u);
+            const float needle = sdSegment(u, v, -0.025f, -0.056f, -0.025f, 0.038f) - 0.013f;
+            paintLayer(outColor, outAlpha, needle, aa, 0xFFEF4444u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, -0.025f, -0.056f, 0.018f), aa, 0xFFFDE047u);
 
-            // 5. Tactile rotary tuning knob on right side
-            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.205f, 0.06f, 0.078f), aa, 0xFF64748Bu);
-            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.205f, 0.06f, 0.054f), aa, 0xFFCBD5E1u);
-            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.220f, 0.04f, 0.016f), aa, 0xFF1E293Bu);
+            // 5. Golden metallic rotary tuning knob on right side
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.218f, 0.055f, 0.088f), aa, 0xFF0F172Au, 0.55f);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.218f, 0.048f, 0.082f), aa, 0xFFF59E0Bu);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.218f, 0.048f, 0.060f), aa, 0xFFFDE68Au);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.218f, 0.048f, 0.040f), aa, 0xFFFBBF24u);
+            paintLayer(outColor, outAlpha, sdCircle(u, v, 0.236f, 0.028f, 0.016f), aa, 0xFF78350Fu);
 
-            // 6. Perforated speaker grille (2 rows x 4 dots)
+            // 6. Crisp perforated metallic speaker grille (2 rows x 4 dots) with aqua highlight
             for (int32_t gr = 0; gr < 2; ++gr) {
                 for (int32_t gc = 0; gc < 4; ++gc) {
-                    const float dx = -0.205f + static_cast<float>(gc) * 0.085f;
-                    const float dy = 0.145f + static_cast<float>(gr) * 0.078f;
-                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy, 0.021f), aa, 0xFF0F172Au);
-                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy, 0.012f), aa, 0xFF94A3B8u, 0.65f);
+                    const float dx = -0.220f + static_cast<float>(gc) * 0.088f;
+                    const float dy = 0.145f + static_cast<float>(gr) * 0.072f;
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy, 0.025f), aa, 0xFF0F172Au, 0.85f);
+                    paintLayer(outColor, outAlpha, sdCircle(u, v, dx, dy - 0.004f, 0.013f), aa, active ? 0xFFFDE047u : 0xFFBAE6FDu, 0.85f);
                 }
             }
             break;

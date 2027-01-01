@@ -19,6 +19,8 @@ class S40Repository(private val dao: S40Dao) {
     val settingsMap: Flow<Map<String, String>> = dao.getAllSettings().map { list ->
         list.associate { it.key to it.value }
     }
+    val playlists: Flow<List<PlaylistEntity>> = dao.getPlaylists()
+    val playlistTracks: Flow<List<PlaylistTrackEntity>> = dao.getAllPlaylistTracks()
 
     suspend fun saveContact(contact: ContactEntity) =
         if (contact.id == 0L) dao.insertContact(contact) else { dao.updateContact(contact); contact.id }
@@ -37,7 +39,39 @@ class S40Repository(private val dao: S40Dao) {
 
     suspend fun addFile(file: FileItemEntity) = dao.insertFile(file)
     suspend fun updateFile(file: FileItemEntity) = dao.updateFile(file)
-    suspend fun deleteFile(file: FileItemEntity) = dao.deleteFile(file)
+    suspend fun deleteFile(file: FileItemEntity) {
+        dao.deletePlaylistEntriesForFile(file.id)
+        dao.deleteFile(file)
+    }
+
+    suspend fun createPlaylist(name: String): Long =
+        dao.insertPlaylist(PlaylistEntity(name = name.trim().ifBlank { "Playlist" }))
+
+    suspend fun renamePlaylist(playlist: PlaylistEntity, newName: String) {
+        val clean = newName.trim()
+        if (clean.isNotEmpty()) {
+            dao.updatePlaylist(playlist.copy(name = clean))
+        }
+    }
+
+    suspend fun deletePlaylist(playlistId: Long) {
+        dao.deleteTracksForPlaylist(playlistId)
+        dao.deletePlaylistById(playlistId)
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: Long, fileId: Long, sortOrder: Int) {
+        dao.insertPlaylistTrack(
+            PlaylistTrackEntity(
+                playlistId = playlistId,
+                fileId = fileId,
+                sortOrder = sortOrder
+            )
+        )
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, fileId: Long) {
+        dao.removeTrackFromPlaylist(playlistId, fileId)
+    }
 
     suspend fun saveCalendarEvent(event: CalendarEventEntity) =
         if (event.id == 0L) dao.insertCalendarEvent(event) else { dao.updateCalendarEvent(event); event.id }
@@ -93,6 +127,8 @@ class S40Repository(private val dao: S40Dao) {
         dao.clearAllBookmarks()
         dao.clearAllBrowserDownloads()
         dao.clearAllJ2meApps()
+        dao.clearAllPlaylistTracks()
+        dao.clearAllPlaylists()
         S40Database.seedDatabase(dao)
     }
 }
