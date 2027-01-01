@@ -1,12 +1,18 @@
-# Nokia OS — Roadmap
+# Nokia S40 OS — Roadmap
 
-Only remaining external SDK, board-driver, and physical-device milestones are listed here. For completed features and architecture details, see [README.md](../README.md) and [ARCHITECTURE_INTERACTION.md](ARCHITECTURE_INTERACTION.md).
+Concrete remaining milestones for the Linux HAL, external Chromium backends, and future schema upgrades.
 
 ## Remaining
 
-1. **External Prebuilt Chromium / CEF Binary Compilation & Live Hardware Verification (`libnokia_chromium_content.so`)**:
-   - All in-repo C17/C++20 `IBrowserHostObserver` callbacks (`NokiaChromiumHostCallbacksV1`), Android JNI dispatcher, `CR` viewport parity, scroll/activate/tab commands, and unified mobile Chrome User-Agent are implemented; remaining work requires compiling `nokia_cef_wrapper.cpp` against an external prebuilt CEF binary (`-DNOKIA_CEF_ROOT=/path/to/cef`) and verifying live webpage rendering, manual `.jar`/`.jad` downloads, and `attach_surface` DRM/Wayland presentation.
-2. **Embedded Linux Full Audio, Camera Encoding & Desktop Services**:
-   - Replace stub/probe hooks in `nokia_hal_linux.c` / `nokia_platform_services_linux.c` when targeting dedicated Linux boards: DRM/KMS+GBM display backend, ALSA/PipeWire PCM playback & beep synthesis, V4L2 frame/video capture encoder + FFmpeg thumbnail decoder, runtime `dbus`, BlueZ `bluetoothd` / `bt-obex`, and `NetworkManager` (`nmcli`) / `wpa_supplicant` daemons alongside `/sys/class/bluetooth/hci0` and `/sys/class/net/*/wireless`, and optional D-Bus/desktop Share & Accessibility providers.
-3. **Physical Device Hardware QA**:
-   - Validate live Dual SIM carrier calling, cellular WEA broadcasts (CH 4370–4380), physical Bluetooth RF pairing/A2DP/HFP/OBEX transfers, physical WLAN scanning & AP hotspot tethering, live microphone recording quality, and physical TalkBack/TTS on real handsets.
+1. **Embedded Linux Telephony, Audio, Video & Camera Drivers (`nokia_hal_linux.c`)**:
+   - Expand `nokia_hal_linux.c` beyond ModemManager IMEI querying (`linux_tel_get_imei` via `mmcli`) to full oFono/ModemManager SIM status polling, carrier/signal telemetry, voice calling, and SMS transport.
+   - Implement real ALSA/PipeWire PCM playback & beep synthesis (`linux_audio_beep` / `stop`), FFmpeg thumbnail & video decoding (`linux_media_thumb`, `linux_media_open/play/pause/seek`), V4L2 photo/video capture encoding, and optional DRM/KMS+GBM display presentation.
+   - Exercise runtime `dbus`, BlueZ (`bluetoothd` / `bt-obex`), and `NetworkManager` (`nmcli`) / `wpa_supplicant` daemons on target Linux boards.
+2. **Linux Runner Full Hardware Dispatch (`nokia_linux_main.cpp`)**:
+   - Wire `NokiaOsRuntime` hardware callbacks (camera preview, video frame blitting, SMTP socket transport) on Linux kernel targets so interactive Linux parity matches Android HAL.
+3. **External Prebuilt Chromium / CEF Binary (`libnokia_chromium_content.so`)**:
+   - Compile `nokia_cef_wrapper.cpp` against an external prebuilt CEF distribution (`-DNOKIA_CEF_ROOT=/path/to/cef`) and verify live webpage rendering, manual `.jar`/`.jad` downloads, and DRM/Wayland surface presentation.
+4. **Future Database Schema Evolutions (`NokiaDatabase::migrateSchemaUnlocked`)**:
+   - Add ordered, additive `ALTER TABLE` steps for `v2+` schema bumps inside the existing `BEGIN IMMEDIATE` / `COMMIT` transaction block without ever dropping tables or losing user records.
+5. **Physical Device Hardware QA**:
+   - Validate live Dual SIM calling, cellular WEA alerts (CH 4370–4380), real modem `*#06#` IMEI reading on pre-Android-10 / privileged ROMs and Linux modems, physical Bluetooth RF pairing/OBEX, WLAN scanning & AP hotspot tethering, microphone recording quality, and TalkBack/TTS on real hardware.

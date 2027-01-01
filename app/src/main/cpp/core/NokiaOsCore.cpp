@@ -1,5 +1,7 @@
 #include "NokiaOsCore.hpp"
 #include "NokiaGpuEngine.hpp"
+#include "NokiaImageCodec.hpp"
+#include "NokiaOsRuntime.hpp"
 #include <algorithm>
 #include <span>
 #include <sstream>
@@ -40,7 +42,8 @@ inline void fillRect(
 }
 } // namespace
 
-NokiaOsCore::NokiaOsCore(NokiaHalDevice hal) : hal_(hal) {
+NokiaOsCore::NokiaOsCore(NokiaHalDevice hal)
+    : hal_(hal), runtime_(std::make_unique<NokiaOsRuntime>(*this)) {
     nokia_hal_key_queue_init(&keyQueue_);
     activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, 128, 160, ScaleMode::ADAPTIVE);
 }
@@ -56,28 +59,57 @@ uint64_t NokiaOsCore::halMonotonicMs() const {
 }
 
 void NokiaOsCore::initialize(int32_t physW, int32_t physH, int32_t dpi) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!initialized_) {
-        if (hal_.display.init) {
-            int32_t hwW = physW;
-            int32_t hwH = physH;
-            int32_t hwDpi = dpi;
-            hal_.display.init(hal_.user_ctx, &hwW, &hwH, &hwDpi);
-            if (physW <= 0) physW = hwW;
-            if (physH <= 0) physH = hwH;
-            if (dpi <= 0) dpi = hwDpi;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!initialized_) {
+            if (hal_.display.init) {
+                int32_t hwW = physW;
+                int32_t hwH = physH;
+                int32_t hwDpi = dpi;
+                hal_.display.init(hal_.user_ctx, &hwW, &hwH, &hwDpi);
+                if (physW <= 0) physW = hwW;
+                if (physH <= 0) physH = hwH;
+                if (dpi <= 0) dpi = hwDpi;
+            }
+            bootTimeMs_ = halMonotonicMs();
+            initialized_ = true;
         }
-        bootTimeMs_ = halMonotonicMs();
-        initialized_ = true;
+        physW_ = physW > 0 ? physW : 512;
+        physH_ = physH > 0 ? physH : 640;
+        dpi_ = dpi > 0 ? dpi : 240;
+        activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, 128, 160, activeMetrics_.mode);
+        state_ = OsLifecycleState::READY;
+        if (hal_.power.set_power_mode) {
+            hal_.power.set_power_mode(hal_.user_ctx, NOKIA_HW_POWER_ACTIVE);
+        }
+        if (!db_.isOpen() && db_.lastError().empty()) {
+            std::string dir;
+            if (hal_.storage.get_data_dir) {
+                const char* raw = hal_.storage.get_data_dir(hal_.user_ctx);
+                if (raw != nullptr && raw[0] != '\0') dir = raw;
+            }
+            const std::string path = dir.empty() ? ":memory:" : (dir + "/nokia_os.db");
+            db_.open(path);
+        }
     }
-    physW_ = physW > 0 ? physW : 512;
-    physH_ = physH > 0 ? physH : 640;
-    dpi_ = dpi > 0 ? dpi : 240;
-    activeMetrics_ = NokiaDisplayEngine::computeViewport(physW_, physH_, dpi_, 128, 160, activeMetrics_.mode);
-    state_ = OsLifecycleState::READY;
-    if (hal_.power.set_power_mode) {
-        hal_.power.set_power_mode(hal_.user_ctx, NOKIA_HW_POWER_ACTIVE);
+    if (runtime_) {
+        std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+        runtime_->onCoreInitialized();
     }
+}
+
+bool NokiaOsCore::openDatabase(const std::string& explicitPath) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!explicitPath.empty()) {
+        return db_.open(explicitPath);
+    }
+    std::string dir;
+    if (hal_.storage.get_data_dir) {
+        const char* raw = hal_.storage.get_data_dir(hal_.user_ctx);
+        if (raw != nullptr && raw[0] != '\0') dir = raw;
+    }
+    const std::string path = dir.empty() ? ":memory:" : (dir + "/nokia_os.db");
+    return db_.open(path);
 }
 
 namespace {
@@ -2382,7 +2414,235 @@ bool NokiaOsCore::uiRenderFramebuffer(
     std::lock_guard<std::mutex> lock(mutex_);
     NokiaFbRenderState local = state;
     local.displayDpi = dpi_;
+    if (local.mode == 3 && local.heroStatus == "IMAGE_EDITOR") {
+        local.editorState = &photoEditorService_.state();
+        local.editorPixels = photoEditorService_.sourcePixels();
+        local.editorStridePx = photoEditorService_.sourceWidth();
+        local.editorWidth = photoEditorService_.sourceWidth();
+        local.editorHeight = photoEditorService_.sourceHeight();
+        local.headerTitle = photoEditorService_.headerTitle();
+        local.headerBadge = photoEditorService_.headerBadge();
+        local.softLeft = photoEditorService_.softLeftLabel();
+        local.softCenter = photoEditorService_.softCenterLabel();
+        local.softRight = photoEditorService_.softRightLabel();
+    }
     return NokiaFramebufferRenderer::render(pixels, stridePx, width, height, uiEngine_, local);
+}
+
+void NokiaOsCore::editorOpen(int64_t fileId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.open(fileId);
+}
+
+void NokiaOsCore::editorClearSource() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.clearSourcePixels();
+}
+
+void NokiaOsCore::editorSetSourcePixels(
+    const uint32_t* rgbaPixels,
+    int32_t stridePx,
+    int32_t width,
+    int32_t height
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setSourcePixels(rgbaPixels, stridePx, width, height);
+}
+
+NokiaPhotoEditState NokiaOsCore::editorStateCopy() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return photoEditorService_.state();
+}
+
+PhotoEditorKeyResult NokiaOsCore::editorHandleKey(
+    NokiaKeyCode code,
+    bool isLongPress,
+    int32_t repeatCount
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return photoEditorService_.handleKey(code, isLongPress, repeatCount);
+}
+
+void NokiaOsCore::editorSetOverlayTextAndMove(const std::string& rawText) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setOverlayTextAndEnterMove(rawText);
+}
+
+void NokiaOsCore::editorClearText() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.clearText();
+}
+
+void NokiaOsCore::editorUndo() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.undo();
+}
+
+void NokiaOsCore::editorResetAll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.resetAll();
+}
+
+void NokiaOsCore::editorEnterMode(PhotoEditorMode mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.enterMode(mode);
+}
+
+void NokiaOsCore::editorSelectTool(int32_t toolIdx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    constexpr int32_t kCount = static_cast<int32_t>(PhotoEditorTool::COUNT);
+    const int32_t idx = ((toolIdx % kCount) + kCount) % kCount;
+    photoEditorService_.moveTool(idx - photoEditorService_.state().activeToolIndex);
+}
+
+void NokiaOsCore::editorSetTextStyle(PhotoEditorTextStyle style) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setTextStyle(style);
+}
+
+void NokiaOsCore::editorSetTextColor(PhotoEditorTextColor color) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setTextColor(color);
+}
+
+void NokiaOsCore::editorSetBrightness(int32_t value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setBrightness(value);
+}
+
+void NokiaOsCore::editorSetFilter(PhotoEditorFilter filter) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.setFilter(filter);
+}
+
+void NokiaOsCore::editorRotateDraftBy(int32_t deltaDeg) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.rotateDraftBy(deltaDeg);
+}
+
+void NokiaOsCore::editorToggleDraftFlip(bool horizontal) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    photoEditorService_.toggleDraftFlip(horizontal);
+}
+
+bool NokiaOsCore::editorHasChanges() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return photoEditorService_.state().hasChanges();
+}
+
+bool NokiaOsCore::editorRenderExportRgba(
+    const uint32_t* highResSrc,
+    int32_t highResStridePx,
+    int32_t highResW,
+    int32_t highResH,
+    std::vector<uint32_t>& outRgba,
+    int32_t& outW,
+    int32_t& outH
+) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!photoEditorService_.renderExportBaseRgba(
+            highResSrc, highResStridePx, highResW, highResH, outRgba, outW, outH
+        )) {
+        return false;
+    }
+    const auto& ed = photoEditorService_.state();
+    if (!ed.overlayText.empty()) {
+        const bool isRtl = NokiaSettingsService::isRtlLanguage(settingsService_.state().languageCode);
+        NokiaFramebufferRenderer::renderPhotoOverlayText(
+            outRgba.data(), outW, outW, outH, 0, 0, outW, outH, ed, isRtl
+        );
+    }
+    return true;
+}
+
+bool NokiaOsCore::editorLoadFile(
+    const std::string& path,
+    int32_t maxDim,
+    std::string* outError,
+    int64_t expectedFileId
+) {
+    NokiaDecodedImage decoded;
+    if (!NokiaImageCodec::decodeFile(path, maxDim, decoded, outError)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (expectedFileId >= 0 && photoEditorService_.state().fileId != expectedFileId) {
+        if (outError != nullptr) *outError = "Editor photo changed while loading";
+        return false;
+    }
+    photoEditorService_.setSourcePixels(
+        decoded.rgbaPixels.data(),
+        decoded.width,
+        decoded.width,
+        decoded.height
+    );
+    return true;
+}
+
+bool NokiaOsCore::editorSaveEditedJpeg(
+    const std::string& srcPath,
+    const std::string& dstPath,
+    int32_t maxDim,
+    int32_t quality,
+    std::string* outError
+) const {
+    NokiaPhotoEditState edCopy;
+    bool isRtl = false;
+    std::vector<uint32_t> fallbackSrc;
+    int32_t fallbackW = 0;
+    int32_t fallbackH = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        edCopy = photoEditorService_.state();
+        isRtl = NokiaSettingsService::isRtlLanguage(settingsService_.state().languageCode);
+        if (srcPath.empty() && photoEditorService_.sourcePixels() != nullptr) {
+            fallbackW = photoEditorService_.sourceWidth();
+            fallbackH = photoEditorService_.sourceHeight();
+            const size_t n = static_cast<size_t>(fallbackW) * static_cast<size_t>(fallbackH);
+            fallbackSrc.assign(photoEditorService_.sourcePixels(), photoEditorService_.sourcePixels() + n);
+        }
+    }
+
+    NokiaDecodedImage decoded;
+    const uint32_t* srcPtr = nullptr;
+    int32_t srcW = 0;
+    int32_t srcH = 0;
+    if (!srcPath.empty()) {
+        if (!NokiaImageCodec::decodeFile(srcPath, maxDim, decoded, outError)) {
+            return false;
+        }
+        srcPtr = decoded.rgbaPixels.data();
+        srcW = decoded.width;
+        srcH = decoded.height;
+    } else if (!fallbackSrc.empty() && fallbackW > 0 && fallbackH > 0) {
+        srcPtr = fallbackSrc.data();
+        srcW = fallbackW;
+        srcH = fallbackH;
+    } else {
+        if (outError != nullptr) *outError = "No source image available";
+        return false;
+    }
+
+    const int32_t rot = ((edCopy.rotationDeg % 360) + 360) % 360;
+    const bool swapped = (rot == 90 || rot == 270);
+    const int32_t outW = swapped ? srcH : srcW;
+    const int32_t outH = swapped ? srcW : srcH;
+    std::vector<uint32_t> outRgba(static_cast<size_t>(outW) * static_cast<size_t>(outH));
+    if (!NokiaPhotoEditorService::blitTransformedRgba(
+            srcPtr, srcW, srcW, srcH,
+            outRgba.data(), outW, outW, outH,
+            0, 0, outW, outH,
+            rot, edCopy.flipH, edCopy.flipV, edCopy.filter, edCopy.brightness
+        )) {
+        if (outError != nullptr) *outError = "Failed to transform image";
+        return false;
+    }
+    if (!edCopy.overlayText.empty()) {
+        NokiaFramebufferRenderer::renderPhotoOverlayText(
+            outRgba.data(), outW, outW, outH, 0, 0, outW, outH, edCopy, isRtl
+        );
+    }
+    return NokiaImageCodec::saveJpegToFile(dstPath, outRgba.data(), outW, outW, outH, quality, outError);
 }
 
 std::string NokiaOsCore::gpuOpenGlVersion() const {
@@ -2447,6 +2707,77 @@ std::string NokiaOsCore::telemetrySummary() const {
        << " | Keys: " << keyCount_
        << " | Up: " << upSec << "s";
     return os.str();
+}
+
+void NokiaOsCore::osOnKey(NokiaKeyCode code, bool isLongPress, int32_t repeatCount, bool isRelease, uint64_t nowMs) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->onKey(code, isLongPress, repeatCount, isRelease, nowMs);
+    }
+}
+
+void NokiaOsCore::osTick(uint64_t nowMs) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->tick(nowMs);
+    }
+}
+
+bool NokiaOsCore::osRenderFramebuffer(uint32_t* rgbaPixels, int32_t stridePixels, int32_t width, int32_t height) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (!runtime_) return false;
+    return runtime_->renderFramebuffer(rgbaPixels, stridePixels, width, height);
+}
+
+void NokiaOsCore::osOpenTextInput(const TextInputConfig& cfg, std::function<void(const std::string&)> onCommit) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->openTextInput(cfg, std::move(onCommit));
+    }
+}
+
+void NokiaOsCore::osSubmitPickedFile(const std::string& path, const std::string& name, const std::string& mime, int32_t sizeKb) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->submitPickedFile(path, name, mime, sizeKb);
+    }
+}
+
+void NokiaOsCore::osUpdateHostSurfaceStatus(int32_t mediaState, uint64_t posMs, uint64_t durMs, const std::string& error) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->updateHostSurfaceStatus(mediaState, posMs, durMs, error);
+    }
+}
+
+void NokiaOsCore::osBrowserNavigationEvent(const std::string& url, const std::string& title, int32_t progressPct) {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    if (runtime_) {
+        runtime_->onBrowserNavigationEvent(url, title, progressPct);
+    }
+}
+
+NokiaHostSurfaceMode NokiaOsCore::osActiveSurfaceMode() const {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    return runtime_ ? runtime_->activeSurfaceMode() : NOKIA_HOST_SURFACE_NONE;
+}
+
+std::string NokiaOsCore::osActiveSurfaceArg() const {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    return runtime_ ? runtime_->activeSurfaceArg() : std::string();
+}
+
+bool NokiaOsCore::osIsKeypadLocked() const {
+    std::lock_guard<std::mutex> rtLock(runtimeMutex_);
+    return runtime_ ? runtime_->isKeypadLocked() : false;
+}
+
+NokiaOsRuntime& NokiaOsCore::osRuntime() {
+    return *runtime_;
+}
+
+const NokiaOsRuntime& NokiaOsCore::osRuntime() const {
+    return *runtime_;
 }
 
 } // namespace nokia

@@ -3,16 +3,14 @@ package com.example.platform
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import com.example.engine.FileStorageEngine
 import java.util.Locale
 
 /**
- * Zero-permission Android system file picker categories used across Nokia S40.
+ * Zero-permission Android system file picker categories used by the thin host.
  *
  * Play-policy compliant:
  * - Images / Videos / Media use Android Photo Picker (PickVisualMedia)
  * - Documents / Audio / Java apps (.jar/.jad) / All files use SAF OpenDocument
- * - Browser `<input type="file">` uses FileChooserParams.createIntent() / SAF fallback
  */
 enum class S40PickKind(val displayLabel: String) {
     ALL("Any file"),
@@ -25,6 +23,19 @@ enum class S40PickKind(val displayLabel: String) {
 }
 
 object S40FilePicker {
+
+    fun kindForMimeHint(mimeHint: String): S40PickKind {
+        val clean = mimeHint.trim().lowercase(Locale.US)
+        return when {
+            clean == "image/*" -> S40PickKind.IMAGE
+            clean == "video/*" -> S40PickKind.VIDEO
+            clean.contains("image") && clean.contains("video") -> S40PickKind.MEDIA
+            clean.startsWith("audio/") -> S40PickKind.AUDIO
+            clean.contains("java-archive") || clean.contains("jad") || clean.contains(".jar") -> S40PickKind.JAVA_APP
+            clean.startsWith("application/pdf") || clean.startsWith("text/") -> S40PickKind.DOCUMENT
+            else -> S40PickKind.ALL
+        }
+    }
 
     fun mimeTypesFor(kind: S40PickKind): Array<String> = when (kind) {
         S40PickKind.ALL -> arrayOf("*/*")
@@ -51,48 +62,44 @@ object S40FilePicker {
         )
     }
 
-    /**
-     * Resolves browser file-input `accept` types (which can mix MIME types,
-     * comma-separated values, and dot extensions like `.jar`, `.pdf`, `.jpg`) into
-     * clean Android MIME types. Defaults to wildcard MIME type when empty or unrecognized.
-     */
+    fun guessMimeFromName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
+            "mp4", "m4v" -> "video/mp4"
+            "3gp" -> "video/3gpp"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg" -> "audio/ogg"
+            "m4a", "aac" -> "audio/mp4"
+            "jar" -> "application/java-archive"
+            "jad" -> "text/vnd.sun.j2me.app-descriptor"
+            "pdf" -> "application/pdf"
+            "txt", "log" -> "text/plain"
+            "html", "htm" -> "text/html"
+            "csv" -> "text/csv"
+            "zip" -> "application/zip"
+            else -> "application/octet-stream"
+        }
+    }
+
     fun resolveBrowserAcceptTypes(rawAcceptTypes: Array<String>?): Array<String> {
         if (rawAcceptTypes == null || rawAcceptTypes.isEmpty()) return arrayOf("*/*")
         val resolved = linkedSetOf<String>()
         for (entry in rawAcceptTypes) {
-            val parts = entry.split(',')
-            for (part in parts) {
+            for (part in entry.split(',')) {
                 val token = part.trim().lowercase(Locale.US)
                 if (token.isEmpty()) continue
                 when {
                     token == "*/*" -> resolved.add("*/*")
                     token.contains('/') -> resolved.add(token)
-                    token.startsWith('.') && token.length > 1 -> {
-                        val ext = token.removePrefix(".")
-                        val mapped = when (ext) {
-                            "jar" -> "application/java-archive"
-                            "jad" -> "text/vnd.sun.j2me.app-descriptor"
-                            "jpg", "jpeg" -> "image/jpeg"
-                            "png" -> "image/png"
-                            "gif" -> "image/gif"
-                            "webp" -> "image/webp"
-                            "mp4" -> "video/mp4"
-                            "3gp" -> "video/3gpp"
-                            "mp3" -> "audio/mpeg"
-                            "wav" -> "audio/wav"
-                            "ogg" -> "audio/ogg"
-                            "m4a" -> "audio/mp4"
-                            "pdf" -> "application/pdf"
-                            "txt" -> "text/plain"
-                            "zip" -> "application/zip"
-                            else -> FileStorageEngine.guessMimeFromName("file.$ext")
-                        }
-                        if (!mapped.isNullOrBlank()) {
-                            resolved.add(mapped)
-                        } else {
-                            resolved.add("*/*")
-                        }
-                    }
+                    token.startsWith('.') && token.length > 1 -> resolved.add(guessMimeFromName("file$token"))
                     else -> resolved.add("*/*")
                 }
             }
@@ -100,26 +107,18 @@ object S40FilePicker {
         return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
     }
 
-    /**
-     * Returns true when every requested MIME type is an image or video type,
-     * allowing the zero-permission Android Photo Picker to be used.
-     */
     fun shouldUsePhotoPicker(acceptTypes: Array<String>): Boolean {
         val cleaned = acceptTypes.map { it.trim().lowercase(Locale.US) }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty()) return false
         return cleaned.all { it.startsWith("image/") || it.startsWith("video/") }
     }
 
-    /**
-     * Builds an Android SAF / system chooser Intent matching requested accept types.
-     */
     fun buildBrowserChooserIntent(
         rawAcceptTypes: Array<String>? = null,
         allowMultiple: Boolean = false,
         chooserTitle: String? = null
     ): Intent {
         val acceptTypes = resolveBrowserAcceptTypes(rawAcceptTypes)
-
         val safIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = if (acceptTypes.size == 1) acceptTypes[0] else "*/*"
@@ -131,24 +130,18 @@ object S40FilePicker {
             }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-
         val title = chooserTitle?.takeIf { it.isNotBlank() }
             ?: if (allowMultiple) "Choose files" else "Choose file"
         return Intent.createChooser(safIntent, title)
     }
 
-    /**
-     * Parses both single-file (`data.data`) and multi-file (`data.clipData`)
-     * results from Android file pickers. Returns null on cancellation or failure.
-     */
     fun parseFileChooserResult(resultCode: Int, data: Intent?): Array<Uri>? {
         if (resultCode != Activity.RESULT_OK || data == null) return null
         val clip = data.clipData
         if (clip != null && clip.itemCount > 0) {
             val uris = buildList {
                 for (i in 0 until clip.itemCount) {
-                    val uri = clip.getItemAt(i)?.uri
-                    if (uri != null) add(uri)
+                    clip.getItemAt(i)?.uri?.let(::add)
                 }
             }
             if (uris.isNotEmpty()) return uris.toTypedArray()

@@ -388,16 +388,23 @@ void sampleIconGlyph(int32_t idx, float u, float v, float pxUnit, uint32_t& outC
             paint(sdCircle(u, v, 0.12f, 0.04f, 0.036f), 0xFFFEF3C7u);
             break;
         }
-        case 17: { // Recorder: crisp white studio condenser microphone
-            paint(sdRoundBox(u, v - 0.06f, 0.105f, 0.165f, 0.105f), 0xFFFFFFFFu);
+        case 17: { // Recorder: crisp upright white studio condenser microphone
+            // Capsule centered in upper half (v = -0.08), spanning v = -0.245 .. +0.085
+            paint(sdRoundBox(u, v + 0.080f, 0.095f, 0.165f, 0.095f), 0xFFFFFFFFu);
+            // Three horizontal grille slits inside the upper capsule dome
             for (int32_t g = -1; g <= 1; ++g) {
-                const float gy = -0.12f + static_cast<float>(g) * 0.055f;
-                paint(sdRoundBox(u, v - gy, 0.068f, 0.012f, 0.006f), 0xFFE11D48u, 0.72f);
+                const float gy = -0.100f + static_cast<float>(g) * 0.048f;
+                paint(sdRoundBox(u, v - gy, 0.056f, 0.011f, 0.006f), 0xFFE11D48u, 0.78f);
             }
-            const float cradle = std::max(sdRing(u, v, 0.0f, 0.02f, 0.168f, 0.024f), -v - 0.02f);
-            paint(cradle, 0xFFFFFFFFu);
-            paint(sdSegment(u, v, 0.0f, 0.185f, 0.0f, 0.255f) - 0.022f, 0xFFFFFFFFu);
-            paint(sdRoundBox(u, v + 0.255f, 0.115f, 0.022f, 0.011f), 0xFFFFFFFFu);
+            // U-shaped cradle hugging lower half of capsule with rounded end caps
+            const float cradleArc = std::max(sdRing(u, v, 0.0f, -0.015f, 0.155f, 0.023f), -v - 0.015f);
+            const float capL = sdCircle(u, v, -0.155f, -0.015f, 0.023f);
+            const float capR = sdCircle(u, v, 0.155f, -0.015f, 0.023f);
+            const float cradle = std::min({cradleArc, capL, capR});
+            // Vertical stem + pill-shaped bottom stand base (v = +0.255)
+            const float stem = sdSegment(u, v, 0.0f, 0.140f, 0.0f, 0.255f) - 0.023f;
+            const float base = sdRoundBox(u, v - 0.255f, 0.115f, 0.023f, 0.023f);
+            paint(std::min({cradle, stem, base}), 0xFFFFFFFFu);
             break;
         }
         case 18: { // Notes: crisp white folded notepad sheet with amber header + ruled lines + pencil

@@ -2,6 +2,7 @@
 #define NOKIA_OS_CORE_HPP
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,10 +14,12 @@
 #include "NokiaPermissionService.hpp"
 #include "NokiaRadioService.hpp"
 #include "NokiaMediaPlayerService.hpp"
+#include "NokiaPhotoEditorService.hpp"
 #include "NokiaCalculatorService.hpp"
 #include "NokiaThemeService.hpp"
 #include "NokiaProfileService.hpp"
 #include "NokiaInputService.hpp"
+#include "NokiaStrings.hpp"
 #include "NokiaLocaleStrings.hpp"
 #include "NokiaConnectivityService.hpp"
 #include "NokiaSettingsService.hpp"
@@ -24,11 +27,15 @@
 #include "NokiaAccessibility.hpp"
 #include "NokiaUiEngine.hpp"
 #include "NokiaFramebufferRenderer.hpp"
+#include "NokiaDatabase.hpp"
 #include "NokiaJvmCore.hpp"
 #include "NokiaJvmInterpreter.hpp"
 #include "../hal/nokia_hal.h"
 
 namespace nokia {
+
+class NokiaOsRuntime;
+struct TextInputConfig;
 
 enum class OsLifecycleState : int32_t {
     POWER_OFF = 0,
@@ -57,6 +64,9 @@ public:
     ~NokiaOsCore();
 
     void initialize(int32_t physW, int32_t physH, int32_t dpi);
+    bool openDatabase(const std::string& explicitPath = "");
+    [[nodiscard]] NokiaDatabase& db() noexcept { return db_; }
+    [[nodiscard]] const NokiaDatabase& db() const noexcept { return db_; }
     NokiaBootMode beginBoot(NokiaBootMode requestedMode);
     void markBootHealthy();
     void recordCrashMarker();
@@ -619,10 +629,72 @@ public:
         const NokiaFbRenderState& state
     ) const;
 
+    // Pure C++20 Photo Editor OS Service
+    void editorOpen(int64_t fileId);
+    void editorClearSource();
+    void editorSetSourcePixels(
+        const uint32_t* rgbaPixels,
+        int32_t stridePx,
+        int32_t width,
+        int32_t height
+    );
+    [[nodiscard]] NokiaPhotoEditState editorStateCopy() const;
+    PhotoEditorKeyResult editorHandleKey(NokiaKeyCode code, bool isLongPress, int32_t repeatCount);
+    void editorSetOverlayTextAndMove(const std::string& rawText);
+    void editorClearText();
+    void editorUndo();
+    void editorResetAll();
+    void editorEnterMode(PhotoEditorMode mode);
+    void editorSelectTool(int32_t toolIdx);
+    void editorSetTextStyle(PhotoEditorTextStyle style);
+    void editorSetTextColor(PhotoEditorTextColor color);
+    void editorSetBrightness(int32_t value);
+    void editorSetFilter(PhotoEditorFilter filter);
+    void editorRotateDraftBy(int32_t deltaDeg);
+    void editorToggleDraftFlip(bool horizontal);
+    [[nodiscard]] bool editorHasChanges() const;
+    bool editorRenderExportRgba(
+        const uint32_t* highResSrc,
+        int32_t highResStridePx,
+        int32_t highResW,
+        int32_t highResH,
+        std::vector<uint32_t>& outRgba,
+        int32_t& outW,
+        int32_t& outH
+    ) const;
+    bool editorLoadFile(
+        const std::string& path,
+        int32_t maxDim = 640,
+        std::string* outError = nullptr,
+        int64_t expectedFileId = -1
+    );
+    bool editorSaveEditedJpeg(
+        const std::string& srcPath,
+        const std::string& dstPath,
+        int32_t maxDim = 1280,
+        int32_t quality = 90,
+        std::string* outError = nullptr
+    ) const;
+
     [[nodiscard]] std::string gpuOpenGlVersion() const;
     [[nodiscard]] std::string telemetrySummary() const;
 
+    // Master C++20 OS Runtime Entrypoints (Zero Android/Kotlin Screen or State Logic)
+    void osOnKey(NokiaKeyCode code, bool isLongPress, int32_t repeatCount, bool isRelease, uint64_t nowMs);
+    void osTick(uint64_t nowMs);
+    bool osRenderFramebuffer(uint32_t* rgbaPixels, int32_t stridePixels, int32_t width, int32_t height);
+    void osOpenTextInput(const TextInputConfig& cfg, std::function<void(const std::string&)> onCommit);
+    void osSubmitPickedFile(const std::string& path, const std::string& name, const std::string& mime, int32_t sizeKb);
+    void osUpdateHostSurfaceStatus(int32_t mediaState, uint64_t posMs, uint64_t durMs, const std::string& error);
+    void osBrowserNavigationEvent(const std::string& url, const std::string& title, int32_t progressPct);
+    [[nodiscard]] NokiaHostSurfaceMode osActiveSurfaceMode() const;
+    [[nodiscard]] std::string osActiveSurfaceArg() const;
+    [[nodiscard]] bool osIsKeypadLocked() const;
+    [[nodiscard]] NokiaOsRuntime& osRuntime();
+    [[nodiscard]] const NokiaOsRuntime& osRuntime() const;
+
 private:
+    friend class NokiaOsRuntime;
     uint64_t halMonotonicMs() const;
     void loadBootJournalUnlocked();
     void persistBootJournalUnlocked() const;
@@ -637,12 +709,14 @@ private:
     NokiaPermissionService permissionService_{};
     NokiaRadioService radioService_{};
     NokiaMediaPlayerService mediaService_{};
+    NokiaPhotoEditorService photoEditorService_{};
     NokiaThemeService themeService_{};
     NokiaConnectivityService connectivityService_{};
     NokiaSettingsService settingsService_{};
     NokiaEmergencyAlertService emergencyAlertService_{};
     NokiaAccessibility accessibilityService_{};
     NokiaUiEngine uiEngine_{};
+    NokiaDatabase db_{};
     mutable bool gpuVersionProbed_ = false;
     mutable std::string cachedGpuVersion_;
     OsLifecycleState state_ = OsLifecycleState::BOOTING;
@@ -658,6 +732,8 @@ private:
     uint64_t keyCount_ = 0;
     bool torchOn_ = false;
     bool initialized_ = false;
+    mutable std::mutex runtimeMutex_;
+    std::unique_ptr<NokiaOsRuntime> runtime_;
 };
 
 } // namespace nokia

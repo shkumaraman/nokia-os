@@ -621,7 +621,7 @@ bool NokiaFontEngine::isCombiningCodepoint(uint32_t cp) noexcept {
            (cp >= 0x0C46u && cp <= 0x0C4Du) || (cp >= 0x0C55u && cp <= 0x0C56u) ||
            (cp >= 0x0CCCu && cp <= 0x0CCDu) ||
            (cp >= 0x0D3Bu && cp <= 0x0D3Cu) || cp == 0x0D4Du ||
-           cp == 0x200Cu || cp == 0x200Du;
+           cp == 0x200Cu || cp == 0x200Du || cp == 0xFE0Eu || cp == 0xFE0Fu;
 }
 
 bool NokiaFontEngine::isIndicPreBaseVowel(uint32_t cp) noexcept {
@@ -1088,27 +1088,39 @@ std::vector<NokiaShapedGlyph> NokiaFontEngine::shapeText(
                     runCps.push_back(cps[k]);
                 } else {
                     flushRun(gids, runCps);
+                    const uint32_t cpVal = cps[k];
+                    const bool isZeroWidth = (cpVal == 0xFE0Eu || cpVal == 0xFE0Fu || cpVal == 0x200Cu || cpVal == 0x200Du);
+                    const bool isEmojiBox = (cpVal >= 0x1F000u && cpVal <= 0x1FAFFu) ||
+                                            (cpVal >= 0x2600u && cpVal <= 0x27BFu) ||
+                                            cpVal == 0x2B50u;
                     NokiaShapedGlyph fb;
                     fb.script = resolvedScript;
                     fb.glyphIndex = gi;
-                    fb.codepoint = cps[k];
+                    fb.codepoint = cpVal;
                     const auto* bmp = (gi > 0) ? impl_->rasterizeLocked(resolvedScript, gi, pixelHeight) : nullptr;
-                    fb.advanceX = bmp ? bmp->advanceX : (pixelHeight / 2);
-                    fb.isFallbackAscii = (gi <= 0);
+                    fb.advanceX = isZeroWidth ? 0 : (bmp ? bmp->advanceX : (isEmojiBox ? pixelHeight : (pixelHeight / 2)));
+                    fb.isCombining = isZeroWidth || isCombiningCodepoint(cpVal);
+                    fb.isFallbackAscii = !isZeroWidth && (gi <= 0);
                     result.push_back(fb);
                 }
             }
             flushRun(gids, runCps);
         } else {
             for (size_t k = i; k < j; ++k) {
-                auto [resolvedScript, gi] = impl_->resolveGlyph(runScript, cps[k]);
+                const uint32_t cpVal = cps[k];
+                auto [resolvedScript, gi] = impl_->resolveGlyph(runScript, cpVal);
+                const bool isZeroWidth = (cpVal == 0xFE0Eu || cpVal == 0xFE0Fu || cpVal == 0x200Cu || cpVal == 0x200Du);
+                const bool isEmojiBox = (cpVal >= 0x1F000u && cpVal <= 0x1FAFFu) ||
+                                        (cpVal >= 0x2600u && cpVal <= 0x27BFu) ||
+                                        cpVal == 0x2B50u;
                 const auto* bmp = (gi > 0) ? impl_->rasterizeLocked(resolvedScript, gi, pixelHeight) : nullptr;
                 NokiaShapedGlyph sg;
                 sg.script = resolvedScript;
                 sg.glyphIndex = gi;
-                sg.codepoint = cps[k];
-                sg.advanceX = bmp ? bmp->advanceX : (pixelHeight / 2);
-                sg.isFallbackAscii = (gi <= 0);
+                sg.codepoint = cpVal;
+                sg.advanceX = isZeroWidth ? 0 : (bmp ? bmp->advanceX : (isEmojiBox ? pixelHeight : (pixelHeight / 2)));
+                sg.isCombining = isZeroWidth || isCombiningCodepoint(cpVal);
+                sg.isFallbackAscii = !isZeroWidth && (gi <= 0);
                 result.push_back(sg);
             }
         }

@@ -9,6 +9,8 @@
 
 namespace nokia {
 
+struct NokiaPhotoEditState;
+
 /**
  * Pure C++20 rendering context passed into NokiaFramebufferRenderer.
  * All color values are standard 0xAARRGGBB (converted internally to little-endian RGBA_8888).
@@ -83,6 +85,32 @@ struct NokiaFbRenderState {
     int32_t wallpaperStridePx = 0;
     int32_t wallpaperWidth = 0;
     int32_t wallpaperHeight = 0;
+
+    // Mode 3 with heroStatus == "IMAGE_EDITOR" (Pure C++ OS Photo Editor)
+    const uint32_t* editorPixels = nullptr;
+    int32_t editorStridePx = 0;
+    int32_t editorWidth = 0;
+    int32_t editorHeight = 0;
+    const NokiaPhotoEditState* editorState = nullptr;
+
+    // Mode 8 (Full-Screen Edge-to-Edge Active-Theme Symbol Picker)
+    int32_t symbolTab = 0;         // 0=Emoji, 1=Symbol
+    bool symbolInTabBar = false;
+    int32_t symbolSelectedIdx = 0;
+    std::vector<std::string> symbolItems;
+
+    // Mode 9 (Boot / Power-off / Recovery / Crash Recovery)
+    int32_t bootState = 0;         // 1=BOOTING, 4=RECOVERY, 5=CRASH_RECOVERY
+    int32_t bootProgress = 0;      // 0..100
+
+    // Mode 10 (Pure C++ Multi-Tap / T9 Text Input Editor)
+    std::string inputBadge = "Abc";
+    std::string inputText;
+    std::string inputHint;
+    int32_t inputCaretGrapheme = 0;
+    bool inputHasSelection = false;
+    std::vector<std::string> t9Candidates;
+    int32_t t9SelectedIndex = 0;
 };
 
 /**
@@ -99,6 +127,19 @@ public:
         int32_t height,
         const NokiaUiEngine& engine,
         const NokiaFbRenderState& state
+    ) noexcept;
+
+    static void renderPhotoOverlayText(
+        uint32_t* pixels,
+        int32_t stridePx,
+        int32_t bufW,
+        int32_t bufH,
+        int32_t photoX,
+        int32_t photoY,
+        int32_t photoW,
+        int32_t photoH,
+        const NokiaPhotoEditState& editorState,
+        bool isRtl
     ) noexcept;
 
     [[nodiscard]] static constexpr uint32_t argbToRgba(uint32_t argb) noexcept {

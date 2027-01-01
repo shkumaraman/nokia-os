@@ -49,6 +49,14 @@ void syncLinuxFbState(
         );
         fbState.dateText = buf;
     }
+    const std::string route = core.uiCurrentRoute();
+    if (route == "image_editor") {
+        fbState.mode = 3;
+        fbState.heroStatus = "IMAGE_EDITOR";
+    } else {
+        fbState.mode = 0; // Keep softkeys empty so NokiaUiEngine::currentSoftkeys() controls every screen
+        fbState.heroStatus.clear();
+    }
 }
 
 void dispatchUiAction(
@@ -60,7 +68,8 @@ void dispatchUiAction(
     using nokia::NokiaUiEngine;
     switch (act.type) {
         case NokiaUiActionType::OPEN_MAIN_MENU:
-            core.uiPushScreen("main_menu", "Menu", "Options", "Select", "Back", 18, 0);
+            core.uiPushScreen("main_menu", "Menu", "Options", "Select", "Back",
+                              NokiaUiEngine::mainMenuItemCount(), 0);
             break;
         case NokiaUiActionType::ACTIVATE:
             if (core.uiCurrentRoute() == "standby" && halKeyCode == NOKIA_KEY_SOFT_LEFT) {
@@ -84,6 +93,9 @@ void dispatchUiAction(
             break;
         case NokiaUiActionType::ACTIVATE_SHORTCUT:
             if (!act.targetRoute.empty()) {
+                if (act.targetRoute == "image_editor") {
+                    core.editorOpen(0);
+                }
                 core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
             }
             break;
@@ -96,9 +108,12 @@ void dispatchUiAction(
 
 int main(int argc, char** argv) {
     bool headlessCheck = false;
+    std::string editPath;
     for (int i = 1; i < argc; ++i) {
         if (argv[i] != nullptr && std::strcmp(argv[i], "--headless-check") == 0) {
             headlessCheck = true;
+        } else if (argv[i] != nullptr && std::strcmp(argv[i], "--edit") == 0 && i + 1 < argc && argv[i + 1] != nullptr) {
+            editPath = argv[++i];
         }
     }
 
@@ -126,6 +141,15 @@ int main(int argc, char** argv) {
 
     core.markBootHealthy();
 
+    if (!editPath.empty()) {
+        std::string err;
+        core.editorOpen(1);
+        if (!core.editorLoadFile(editPath, 640, &err)) {
+            std::cerr << "Failed to load image for editor: " << err << '\n';
+        }
+        core.uiPushScreen("image_editor", "Edit photo", "Options", "Select", "Back", 0, 0);
+    }
+
     nokia::NokiaFbRenderState fbState{};
     fbState.mode = 0; // Keep softkeys empty so NokiaUiEngine::currentSoftkeys() controls every screen
     syncLinuxFbState(hal, core, fbState);
@@ -147,7 +171,15 @@ int main(int argc, char** argv) {
         NokiaHalKeyEvent ev{};
         while (core.pollKey(ev)) {
             if (ev.pressed) {
-                if (core.uiCurrentRoute() == "standby" && ev.code == NOKIA_KEY_UP) {
+                const std::string curRoute = core.uiCurrentRoute();
+                if (curRoute == "image_editor") {
+                    const auto res = core.editorHandleKey(ev.code, false, 0);
+                    if (res == nokia::PhotoEditorKeyResult::EXIT_CLEAN ||
+                        res == nokia::PhotoEditorKeyResult::CONFIRM_DISCARD_EXIT) {
+                        core.editorClearSource();
+                        (void)core.uiPopBack();
+                    }
+                } else if (curRoute == "standby" && ev.code == NOKIA_KEY_UP) {
                     (void)core.handleStandbyKey(NOKIA_KEY_UP, true);
                 } else {
                     const auto act = core.uiHandleKey(static_cast<int32_t>(ev.code), core.uiCurrentItemCount());

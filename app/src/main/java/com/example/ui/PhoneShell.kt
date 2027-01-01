@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -33,7 +34,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,27 +56,30 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.model.S40Key
-import com.example.model.S40ModelProfile
+import com.example.model.NokiaKey
+import com.example.ui.theme.KeyGlowBlue
 import com.example.ui.theme.S40Sans
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
- * Full-bleed edge-to-edge Nokia 112 front panel layout:
- * - Top earpiece bezel with metallic speaker grill and flat silver NOKIA wordmark.
- * - Centered exact Nokia 112 LCD framed to 128 x 160 px (4:5 aspect ratio, ~114 PPI proportions).
- * - Clean dark glass chin joining directly into the tactile hardware keypad (sole input surface).
+ * Full-bleed edge-to-edge Nokia 112 front panel hardware chassis:
+ * - Top earpiece bezel with metallic speaker grill, flashlight LED, and flat silver NOKIA wordmark.
+ * - Centered 128 x 160 px (4:5 aspect ratio) TFT display window driven exclusively by C++ framebuffer.
+ * - Brushed metallic seam joining into the physical tactile keypad deck.
  */
 @Composable
 fun NokiaPhoneShell(
-    model: S40ModelProfile,
-    lastPressedKey: S40Key?,
-    onKeyPress: (S40Key) -> Unit,
-    onKeyLongPress: (S40Key) -> Unit,
+    lastPressedKey: NokiaKey?,
+    onKeyPress: (NokiaKey) -> Unit,
+    onKeyLongPress: (NokiaKey) -> Unit,
     modifier: Modifier = Modifier,
-    onKeyLongPressRepeat: (S40Key) -> Unit = onKeyLongPress,
-    onKeyRelease: (S40Key) -> Unit = {},
+    onKeyLongPressRepeat: (NokiaKey) -> Unit = onKeyLongPress,
+    onKeyRelease: (NokiaKey) -> Unit = {},
+    keyBacklightColor: Color = KeyGlowBlue,
     torchOn: Boolean = false,
     hapticEnabled: Boolean = true,
     longPressMs: Long = 420L,
@@ -113,7 +116,6 @@ fun NokiaPhoneShell(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Spacer(Modifier.height(8.dp))
-                // Authentic Nokia 112 recessed earpiece speaker slot + top hardware torch LED
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -167,7 +169,6 @@ fun NokiaPhoneShell(
                     )
                 }
                 Spacer(Modifier.height(7.dp))
-                // Flat silver NOKIA wordmark above the LCD (matches Nokia 112 hardware)
                 Text(
                     text = "NOKIA",
                     fontFamily = S40Sans,
@@ -178,7 +179,6 @@ fun NokiaPhoneShell(
                 )
                 Spacer(Modifier.height(8.dp))
 
-                // Exact Nokia 112 128×160 (4:5 aspect ratio) TFT display window
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
@@ -191,23 +191,24 @@ fun NokiaPhoneShell(
                     val lcdHeight = lcdWidth * (160f / 128f)
                     val lcdScale = (lcdWidth.value / 265f).coerceIn(0.80f, 1.24f)
                     val safeOsFontScale = hostDensity.fontScale.coerceIn(0.94f, 1.10f)
-                    val screenFrameModifier = Modifier
-                        .width(lcdWidth)
-                        .height(lcdHeight)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black)
-                        .border(
-                            width = 1.2.dp,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFFB8C2D1).copy(alpha = 0.42f),
-                                    Color.White.copy(alpha = 0.14f),
-                                    Color(0xFF6B7787).copy(alpha = 0.34f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(6.dp)
-                        )
-                    Box(modifier = screenFrameModifier) {
+                    Box(
+                        modifier = Modifier
+                            .width(lcdWidth)
+                            .height(lcdHeight)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black)
+                            .border(
+                                width = 1.2.dp,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xFFB8C2D1).copy(alpha = 0.42f),
+                                        Color.White.copy(alpha = 0.14f),
+                                        Color(0xFF6B7787).copy(alpha = 0.34f)
+                                    )
+                                ),
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                    ) {
                         CompositionLocalProvider(
                             LocalDensity provides Density(
                                 density = hostDensity.density * lcdScale,
@@ -216,7 +217,6 @@ fun NokiaPhoneShell(
                         ) {
                             screenContent()
                         }
-                        // Hard touch shield on classic Nokia OS screens; disabled in Browser & Video Player
                         if (!allowDisplayTouch) {
                             Box(
                                 modifier = Modifier
@@ -236,49 +236,49 @@ fun NokiaPhoneShell(
             }
 
             // Brushed-silver metallic chamfer seam dividing glossy bezel and keypad deck
-                Box(
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF3E4652),
+                                Color(0xFFB4BECB),
+                                Color(0xFFE3E9F2),
+                                Color(0xFFB4BECB),
+                                Color(0xFF3E4652)
+                            )
+                        )
+                    )
+            )
+
+            // Full edge-to-edge Hardware Keypad Deck
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = hostDensity.density,
+                    fontScale = hostDensity.fontScale.coerceIn(0.92f, 1.10f)
+                )
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp)
                         .background(
-                            Brush.horizontalGradient(
+                            Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0xFF3E4652),
-                                    Color(0xFFB4BECB),
-                                    Color(0xFFE3E9F2),
-                                    Color(0xFFB4BECB),
-                                    Color(0xFF3E4652)
+                                    Color(0xFF161C26),
+                                    Color(0xFF10141C),
+                                    Color(0xFF0B0E14)
                                 )
                             )
                         )
-                )
-
-                // Full edge-to-edge Hardware Keypad Deck
-                CompositionLocalProvider(
-                    LocalDensity provides Density(
-                        density = hostDensity.density,
-                        fontScale = hostDensity.fontScale.coerceIn(0.92f, 1.10f)
-                    )
+                        .navigationBarsPadding()
+                        .height(keypadAreaHeight)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFF161C26),
-                                        Color(0xFF10141C),
-                                        Color(0xFF0B0E14)
-                                    )
-                                )
-                            )
-                            .navigationBarsPadding()
-                            .height(keypadAreaHeight)
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
                     NavigationCluster(
-                        model = model,
+                        keyBacklightColor = keyBacklightColor,
                         lastPressedKey = lastPressedKey,
                         hapticEnabled = hapticEnabled,
                         longPressMs = longPressMs,
@@ -293,7 +293,7 @@ fun NokiaPhoneShell(
                     )
 
                     NumericKeypad(
-                        model = model,
+                        keyBacklightColor = keyBacklightColor,
                         lastPressedKey = lastPressedKey,
                         hapticEnabled = hapticEnabled,
                         onKeyPress = onKeyPress,
@@ -302,23 +302,23 @@ fun NokiaPhoneShell(
                             .fillMaxWidth()
                             .weight(1f)
                     )
-                    }
                 }
+            }
         }
     }
 }
 
 @Composable
 private fun NavigationCluster(
-    model: S40ModelProfile,
-    lastPressedKey: S40Key?,
+    keyBacklightColor: Color,
+    lastPressedKey: NokiaKey?,
     hapticEnabled: Boolean,
     longPressMs: Long,
     keyRepeatMs: Long,
-    onKeyPress: (S40Key) -> Unit,
-    onKeyLongPress: (S40Key) -> Unit,
-    onKeyLongPressRepeat: (S40Key) -> Unit,
-    onKeyRelease: (S40Key) -> Unit,
+    onKeyPress: (NokiaKey) -> Unit,
+    onKeyLongPress: (NokiaKey) -> Unit,
+    onKeyLongPressRepeat: (NokiaKey) -> Unit,
+    onKeyRelease: (NokiaKey) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -326,7 +326,6 @@ private fun NavigationCluster(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left side: Left Softkey pill + White Call handset pill (Nokia 112 style)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -334,12 +333,12 @@ private fun NavigationCluster(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             HardwareButton(
-                key = S40Key.SOFT_LEFT,
+                key = NokiaKey.SOFT_LEFT,
                 contentDesc = "Left softkey",
                 testTag = "key_soft_left",
                 bgColor = Color(0xFF1A1E24),
                 highlight = Color(0xFFD0DAE8),
-                isActive = lastPressedKey == S40Key.SOFT_LEFT,
+                isActive = lastPressedKey == NokiaKey.SOFT_LEFT,
                 hapticEnabled = hapticEnabled,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
@@ -357,12 +356,12 @@ private fun NavigationCluster(
                 )
             }
             HardwareButton(
-                key = S40Key.CALL,
+                key = NokiaKey.CALL,
                 contentDesc = "Call button",
                 testTag = "key_call",
                 bgColor = Color(0xFF1A1E24),
                 highlight = Color(0xFF9EE6B2),
-                isActive = lastPressedKey == S40Key.CALL,
+                isActive = lastPressedKey == NokiaKey.CALL,
                 hapticEnabled = hapticEnabled,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
@@ -379,9 +378,8 @@ private fun NavigationCluster(
             }
         }
 
-        // Center: Iconic Nokia 112 brushed-silver true square (1:1) D-Pad ring + dark glossy OK button
         DPadCluster(
-            model = model,
+            keyBacklightColor = keyBacklightColor,
             lastPressedKey = lastPressedKey,
             hapticEnabled = hapticEnabled,
             longPressMs = longPressMs,
@@ -395,7 +393,6 @@ private fun NavigationCluster(
                 .aspectRatio(1f)
         )
 
-        // Right side: Right Softkey pill + White End/Power handset pill (Nokia 112 style)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -403,12 +400,12 @@ private fun NavigationCluster(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             HardwareButton(
-                key = S40Key.SOFT_RIGHT,
+                key = NokiaKey.SOFT_RIGHT,
                 contentDesc = "Right softkey",
                 testTag = "key_soft_right",
                 bgColor = Color(0xFF1A1E24),
                 highlight = Color(0xFFD0DAE8),
-                isActive = lastPressedKey == S40Key.SOFT_RIGHT,
+                isActive = lastPressedKey == NokiaKey.SOFT_RIGHT,
                 hapticEnabled = hapticEnabled,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
@@ -426,12 +423,12 @@ private fun NavigationCluster(
                 )
             }
             HardwareButton(
-                key = S40Key.END_POWER,
+                key = NokiaKey.END_POWER,
                 contentDesc = "End call and power button",
                 testTag = "key_end_power",
                 bgColor = Color(0xFF1A1E24),
                 highlight = Color(0xFFFFA8A8),
-                isActive = lastPressedKey == S40Key.END_POWER,
+                isActive = lastPressedKey == NokiaKey.END_POWER,
                 hapticEnabled = hapticEnabled,
                 onPress = onKeyPress,
                 onLongPress = onKeyLongPress,
@@ -453,11 +450,6 @@ private fun NavigationCluster(
     }
 }
 
-/**
- * Authentic Nokia 112 flat curved white handset glyph:
- * - Call key: clean upward-arcing curved handset outline
- * - End/Power key: downward-arcing curved handset with crisp power circle `⏻` beneath
- */
 @Composable
 private fun NokiaHandsetGlyph(
     isEndPower: Boolean,
@@ -478,11 +470,9 @@ private fun NokiaHandsetGlyph(
                 size = Size(w * 0.84f, h * 1.45f),
                 style = stroke
             )
-            // Small downward receiver ends
             drawLine(tint, Offset(w * 0.11f, h * 0.62f), Offset(w * 0.11f, h * 0.84f), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(tint, Offset(w * 0.89f, h * 0.62f), Offset(w * 0.89f, h * 0.84f), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
         } else {
-            // Downward arc handset
             drawArc(
                 color = tint,
                 startAngle = 195f,
@@ -494,7 +484,6 @@ private fun NokiaHandsetGlyph(
             )
             drawLine(tint, Offset(w * 0.11f, h * 0.45f), Offset(w * 0.11f, h * 0.66f), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
             drawLine(tint, Offset(w * 0.89f, h * 0.45f), Offset(w * 0.89f, h * 0.66f), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
-            // Classic Nokia power symbol nestled beneath the arc
             val cx = w * 0.50f
             val cy = h * 0.68f
             val r = h * 0.22f
@@ -520,19 +509,18 @@ private fun NokiaHandsetGlyph(
 
 @Composable
 private fun DPadCluster(
-    model: S40ModelProfile,
-    lastPressedKey: S40Key?,
+    keyBacklightColor: Color,
+    lastPressedKey: NokiaKey?,
     hapticEnabled: Boolean,
     longPressMs: Long,
     keyRepeatMs: Long,
-    onKeyPress: (S40Key) -> Unit,
-    onKeyLongPress: (S40Key) -> Unit,
-    onKeyLongPressRepeat: (S40Key) -> Unit,
-    onKeyRelease: (S40Key) -> Unit,
+    onKeyPress: (NokiaKey) -> Unit,
+    onKeyLongPress: (NokiaKey) -> Unit,
+    onKeyLongPressRepeat: (NokiaKey) -> Unit,
+    onKeyRelease: (NokiaKey) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    // Outer dark recessed well matching Nokia 112 body cutout
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(30.dp))
@@ -541,7 +529,6 @@ private fun DPadCluster(
             .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Iconic brushed-silver metallic squircle ring (Navi key)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -559,13 +546,12 @@ private fun DPadCluster(
                 .border(0.8.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(26.dp))
                 .padding(1.dp)
         ) {
-            // Up/Down/Left/Right directional hit zones on the silver chrome ring
             DPadDirectionZone(
-                key = S40Key.DPAD_UP,
+                key = NokiaKey.DPAD_UP,
                 desc = "D-Pad Up",
                 testTag = "key_dpad_up",
-                isActive = lastPressedKey == S40Key.DPAD_UP,
-                glow = model.keyBacklightColor,
+                isActive = lastPressedKey == NokiaKey.DPAD_UP,
+                glow = keyBacklightColor,
                 hapticEnabled = hapticEnabled,
                 longPressMs = longPressMs,
                 keyRepeatMs = keyRepeatMs,
@@ -579,11 +565,11 @@ private fun DPadCluster(
                     .fillMaxHeight(0.32f)
             )
             DPadDirectionZone(
-                key = S40Key.DPAD_DOWN,
+                key = NokiaKey.DPAD_DOWN,
                 desc = "D-Pad Down",
                 testTag = "key_dpad_down",
-                isActive = lastPressedKey == S40Key.DPAD_DOWN,
-                glow = model.keyBacklightColor,
+                isActive = lastPressedKey == NokiaKey.DPAD_DOWN,
+                glow = keyBacklightColor,
                 hapticEnabled = hapticEnabled,
                 longPressMs = longPressMs,
                 keyRepeatMs = keyRepeatMs,
@@ -597,11 +583,11 @@ private fun DPadCluster(
                     .fillMaxHeight(0.32f)
             )
             DPadDirectionZone(
-                key = S40Key.DPAD_LEFT,
+                key = NokiaKey.DPAD_LEFT,
                 desc = "D-Pad Left",
                 testTag = "key_dpad_left",
-                isActive = lastPressedKey == S40Key.DPAD_LEFT,
-                glow = model.keyBacklightColor,
+                isActive = lastPressedKey == NokiaKey.DPAD_LEFT,
+                glow = keyBacklightColor,
                 hapticEnabled = hapticEnabled,
                 longPressMs = longPressMs,
                 keyRepeatMs = keyRepeatMs,
@@ -615,11 +601,11 @@ private fun DPadCluster(
                     .fillMaxHeight(0.72f)
             )
             DPadDirectionZone(
-                key = S40Key.DPAD_RIGHT,
+                key = NokiaKey.DPAD_RIGHT,
                 desc = "D-Pad Right",
                 testTag = "key_dpad_right",
-                isActive = lastPressedKey == S40Key.DPAD_RIGHT,
-                glow = model.keyBacklightColor,
+                isActive = lastPressedKey == NokiaKey.DPAD_RIGHT,
+                glow = keyBacklightColor,
                 hapticEnabled = hapticEnabled,
                 longPressMs = longPressMs,
                 keyRepeatMs = keyRepeatMs,
@@ -633,9 +619,8 @@ private fun DPadCluster(
                     .fillMaxHeight(0.72f)
             )
 
-            // Dark glossy rounded-square Center OK button inset inside the chrome ring
             var pressed by remember { mutableStateOf(false) }
-            val active = pressed || lastPressedKey == S40Key.SELECT
+            val active = pressed || lastPressedKey == NokiaKey.SELECT
             val scale by animateFloatAsState(
                 targetValue = if (active) 0.93f else 1f,
                 animationSpec = spring(stiffness = 780f),
@@ -644,6 +629,7 @@ private fun DPadCluster(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .minimumInteractiveComponentSize()
                     .fillMaxSize(0.70f)
                     .scale(scale)
                     .clip(RoundedCornerShape(18.dp))
@@ -655,7 +641,7 @@ private fun DPadCluster(
                     )
                     .border(
                         width = if (active) 1.3.dp else 1.0.dp,
-                        color = if (active) model.keyBacklightColor else Color.Black.copy(alpha = 0.85f),
+                        color = if (active) keyBacklightColor else Color.Black.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(18.dp)
                     )
                     .testTag("key_select")
@@ -673,8 +659,8 @@ private fun DPadCluster(
                                 tryAwaitRelease()
                                 pressed = false
                             },
-                            onTap = { onKeyPress(S40Key.SELECT) },
-                            onLongPress = { onKeyLongPress(S40Key.SELECT) }
+                            onTap = { onKeyPress(NokiaKey.SELECT) },
+                            onLongPress = { onKeyLongPress(NokiaKey.SELECT) }
                         )
                     }
             )
@@ -684,7 +670,7 @@ private fun DPadCluster(
 
 @Composable
 private fun DPadDirectionZone(
-    key: S40Key,
+    key: NokiaKey,
     desc: String,
     testTag: String,
     isActive: Boolean,
@@ -692,10 +678,10 @@ private fun DPadDirectionZone(
     hapticEnabled: Boolean,
     longPressMs: Long,
     keyRepeatMs: Long,
-    onPress: (S40Key) -> Unit,
-    onLongPress: (S40Key) -> Unit,
-    onLongPressRepeat: (S40Key) -> Unit,
-    onRelease: (S40Key) -> Unit,
+    onPress: (NokiaKey) -> Unit,
+    onLongPress: (NokiaKey) -> Unit,
+    onLongPressRepeat: (NokiaKey) -> Unit,
+    onRelease: (NokiaKey) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -704,6 +690,7 @@ private fun DPadDirectionZone(
     val active = pressed || isActive
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .background(if (active) glow.copy(alpha = 0.34f) else Color.Transparent)
             .testTag(testTag)
@@ -720,11 +707,11 @@ private fun DPadDirectionZone(
                         }
                         var longFired = false
                         val holdJob = scope.launch {
-                            kotlinx.coroutines.delay(longPressMs.coerceIn(250L, 1000L))
+                            delay(longPressMs.coerceIn(250L, 1000L))
                             longFired = true
                             onLongPress(key)
                             while (true) {
-                                kotlinx.coroutines.delay(keyRepeatMs.coerceIn(60L, 300L))
+                                delay(keyRepeatMs.coerceIn(60L, 300L))
                                 onLongPressRepeat(key)
                             }
                         }
@@ -748,19 +735,19 @@ private fun DPadDirectionZone(
 
 @Composable
 private fun NumericKeypad(
-    model: S40ModelProfile,
-    lastPressedKey: S40Key?,
+    keyBacklightColor: Color,
+    lastPressedKey: NokiaKey?,
     hapticEnabled: Boolean,
-    onKeyPress: (S40Key) -> Unit,
-    onKeyLongPress: (S40Key) -> Unit,
+    onKeyPress: (NokiaKey) -> Unit,
+    onKeyLongPress: (NokiaKey) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val rows = remember {
         listOf(
-            listOf(S40Key.NUM_1, S40Key.NUM_2, S40Key.NUM_3),
-            listOf(S40Key.NUM_4, S40Key.NUM_5, S40Key.NUM_6),
-            listOf(S40Key.NUM_7, S40Key.NUM_8, S40Key.NUM_9),
-            listOf(S40Key.STAR, S40Key.NUM_0, S40Key.HASH)
+            listOf(NokiaKey.NUM_1, NokiaKey.NUM_2, NokiaKey.NUM_3),
+            listOf(NokiaKey.NUM_4, NokiaKey.NUM_5, NokiaKey.NUM_6),
+            listOf(NokiaKey.NUM_7, NokiaKey.NUM_8, NokiaKey.NUM_9),
+            listOf(NokiaKey.STAR, NokiaKey.NUM_0, NokiaKey.HASH)
         )
     }
     Column(
@@ -769,7 +756,6 @@ private fun NumericKeypad(
     ) {
         rows.forEachIndexed { rowIndex, rowKeys ->
             if (rowIndex > 0) {
-                // Subtle authentic Nokia C2 horizontal brushed-silver keypad divider
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -796,19 +782,13 @@ private fun NumericKeypad(
             ) {
                 rowKeys.forEach { key ->
                     val tag = "key_${key.name.lowercase()}"
-                    val sub = when (key) {
-                        S40Key.NUM_1 -> "∞"
-                        S40Key.NUM_0 -> "⎵"
-                        S40Key.HASH -> "♪⇧"
-                        S40Key.STAR -> "+"
-                        else -> key.subLabel
-                    }
+                    val sub = key.subLabel
                     HardwareButton(
                         key = key,
                         contentDesc = "Key ${key.label} $sub",
                         testTag = tag,
                         bgColor = Color(0xFF171A1F),
-                        highlight = model.keyBacklightColor,
+                        highlight = keyBacklightColor,
                         isActive = lastPressedKey == key,
                         hapticEnabled = hapticEnabled,
                         onPress = onKeyPress,
@@ -829,12 +809,11 @@ private fun NumericKeypad(
                                 text = key.label,
                                 fontFamily = S40Sans,
                                 fontWeight = FontWeight.Medium,
-                                fontSize = if (key == S40Key.STAR || key == S40Key.HASH) 23.sp else 22.sp,
-                                color = if (lastPressedKey == key) model.keyBacklightColor else Color(0xFFF3F6FA)
+                                fontSize = if (key == NokiaKey.STAR || key == NokiaKey.HASH) 23.sp else 22.sp,
+                                color = if (lastPressedKey == key) keyBacklightColor else Color(0xFFF3F6FA)
                             )
-                            if (key == S40Key.NUM_5) {
+                            if (key == NokiaKey.NUM_5) {
                                 Spacer(Modifier.width(4.dp))
-                                // Authentic Nokia tactile locator pip bar on key 5
                                 Box(
                                     modifier = Modifier
                                         .width(2.2.dp)
@@ -850,7 +829,7 @@ private fun NumericKeypad(
                                 text = sub,
                                 fontFamily = S40Sans,
                                 fontWeight = FontWeight.Normal,
-                                fontSize = if (key == S40Key.NUM_1) 13.sp else 11.5.sp,
+                                fontSize = if (key == NokiaKey.NUM_1) 13.sp else 11.5.sp,
                                 letterSpacing = 0.4.sp,
                                 color = Color(0xFFD5DDE8).copy(alpha = 0.90f)
                             )
@@ -864,20 +843,20 @@ private fun NumericKeypad(
 
 @Composable
 private fun HardwareButton(
-    key: S40Key,
+    key: NokiaKey,
     contentDesc: String,
     testTag: String,
     bgColor: Color,
     highlight: Color,
     isActive: Boolean,
     hapticEnabled: Boolean,
-    onPress: (S40Key) -> Unit,
-    onLongPress: (S40Key) -> Unit,
+    onPress: (NokiaKey) -> Unit,
+    onLongPress: (NokiaKey) -> Unit,
     longPressMs: Long = 420L,
-    onLongPressRepeat: ((S40Key) -> Unit)? = null,
-    onRelease: ((S40Key) -> Unit)? = null,
+    onLongPressRepeat: ((NokiaKey) -> Unit)? = null,
+    onRelease: ((NokiaKey) -> Unit)? = null,
     holdRepeatMs: Long = 200L,
-    cornerRadius: androidx.compose.ui.unit.Dp = 12.dp,
+    cornerRadius: Dp = 12.dp,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
@@ -897,6 +876,7 @@ private fun HardwareButton(
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .scale(scale)
             .clip(RoundedCornerShape(cornerRadius))
             .background(
@@ -928,14 +908,14 @@ private fun HardwareButton(
                             }
                             var longFired = false
                             val holdJob = scope.launch {
-                                kotlinx.coroutines.delay(longPressMs.coerceIn(300L, 900L))
+                                delay(longPressMs.coerceIn(300L, 900L))
                                 longFired = true
                                 if (hapticEnabled) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
                                 onLongPress(key)
                                 while (true) {
-                                    kotlinx.coroutines.delay(holdRepeatMs.coerceIn(100L, 300L))
+                                    delay(holdRepeatMs.coerceIn(100L, 300L))
                                     onLongPressRepeat(key)
                                 }
                             }

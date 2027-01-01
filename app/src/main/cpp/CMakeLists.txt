@@ -25,10 +25,31 @@ set_target_properties(nokia_hal PROPERTIES
 )
 target_link_libraries(nokia_hal PRIVATE nokia_compiler_warnings)
 
+# 1b. Bundled SQLite3 C Amalgamation (portable file/in-memory DB across Android & Linux HALs)
+add_library(nokia_sqlite3 STATIC
+    third_party/sqlite3.c
+)
+target_include_directories(nokia_sqlite3 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_compile_features(nokia_sqlite3 PUBLIC c_std_11)
+target_compile_definitions(nokia_sqlite3 PRIVATE
+    SQLITE_THREADSAFE=1
+    SQLITE_OMIT_LOAD_EXTENSION=1
+    SQLITE_DEFAULT_FOREIGN_KEYS=1
+    SQLITE_DQS=0
+)
+set_target_properties(nokia_sqlite3 PROPERTIES
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+
 # 2. Pure C++20 Main OS Core + Adaptive Display Engine (completely Android-independent & Chromium-free)
 add_library(nokia_os_core STATIC
     core/NokiaDisplayEngine.cpp
     core/NokiaOsCore.cpp
+    core/NokiaDatabase.cpp
     core/NokiaCameraService.cpp
     core/NokiaFileManagerService.cpp
     core/NokiaMailService.cpp
@@ -39,10 +60,13 @@ add_library(nokia_os_core STATIC
     core/NokiaPermissionService.cpp
     core/NokiaRadioService.cpp
     core/NokiaMediaPlayerService.cpp
+    core/NokiaPhotoEditorService.cpp
+    core/NokiaImageCodec.cpp
     core/NokiaCalculatorService.cpp
     core/NokiaThemeService.cpp
     core/NokiaProfileService.cpp
     core/NokiaInputService.cpp
+    core/NokiaInputController.cpp
     core/NokiaConnectivityService.cpp
     core/NokiaSettingsService.cpp
     core/NokiaStrings.cpp
@@ -50,6 +74,7 @@ add_library(nokia_os_core STATIC
     core/NokiaEmergencyAlertService.cpp
     core/NokiaUiEngine.cpp
     core/NokiaFramebufferRenderer.cpp
+    core/NokiaFbOverlays.cpp
     core/NokiaFontEngine.cpp
     core/NokiaGpos.cpp
     core/NokiaFbIcons.cpp
@@ -57,10 +82,16 @@ add_library(nokia_os_core STATIC
     core/NokiaJvmInterpreter.cpp
     core/NokiaGpuEngine.cpp
     core/NokiaJvmGlesBinding.cpp
+    core/NokiaOsRuntime.cpp
+    core/NokiaAppContactsMsg.cpp
+    core/NokiaAppSettingsConn.cpp
+    core/NokiaAppMediaFiles.cpp
+    core/NokiaAppOrganiserAppsWeb.cpp
 )
 target_include_directories(nokia_os_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core
     ${CMAKE_CURRENT_SOURCE_DIR}/hal
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 target_compile_features(nokia_os_core PUBLIC cxx_std_20)
 set_target_properties(nokia_os_core PROPERTIES
@@ -70,7 +101,7 @@ set_target_properties(nokia_os_core PROPERTIES
 )
 target_link_libraries(nokia_os_core
     PUBLIC nokia_hal
-    PRIVATE nokia_compiler_warnings
+    PRIVATE nokia_sqlite3 nokia_compiler_warnings
 )
 
 # 3. Pure C++20 Nokia Browser Controller, D-Pad Spatial Focus & Keypad Input Adapter
@@ -120,8 +151,8 @@ endif()
 
 if(NOT ANDROID)
     add_library(nokia_hal_linux STATIC
-        platform/linux/nokia_hal_linux.c
-        platform/linux/nokia_platform_services_linux.c
+        hal/linux/nokia_hal_linux.c
+        hal/linux/nokia_platform_services_linux.c
     )
     target_include_directories(nokia_hal_linux PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/hal
@@ -147,7 +178,7 @@ if(NOT ANDROID)
     add_library(nokia_os_linux SHARED
         platform/linux/nokia_linux_runtime.cpp
         platform/linux/linux_browser_host.cpp
-        platform/linux/nokia_gpu_linux.cpp
+        hal/linux/nokia_gpu_linux.cpp
     )
     target_compile_features(nokia_os_linux PRIVATE cxx_std_20)
     set_target_properties(nokia_os_linux PROPERTIES
@@ -172,7 +203,7 @@ if(NOT ANDROID)
 
     add_executable(nokia_os_runner
         platform/linux/nokia_linux_main.cpp
-        platform/linux/nokia_gpu_linux.cpp
+        hal/linux/nokia_gpu_linux.cpp
     )
     target_compile_features(nokia_os_runner PRIVATE cxx_std_20)
     set_target_properties(nokia_os_runner PROPERTIES
@@ -231,7 +262,7 @@ if(NOT ANDROID)
     if(BUILD_TESTING)
         add_executable(nokia_os_native_test
             tests/nokia_os_native_test.cpp
-            platform/linux/nokia_gpu_linux.cpp
+            hal/linux/nokia_gpu_linux.cpp
         )
         target_compile_features(nokia_os_native_test PRIVATE cxx_std_20)
         set_target_properties(nokia_os_native_test PROPERTIES
@@ -266,7 +297,8 @@ if(NOT ANDROID)
     endif()
 else()
     add_library(nokia_hal_android STATIC
-        platform/android/nokia_hal_android.c
+        hal/android/nokia_hal_android.c
+        hal/android/nokia_platform_services_android.c
     )
     target_include_directories(nokia_hal_android PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/hal
@@ -278,13 +310,18 @@ else()
         C_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
     )
-    target_link_libraries(nokia_hal_android PRIVATE nokia_compiler_warnings)
+    find_package(Threads REQUIRED)
+    target_link_libraries(nokia_hal_android
+        PUBLIC Threads::Threads
+        PRIVATE nokia_compiler_warnings
+    )
 
     add_library(nokia_os SHARED
         platform/android/nokia_jni_bridge.cpp
+        platform/android/nokia_host_jni.cpp
         platform/android/nokia_jvm_jni_bridge.cpp
         platform/android/browser_jni_bridge.cpp
-        platform/android/nokia_gpu_android.cpp
+        hal/android/nokia_gpu_android.cpp
     )
     target_compile_features(nokia_os PRIVATE cxx_std_20)
     set_target_properties(nokia_os PROPERTIES

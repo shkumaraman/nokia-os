@@ -1,0 +1,560 @@
+package com.example.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.nativeos.NokiaNativeBridge
+import com.example.platform.HostSurfaceCommand
+import com.example.platform.HostSurfaceState
+import com.example.platform.NokiaHalHostAdapter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.io.File
+import java.util.Locale
+
+private class NoImeWebView(context: Context) : WebView(context) {
+    override fun onCheckIsTextEditor(): Boolean = false
+}
+
+/**
+ * Pure C++20 Framebuffer display host.
+ * Draws the 480x600 RGBA_8888 C++ framebuffer directly on top of hardware surface cutouts
+ * (CameraX viewfinder, TextureView Video Player, or WebView Browser) when active.
+ */
+@Composable
+fun NokiaScreenHost(
+    hostAdapter: NokiaHalHostAdapter,
+    surfaceState: HostSurfaceState,
+    onRequestPermission: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val framebuffer = remember {
+        Bitmap.createBitmap(480, 600, Bitmap.Config.ARGB_8888).apply { setHasAlpha(true) }
+    }
+    var frameRevision by remember { mutableIntStateOf(0) }
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val now = System.currentTimeMillis()
+            NokiaNativeBridge.tick(now)
+            if (NokiaNativeBridge.renderFramebuffer(framebuffer)) {
+                frameRevision++
+            }
+            delay(33L)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("nokia_framebuffer_host")
+    ) {
+        val fbHeight = maxHeight
+        when (surfaceState.mode) {
+            NokiaNativeBridge.SURFACE_CAMERA_STILL,
+            NokiaNativeBridge.SURFACE_CAMERA_VIDEO -> {
+                CameraHardwareLayer(
+                    isVideo = surfaceState.mode == NokiaNativeBridge.SURFACE_CAMERA_VIDEO,
+                    frontLens = surfaceState.frontLens,
+                    hostAdapter = hostAdapter,
+                    onRequestPermission = onRequestPermission,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = fbHeight * (168f / 600f),
+                            bottom = fbHeight * (124f / 600f)
+                        )
+                )
+            }
+            NokiaNativeBridge.SURFACE_VIDEO_PLAYER -> {
+                VideoHardwareLayer(
+                    initialPath = surfaceState.arg,
+                    hostAdapter = hostAdapter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            NokiaNativeBridge.SURFACE_BROWSER_WEBVIEW -> {
+                BrowserHardwareLayer(
+                    targetUrl = surfaceState.arg,
+                    hostAdapter = hostAdapter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = fbHeight * (174f / 600f),
+                            bottom = fbHeight * (68f / 600f)
+                        )
+                )
+            }
+        }
+
+        // Crisp 480x600 C++ RGBA Framebuffer layered over hardware cutouts
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("nokia_framebuffer_canvas")
+        ) {
+            @Suppress("UNUSED_VARIABLE")
+            val rev = frameRevision
+            val dst = RectF(0f, 0f, size.width, size.height)
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawBitmap(framebuffer, null, dst, paint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraHardwareLayer(
+    isVideo: Boolean,
+    frontLens: Boolean,
+    hostAdapter: NokiaHalHostAdapter,
+    onRequestPermission: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
+    val hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    LaunchedEffect(hasCameraPerm) {
+        if (!hasCameraPerm) {
+            onRequestPermission(Manifest.permission.CAMERA)
+        }
+    }
+    if (!hasCameraPerm) return
+
+    val previewView = remember(context) {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCaptureRef by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+
+    DisposableEffect(lifecycleOwner, isVideo, frontLens) {
+        var disposed = false
+        var boundProvider: ProcessCameraProvider? = null
+        val future = runCatching { ProcessCameraProvider.getInstance(context) }.getOrNull()
+        val bindRunnable = Runnable {
+            if (disposed || future == null) return@Runnable
+            runCatching {
+                val provider = future.get()
+                boundProvider = provider
+                val desired = if (frontLens) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val selector = when {
+                    provider.hasCamera(desired) -> desired
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    else -> CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                provider.unbindAll()
+                if (isVideo) {
+                    val rec = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.fromOrderedList(
+                                listOf(Quality.HD, Quality.SD, Quality.LOWEST),
+                                FallbackStrategy.higherQualityOrLowerThan(Quality.LOWEST)
+                            )
+                        ).build()
+                    val vc = VideoCapture.withOutput(rec)
+                    cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    imageCaptureRef = null
+                    videoCaptureRef = vc
+                } else {
+                    val ic = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
+                    cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, ic)
+                    videoCaptureRef = null
+                    imageCaptureRef = ic
+                }
+            }
+        }
+        future?.addListener(bindRunnable, mainExecutor)
+        onDispose {
+            disposed = true
+            runCatching { activeRecording?.stop() }
+            activeRecording = null
+            cameraRef = null
+            imageCaptureRef = null
+            videoCaptureRef = null
+            runCatching { boundProvider?.unbindAll() }
+        }
+    }
+
+    LaunchedEffect(frontLens, cameraRef) {
+        val cam = cameraRef ?: return@LaunchedEffect
+        hostAdapter.cameraParams.collect { params ->
+            cam.cameraInfo.zoomState.value?.let { zs ->
+                runCatching { cam.cameraControl.setZoomRatio(params.zoomRatio.coerceIn(zs.minZoomRatio, zs.maxZoomRatio)) }
+            }
+            if (cam.cameraInfo.hasFlashUnit() && !frontLens) {
+                runCatching { cam.cameraControl.enableTorch(params.flashEnabled) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cm = ColorMatrix()
+                when (params.filterIdx) {
+                    1 -> cm.setSaturation(0f) // Mono
+                    2 -> cm.setScale(1.1f, 0.95f, 0.72f, 1f) // Sepia
+                    3 -> cm.setScale(-1f, -1f, -1f, 1f)
+                }
+                if (params.filterIdx == 0) {
+                    previewView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+                } else {
+                    previewView.setLayerType(
+                        android.view.View.LAYER_TYPE_HARDWARE,
+                        Paint().apply { colorFilter = ColorMatrixColorFilter(cm) }
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        hostAdapter.commands.collect { cmd ->
+            when (cmd) {
+                is HostSurfaceCommand.CapturePhoto -> {
+                    val ic = imageCaptureRef ?: return@collect
+                    val f = File(cmd.outPath).apply { parentFile?.mkdirs() }
+                    val opts = ImageCapture.OutputFileOptions.Builder(f).build()
+                    ic.takePicture(opts, mainExecutor, object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) = Unit
+                        override fun onError(exception: ImageCaptureException) = Unit
+                    })
+                }
+                is HostSurfaceCommand.StartRecording -> {
+                    val vc = videoCaptureRef ?: return@collect
+                    runCatching { activeRecording?.stop() }
+                    val f = File(cmd.outPath).apply { parentFile?.mkdirs() }
+                    val out = FileOutputOptions.Builder(f).build()
+                    activeRecording = vc.output.prepareRecording(context, out).start(mainExecutor) { ev ->
+                        if (ev is VideoRecordEvent.Finalize) {
+                            activeRecording = null
+                        }
+                    }
+                }
+                is HostSurfaceCommand.StopRecording -> {
+                    runCatching { activeRecording?.stop() }
+                    activeRecording = null
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = modifier.testTag("camera_hardware_view")
+    )
+}
+
+@Composable
+private fun VideoHardwareLayer(
+    initialPath: String,
+    hostAdapter: NokiaHalHostAdapter,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var playerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var activePath by remember(initialPath) { mutableStateOf(initialPath) }
+    var openSeq by remember { mutableIntStateOf(0) }
+
+    fun prepareAndPlay(path: String, surface: Surface) {
+        val clean = path.removePrefix("file://")
+        val f = File(clean)
+        if (!f.exists() || f.length() == 0L) {
+            NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, "Video file missing")
+            return
+        }
+        runCatching { playerRef?.release() }
+        playerRef = null
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setSurface(surface)
+                setDataSource(clean)
+                setOnPreparedListener { ready ->
+                    ready.start()
+                    NokiaNativeBridge.updateHostSurfaceStatus(
+                        NokiaNativeBridge.MEDIA_PLAYING,
+                        0L,
+                        ready.duration.toLong().coerceAtLeast(0L),
+                        ""
+                    )
+                }
+                setOnCompletionListener { ready ->
+                    NokiaNativeBridge.updateHostSurfaceStatus(
+                        NokiaNativeBridge.MEDIA_STOPPED,
+                        0L,
+                        ready.duration.toLong().coerceAtLeast(0L),
+                        ""
+                    )
+                }
+                setOnErrorListener { _, what, extra ->
+                    NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, "Video error ($what/$extra)")
+                    true
+                }
+                prepareAsync()
+            }
+            playerRef = mp
+        }.onFailure { err ->
+            NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, err.message ?: "Video unsupported")
+        }
+    }
+
+    LaunchedEffect(surfaceRef, activePath, openSeq) {
+        val surf = surfaceRef ?: return@LaunchedEffect
+        if (activePath.isNotBlank()) {
+            prepareAndPlay(activePath, surf)
+        }
+    }
+
+    LaunchedEffect(playerRef) {
+        while (isActive) {
+            val mp = playerRef
+            if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                NokiaNativeBridge.updateHostSurfaceStatus(
+                    NokiaNativeBridge.MEDIA_PLAYING,
+                    mp.currentPosition.toLong().coerceAtLeast(0L),
+                    mp.duration.toLong().coerceAtLeast(0L),
+                    ""
+                )
+            }
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        hostAdapter.commands.collect { cmd ->
+            val mp = playerRef
+            when (cmd) {
+                is HostSurfaceCommand.VideoOpen -> {
+                    activePath = cmd.path
+                    openSeq++
+                }
+                is HostSurfaceCommand.VideoPlay -> {
+                    runCatching { mp?.start() }
+                }
+                is HostSurfaceCommand.VideoPause -> {
+                    runCatching {
+                        if (mp != null && mp.isPlaying) {
+                            mp.pause()
+                            NokiaNativeBridge.updateHostSurfaceStatus(
+                                NokiaNativeBridge.MEDIA_PAUSED,
+                                mp.currentPosition.toLong().coerceAtLeast(0L),
+                                mp.duration.toLong().coerceAtLeast(0L),
+                                ""
+                            )
+                        }
+                    }
+                }
+                is HostSurfaceCommand.VideoStop -> {
+                    runCatching { mp?.stop(); mp?.release() }
+                    playerRef = null
+                    NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_STOPPED, 0L, 0L, "")
+                }
+                is HostSurfaceCommand.VideoSeek -> {
+                    runCatching {
+                        if (mp != null) {
+                            mp.seekTo(cmd.posMs.toInt().coerceIn(0, mp.duration.coerceAtLeast(0)))
+                        }
+                    }
+                }
+                is HostSurfaceCommand.VideoVolume -> {
+                    val v = cmd.percent.coerceIn(0, 100) / 100f
+                    runCatching { mp?.setVolume(v, v) }
+                }
+                is HostSurfaceCommand.VideoMuted -> {
+                    val v = if (cmd.muted) 0f else 0.8f
+                    runCatching { mp?.setVolume(v, v) }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { playerRef?.release() }
+            playerRef = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
+        }
+    }
+
+    AndroidView(
+        factory = {
+            TextureView(context).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        surfaceRef = Surface(st)
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        runCatching { playerRef?.setSurface(null) }
+                        runCatching { surfaceRef?.release() }
+                        surfaceRef = null
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+        modifier = modifier.testTag("video_hardware_view")
+    )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserHardwareLayer(
+    targetUrl: String,
+    hostAdapter: NokiaHalHostAdapter,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var webViewRef by remember { mutableStateOf<NoImeWebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf("") }
+
+    LaunchedEffect(targetUrl, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val clean = targetUrl.trim()
+        if (clean.isNotEmpty() && clean != lastLoadedUrl) {
+            val lower = clean.lowercase(Locale.US)
+            if (lower.startsWith("https://") || lower.startsWith("http://") || lower == "about:blank") {
+                lastLoadedUrl = clean
+                wv.loadUrl(clean)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        hostAdapter.commands.collect { cmd ->
+            if (cmd is HostSurfaceCommand.BrowserAction) {
+                val wv = webViewRef ?: return@collect
+                when (cmd.cmd) {
+                    "back" -> if (wv.canGoBack()) wv.goBack()
+                    "reload" -> wv.reload()
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webViewRef?.stopLoading() }
+            runCatching { webViewRef?.destroy() }
+            webViewRef = null
+        }
+    }
+
+    AndroidView(
+        factory = {
+            NoImeWebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    setSupportZoom(true)
+                    builtInZoomControls = false
+                    displayZoomControls = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                }
+                CookieManager.getInstance().setAcceptCookie(true)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val u = request?.url?.toString().orEmpty().lowercase(Locale.US)
+                        return !(u.startsWith("https://") || u.startsWith("http://") || u == "about:blank")
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        val finalUrl = url.orEmpty()
+                        lastLoadedUrl = finalUrl
+                        NokiaNativeBridge.browserNavigationEvent(finalUrl, view?.title.orEmpty(), 100)
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        NokiaNativeBridge.browserNavigationEvent(
+                            view?.url.orEmpty(),
+                            view?.title.orEmpty(),
+                            newProgress
+                        )
+                    }
+                }
+                webViewRef = this
+            }
+        },
+        modifier = modifier.testTag("browser_hardware_view")
+    )
+}

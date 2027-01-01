@@ -4,17 +4,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import com.example.model.S40ThemePreset
 
 @Composable
 fun MyApplicationTheme(
-    activeTheme: S40ThemePreset = S40ThemePreset.NOKIA_BLUE,
     content: @Composable () -> Unit
 ) {
     val colorScheme = darkColorScheme(
-        primary = activeTheme.accent,
+        primary = KeyGlowBlue,
         onPrimary = Color.White,
-        secondary = activeTheme.highlightTop,
+        secondary = KeyCallGreen,
         background = StudioBackdropBottom,
         surface = StudioBackdropTop,
         onBackground = Color.White,

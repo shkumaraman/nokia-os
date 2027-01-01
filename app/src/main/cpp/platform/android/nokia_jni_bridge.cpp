@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -20,9 +21,11 @@
 #include "../../core/NokiaTelephonyService.hpp"
 #include "../../core/NokiaPermissionService.hpp"
 #include "../../core/NokiaRadioService.hpp"
+#include "../../core/NokiaPhotoEditorService.hpp"
 #include "../../core/NokiaCalculatorService.hpp"
 #include "../../core/NokiaJvmCore.hpp"
 #include "../../core/NokiaJvmInterpreter.hpp"
+#include "../../hal/android/nokia_hal_android.h"
 #include "nokia_jni_utf.hpp"
 
 #define LOG_TAG "NokiaOSNative"
@@ -33,6 +36,15 @@ nokia::NokiaOsCore& osCore() {
     static nokia::NokiaOsCore instance;
     return instance;
 }
+} // namespace
+
+namespace nokia::jni {
+nokia::NokiaOsCore& sharedOsCore() {
+    return osCore();
+}
+} // namespace nokia::jni
+
+namespace {
 
 nokia::NokiaClipboard& nativeClipboard() {
     static nokia::NokiaClipboard instance;
@@ -3860,6 +3872,414 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeInitFonts(
     }
     LOGI("NokiaFontEngine loaded %zu/%zu Noto Sans script fonts", engine.loadedFontCount(), kScriptCount);
     return static_cast<jint>(engine.loadedFontCount());
+}
+
+// ==================== Pure C++20 Photo Editor JNI Bridge ====================
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorOpen(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong fileId
+) {
+    osCore().editorOpen(static_cast<int64_t>(fileId));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorClearSource(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().editorClearSource();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetSourceBitmap(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap
+) {
+    if (bitmap == nullptr) {
+        osCore().editorClearSource();
+        return JNI_FALSE;
+    }
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width < 1 || info.height < 1) {
+        return JNI_FALSE;
+    }
+    void* px = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &px) != ANDROID_BITMAP_RESULT_SUCCESS || px == nullptr) {
+        return JNI_FALSE;
+    }
+    const int32_t stridePx = static_cast<int32_t>(info.stride / sizeof(uint32_t));
+    osCore().editorSetSourcePixels(
+        static_cast<const uint32_t*>(px),
+        stridePx,
+        static_cast<int32_t>(info.width),
+        static_cast<int32_t>(info.height)
+    );
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorHandleKey(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint keyCode,
+    jboolean isLongPress,
+    jint repeatCount
+) {
+    const auto res = osCore().editorHandleKey(
+        toKeyCode(keyCode),
+        isLongPress == JNI_TRUE,
+        static_cast<int32_t>(repeatCount)
+    );
+    return static_cast<jint>(res);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetOverlayText(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring text
+) {
+    osCore().editorSetOverlayTextAndMove(fromJString(env, text));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorClearText(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().editorClearText();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorUndo(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().editorUndo();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorResetAll(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().editorResetAll();
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorEnterMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint mode
+) {
+    const int32_t clamped = std::clamp(static_cast<int32_t>(mode), 0, 6);
+    osCore().editorEnterMode(static_cast<nokia::PhotoEditorMode>(clamped));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorHasChanges(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().editorHasChanges() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorGetSnapshotInts(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto st = osCore().editorStateCopy();
+    jint vals[13] = {
+        static_cast<jint>(st.activeMode),
+        static_cast<jint>(st.activeToolIndex),
+        static_cast<jint>(st.rotationDeg),
+        st.flipH ? 1 : 0,
+        st.flipV ? 1 : 0,
+        static_cast<jint>(st.filter),
+        static_cast<jint>(st.brightness),
+        static_cast<jint>(st.textColor),
+        static_cast<jint>(st.textStyle),
+        static_cast<jint>(st.styleRowFocus),
+        static_cast<jint>(st.undoStack.size()),
+        st.hasChanges() ? 1 : 0,
+        st.overlayText.empty() ? 0 : 1
+    };
+    jintArray arr = env->NewIntArray(13);
+    if (arr != nullptr) {
+        env->SetIntArrayRegion(arr, 0, 13, vals);
+    }
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorGetOverlayText(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto st = osCore().editorStateCopy();
+    return toJString(env, st.overlayText);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorRenderExportInto(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject highResSrcBitmap,
+    jobject outBitmap
+) {
+    if (outBitmap == nullptr) return JNI_FALSE;
+
+    AndroidBitmapInfo outInfo{};
+    if (AndroidBitmap_getInfo(env, outBitmap, &outInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        outInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        outInfo.width < 1 || outInfo.height < 1) {
+        return JNI_FALSE;
+    }
+
+    const uint32_t* srcPx = nullptr;
+    int32_t srcStride = 0;
+    int32_t srcW = 0;
+    int32_t srcH = 0;
+    bool srcLocked = false;
+    void* rawSrc = nullptr;
+    if (highResSrcBitmap != nullptr) {
+        AndroidBitmapInfo srcInfo{};
+        if (AndroidBitmap_getInfo(env, highResSrcBitmap, &srcInfo) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            srcInfo.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
+            srcInfo.width >= 1 && srcInfo.height >= 1 &&
+            AndroidBitmap_lockPixels(env, highResSrcBitmap, &rawSrc) == ANDROID_BITMAP_RESULT_SUCCESS &&
+            rawSrc != nullptr) {
+            srcPx = static_cast<const uint32_t*>(rawSrc);
+            srcStride = static_cast<int32_t>(srcInfo.stride / sizeof(uint32_t));
+            srcW = static_cast<int32_t>(srcInfo.width);
+            srcH = static_cast<int32_t>(srcInfo.height);
+            srcLocked = true;
+        }
+    }
+
+    std::vector<uint32_t> rendered;
+    int32_t renW = 0;
+    int32_t renH = 0;
+    const bool ok = osCore().editorRenderExportRgba(srcPx, srcStride, srcW, srcH, rendered, renW, renH);
+    if (srcLocked) {
+        AndroidBitmap_unlockPixels(env, highResSrcBitmap);
+    }
+    if (!ok || renW != static_cast<int32_t>(outInfo.width) || renH != static_cast<int32_t>(outInfo.height)) {
+        return JNI_FALSE;
+    }
+
+    void* rawOut = nullptr;
+    if (AndroidBitmap_lockPixels(env, outBitmap, &rawOut) != ANDROID_BITMAP_RESULT_SUCCESS || rawOut == nullptr) {
+        return JNI_FALSE;
+    }
+    auto* dst = static_cast<uint32_t*>(rawOut);
+    const int32_t dstStride = static_cast<int32_t>(outInfo.stride / sizeof(uint32_t));
+    for (int32_t y = 0; y < renH; ++y) {
+        std::memcpy(
+            dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride),
+            rendered.data() + static_cast<size_t>(y) * static_cast<size_t>(renW),
+            static_cast<size_t>(renW) * sizeof(uint32_t)
+        );
+    }
+    AndroidBitmap_unlockPixels(env, outBitmap);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorLoadFile(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring path,
+    jint maxDim,
+    jlong expectedFileId
+) {
+    const std::string p = fromJString(env, path);
+    if (p.empty()) return JNI_FALSE;
+    return osCore().editorLoadFile(
+        p,
+        static_cast<int32_t>(maxDim),
+        nullptr,
+        static_cast<int64_t>(expectedFileId)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSaveEditedJpeg(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring srcPath,
+    jstring dstPath,
+    jint maxDim,
+    jint quality
+) {
+    const std::string src = fromJString(env, srcPath);
+    const std::string dst = fromJString(env, dstPath);
+    if (dst.empty()) return JNI_FALSE;
+    return osCore().editorSaveEditedJpeg(
+        src,
+        dst,
+        static_cast<int32_t>(maxDim),
+        static_cast<int32_t>(quality)
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSelectTool(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint toolIdx
+) {
+    osCore().editorSelectTool(static_cast<int32_t>(toolIdx));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetTextStyle(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint styleIdx
+) {
+    const int32_t clamped = std::clamp(static_cast<int32_t>(styleIdx), 0, 2);
+    osCore().editorSetTextStyle(static_cast<nokia::PhotoEditorTextStyle>(clamped));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetTextColor(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint colorIdx
+) {
+    const int32_t clamped = std::clamp(static_cast<int32_t>(colorIdx), 0, 5);
+    osCore().editorSetTextColor(static_cast<nokia::PhotoEditorTextColor>(clamped));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetBrightness(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint value
+) {
+    osCore().editorSetBrightness(static_cast<int32_t>(value));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeEditorSetFilter(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint filterIdx
+) {
+    const int32_t clamped = std::clamp(static_cast<int32_t>(filterIdx), 0, 5);
+    osCore().editorSetFilter(static_cast<nokia::PhotoEditorFilter>(clamped));
+}
+
+// ==================== Android Host HAL Telemetry & Control ====================
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalSetDataDir(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring path
+) {
+    const std::string dir = fromJString(env, path);
+    if (!dir.empty()) {
+        nokia_android_hal_set_data_dir(dir.c_str());
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalSetPowerState(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint batteryPercent,
+    jboolean charging
+) {
+    const int32_t pct = std::clamp(static_cast<int32_t>(batteryPercent), 0, 100);
+    nokia_android_hal_set_power_state(static_cast<uint8_t>(pct), charging == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalSetUsbState(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean connected,
+    jboolean dataCable,
+    jint usbMode
+) {
+    NokiaUsbMode mode = NOKIA_USB_MODE_NONE;
+    switch (usbMode) {
+        case 1: mode = NOKIA_USB_MODE_CHARGE_ONLY; break;
+        case 2: mode = NOKIA_USB_MODE_MASS_STORAGE; break;
+        case 3: mode = NOKIA_USB_MODE_PTP; break;
+        default: break;
+    }
+    nokia_android_hal_set_usb_state(connected == JNI_TRUE, dataCable == JNI_TRUE, mode);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalSetHeadsetPlugged(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jboolean plugged
+) {
+    nokia_android_hal_set_headset_plugged(plugged == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalUpdateSimInfo(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint slot,
+    jint status,
+    jstring carrier,
+    jint signalBars,
+    jint simCount
+) {
+    NokiaHalSimStatus st = NOKIA_HAL_SIM_ABSENT;
+    switch (status) {
+        case 1: st = NOKIA_HAL_SIM_READY; break;
+        case 2: st = NOKIA_HAL_SIM_PIN_LOCKED; break;
+        case 3: st = NOKIA_HAL_SIM_PUK_LOCKED; break;
+        default: break;
+    }
+    const std::string c = fromJString(env, carrier);
+    nokia_android_hal_update_sim_info(
+        static_cast<int32_t>(slot),
+        st,
+        c.c_str(),
+        static_cast<int32_t>(signalBars),
+        static_cast<int32_t>(simCount)
+    );
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHalUpdateMediaTelemetry(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint state,
+    jlong posMs,
+    jlong durMs
+) {
+    NokiaMediaState ms = NOKIA_MEDIA_IDLE;
+    switch (state) {
+        case 1: ms = NOKIA_MEDIA_PLAYING; break;
+        case 2: ms = NOKIA_MEDIA_PAUSED; break;
+        case 3: ms = NOKIA_MEDIA_STOPPED; break;
+        case 4: ms = NOKIA_MEDIA_ERROR; break;
+        default: break;
+    }
+    nokia_android_hal_update_media_telemetry(
+        ms,
+        posMs > 0 ? static_cast<uint64_t>(posMs) : 0ULL,
+        durMs > 0 ? static_cast<uint64_t>(durMs) : 0ULL
+    );
 }
 
 } // extern "C"

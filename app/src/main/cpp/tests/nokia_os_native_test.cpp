@@ -17,7 +17,13 @@
 #include "../core/NokiaJvmGlesBinding.hpp"
 #include "../core/NokiaFontEngine.hpp"
 #include "../core/NokiaGpos.hpp"
+#include "../core/NokiaImageCodec.hpp"
+#include "../core/NokiaPhotoEditorService.hpp"
+#include "../core/NokiaFramebufferRenderer.hpp"
+#include "../core/NokiaInputController.hpp"
+#include "../core/NokiaOsRuntime.hpp"
 #include "../hal/nokia_platform_services.h"
+#include "../third_party/sqlite3.h"
 
 #include <algorithm>
 #ifdef NDEBUG
@@ -1826,6 +1832,614 @@ int main() {
         assert(wifiCore.wifiForgetNetwork("CafeWifi"));
 
         wifiCore.shutdownCleanly();
+    }
+
+    // Main menu item count parity check
+    assert(nokia::NokiaUiEngine::mainMenuItemCount() == 20);
+
+    // Pure C++20 Photo Editor Service tests
+    {
+        nokia::NokiaPhotoEditorService ed;
+        ed.open(42);
+        assert(ed.state().fileId == 42);
+        assert(ed.state().activeMode == nokia::PhotoEditorMode::TOOLS);
+        assert(!ed.state().hasChanges());
+
+        // Tool cycling & mode-locked brightness draft Apply vs Discard
+        assert(ed.handleKey(NOKIA_KEY_RIGHT, false, 0) == nokia::PhotoEditorKeyResult::REDRAW);
+        assert(ed.state().activeToolIndex == 1); // Brightness
+        assert(ed.handleKey(NOKIA_KEY_SELECT, false, 0) == nokia::PhotoEditorKeyResult::REDRAW);
+        assert(ed.state().activeMode == nokia::PhotoEditorMode::BRIGHTNESS);
+        assert(ed.handleKey(NOKIA_KEY_RIGHT, false, 0) == nokia::PhotoEditorKeyResult::REDRAW);
+        assert(ed.state().brightness == nokia::NokiaPhotoEditorService::kBrightnessStep);
+        // Discard rolls back draft only
+        assert(ed.handleKey(NOKIA_KEY_SOFT_RIGHT, false, 0) == nokia::PhotoEditorKeyResult::TOAST_DISCARDED);
+        assert(ed.state().activeMode == nokia::PhotoEditorMode::TOOLS);
+        assert(ed.state().brightness == 0);
+        // Enter again and apply
+        (void)ed.handleKey(NOKIA_KEY_SELECT, false, 0);
+        ed.setBrightness(999);
+        assert(ed.state().brightness == nokia::NokiaPhotoEditorService::kMaxBrightness);
+        assert(ed.handleKey(NOKIA_KEY_SELECT, false, 0) == nokia::PhotoEditorKeyResult::TOAST_APPLIED);
+        assert(ed.state().brightness == nokia::NokiaPhotoEditorService::kMaxBrightness);
+        assert(ed.state().undoStack.size() == 1u);
+        ed.undo();
+        assert(ed.state().brightness == 0);
+
+        // Rotate + flip + color matrix pixel transform check (2x2 corner test)
+        // Little-endian RGBA_8888: R=0x000000FF, G=0x0000FF00, B=0x00FF0000, W=0xFFFFFFFF
+        const uint32_t src2x2[4] = {0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u, 0xFFFFFFFFu};
+        uint32_t dst2x2[4] = {0, 0, 0, 0};
+        assert(nokia::NokiaPhotoEditorService::blitTransformedRgba(
+            src2x2, 2, 2, 2, dst2x2, 2, 2, 2, 0, 0, 2, 2,
+            90, false, false, nokia::PhotoEditorFilter::NORMAL, 0
+        ));
+        // CW 90°: top-left gets old bottom-left (Blue)
+        assert(dst2x2[0] == 0xFFFF0000u);
+        assert(dst2x2[1] == 0xFF0000FFu);
+
+        // Long overlay text MUST clip strictly inside photo rectangle (never bleed onto border)
+        const int32_t bufW = 240;
+        const int32_t bufH = 160;
+        std::vector<uint32_t> clipBuf(static_cast<size_t>(bufW * bufH), 0xFF112233u);
+        nokia::NokiaPhotoEditState clipState{};
+        clipState.overlayText = "EXTREMELY_LONG_CAPTION_THAT_EXCEEDS_PHOTO_WIDTH_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        clipState.textColor = nokia::PhotoEditorTextColor::WHITE;
+        clipState.textStyle = nokia::PhotoEditorTextStyle::OUTLINE;
+        const int32_t px = 40;
+        const int32_t py = 30;
+        const int32_t pw = 160;
+        const int32_t ph = 100;
+        nokia::NokiaFramebufferRenderer::renderPhotoOverlayText(
+            clipBuf.data(), bufW, bufW, bufH, px, py, pw, ph, clipState, false
+        );
+        for (int32_t y = 0; y < bufH; ++y) {
+            for (int32_t x = 0; x < bufW; ++x) {
+                const bool inside = (x >= px && x < px + pw && y >= py && y < py + ph);
+                if (!inside) {
+                    assert(clipBuf[static_cast<size_t>(y * bufW + x)] == 0xFF112233u);
+                }
+            }
+        }
+
+        // High-res proportional scaling check: 1280px caption must render taller than 8x cap
+        std::vector<uint32_t> hiBuf(1280u * 720u, 0xFF000000u);
+        nokia::NokiaPhotoEditState hiState{};
+        hiState.overlayText = "Hi";
+        hiState.textColor = nokia::PhotoEditorTextColor::WHITE;
+        hiState.textStyle = nokia::PhotoEditorTextStyle::FILL;
+        hiState.hasCustomTextPos = true;
+        hiState.textX = 0.5f;
+        hiState.textY = 0.5f;
+        nokia::NokiaFramebufferRenderer::renderPhotoOverlayText(
+            hiBuf.data(), 1280, 1280, 720, 0, 0, 1280, 720, hiState, false
+        );
+        int32_t minY = 720;
+        int32_t maxY = -1;
+        for (int32_t y = 0; y < 720; ++y) {
+            for (int32_t x = 0; x < 1280; ++x) {
+                if (hiBuf[static_cast<size_t>(y * 1280 + x)] != 0xFF000000u) {
+                    minY = std::min(minY, y);
+                    maxY = std::max(maxY, y);
+                }
+            }
+        }
+        assert(maxY > minY);
+        assert((maxY - minY) >= 65); // sc=13 (> old capped sc=8 which was 56px bitmap)
+    }
+
+    // Pure C++20 NokiaImageCodec (stb_image / stb_image_write) tests
+    {
+        const int32_t w = 32;
+        const int32_t h = 24;
+        std::vector<uint32_t> img(static_cast<size_t>(w * h), 0xFF33AA55u);
+        std::vector<uint8_t> pngBytes;
+        std::string err;
+        assert(nokia::NokiaImageCodec::encodePngToMemory(img.data(), w, w, h, pngBytes, &err));
+        assert(!pngBytes.empty());
+
+        nokia::NokiaDecodedImage decodedPng;
+        assert(nokia::NokiaImageCodec::decodeMemory(pngBytes.data(), pngBytes.size(), 0, decodedPng, &err));
+        assert(decodedPng.width == w && decodedPng.height == h);
+        assert(decodedPng.rgbaPixels[0] == 0xFF33AA55u);
+
+        // Downsample check
+        nokia::NokiaDecodedImage down;
+        assert(nokia::NokiaImageCodec::downsampleRgba(img.data(), w, w, h, 16, down));
+        assert(down.width == 16 && down.height == 12);
+
+        // Reject malformed/empty input safely
+        const uint8_t garbage[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        nokia::NokiaDecodedImage bad;
+        assert(!nokia::NokiaImageCodec::decodeMemory(nullptr, 0, 0, bad, &err));
+        assert(!nokia::NokiaImageCodec::decodeMemory(garbage, sizeof(garbage), 0, bad, &err));
+
+        // Atomic JPEG save + reload round-trip (also exercises file:// prefix stripping)
+        const std::filesystem::path tmpJpg = std::filesystem::temp_directory_path() / "nokia_codec_test.jpg";
+        std::error_code ec;
+        std::filesystem::remove(tmpJpg, ec);
+        assert(nokia::NokiaImageCodec::saveJpegToFile(tmpJpg.string(), img.data(), w, w, h, 90, &err));
+        nokia::NokiaDecodedImage reloaded;
+        assert(nokia::NokiaImageCodec::decodeFile(std::string("file://") + tmpJpg.string(), 0, reloaded, &err));
+        assert(reloaded.width == w && reloaded.height == h);
+
+        // Stale expectedFileId guard: loading for fileId 1 while fileId 2 is active must be rejected
+        core.editorOpen(2);
+        assert(!core.editorLoadFile(tmpJpg.string(), 640, &err, 1));
+        assert(core.editorLoadFile(tmpJpg.string(), 640, &err, 2));
+        core.editorClearSource();
+
+        // Transparent RGBA -> JPEG must flatten alpha over white instead of leaking garbage RGB
+        std::vector<uint32_t> transImg(16u * 16u, 0x00FF00FFu); // alpha=0, magenta RGB
+        std::vector<uint8_t> flatJpgBytes;
+        assert(nokia::NokiaImageCodec::encodeJpegToMemory(transImg.data(), 16, 16, 16, 95, flatJpgBytes, &err));
+        nokia::NokiaDecodedImage flatDecoded;
+        assert(nokia::NokiaImageCodec::decodeMemory(flatJpgBytes.data(), flatJpgBytes.size(), 0, flatDecoded, &err));
+        const uint32_t fp = flatDecoded.rgbaPixels[0];
+        assert((fp & 0xFFu) > 240u && ((fp >> 8) & 0xFFu) > 240u && ((fp >> 16) & 0xFFu) > 240u);
+
+        // Synthetic JPEG APP1 EXIF Orientation=6 (Rotate 90° CW): 32x24 -> 24x32
+        std::vector<uint8_t> exifJpg;
+        assert(nokia::NokiaImageCodec::encodeJpegToMemory(img.data(), w, w, h, 90, exifJpg, &err));
+        const uint8_t app1Exif[34] = {
+            0xFF, 0xE1, 0x00, 0x20, // APP1, length 32
+            'E', 'x', 'i', 'f', 0x00, 0x00,
+            'M', 'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, // TIFF BE, IFD0 at offset 8
+            0x00, 0x01,                                     // 1 entry
+            0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, // Orientation, SHORT, count=1
+            0x00, 0x06, 0x00, 0x00,                         // value = 6 (90° CW)
+            0x00, 0x00                                      // padding
+        };
+        assert(exifJpg.size() > 4 && exifJpg[0] == 0xFF && exifJpg[1] == 0xD8);
+        exifJpg.insert(exifJpg.begin() + 2, app1Exif, app1Exif + sizeof(app1Exif));
+        nokia::NokiaDecodedImage oriented;
+        assert(nokia::NokiaImageCodec::decodeMemory(exifJpg.data(), exifJpg.size(), 0, oriented, &err));
+        assert(oriented.width == h && oriented.height == w);
+
+        std::filesystem::remove(tmpJpg, ec);
+    }
+
+    // Core RTL export integration check (real 128x64 canvas exercising caption rendering)
+    {
+        nokia::NokiaSettingsState rtlSettings = core.settingsState();
+        rtlSettings.languageCode = "ur";
+        core.settingsSyncState(rtlSettings);
+        core.editorOpen(99);
+        std::vector<uint32_t> src128(128u * 64u, 0xFF202020u);
+        core.editorSetOverlayTextAndMove("Hello");
+        std::vector<uint32_t> outExp;
+        int32_t outW = 0;
+        int32_t outH = 0;
+        assert(core.editorRenderExportRgba(src128.data(), 128, 128, 64, outExp, outW, outH));
+        assert(outW == 128 && outH == 64);
+        bool drewCaption = false;
+        for (uint32_t p : outExp) {
+            if (p != 0xFF202020u) { drewCaption = true; break; }
+        }
+        assert(drewCaption);
+        core.editorClearSource();
+        rtlSettings.languageCode = "en";
+        core.settingsSyncState(rtlSettings);
+    }
+
+    // Pure C++20 NokiaDatabase (Bundled SQLite3 Amalgamation) tests
+    {
+        const std::filesystem::path tmpDb = std::filesystem::temp_directory_path() / "nokia_os_test_db.sqlite";
+        std::error_code ec;
+        std::filesystem::remove(tmpDb, ec);
+        nokia::NokiaDatabase db;
+        assert(db.open(tmpDb.string()));
+        assert(db.isOpen());
+
+        nokia::DbContact c;
+        c.name = "Aarav";
+        c.phone = "+919876543210";
+        c.storage = "Phone";
+        const int64_t cid = db.saveContact(c);
+        assert(cid > 0);
+        c.id = cid;
+        c.email = "aarav@example.com";
+        assert(db.saveContact(c) == cid);
+        const auto contacts = db.listContacts();
+        assert(contacts.size() == 1 && contacts[0].email == "aarav@example.com");
+
+        nokia::DbMessage msg;
+        msg.folder = "INBOX";
+        msg.senderOrRecipient = "+919876543210";
+        msg.body = "Namaste 🙏";
+        msg.timestamp = 123456789LL;
+        const int64_t mid = db.insertMessage(msg);
+        assert(mid > 0);
+        assert(db.markMessageRead(mid));
+        const auto msgs = db.listMessages();
+        assert(msgs.size() == 1 && msgs[0].isRead && msgs[0].body == "Namaste 🙏");
+
+        const int64_t pid = db.createPlaylist("Favorites", 1000LL);
+        assert(pid > 0);
+        assert(db.addTrackToPlaylist(pid, 42, 0, 1001LL));
+        assert(db.listPlaylists().size() == 1);
+        assert(db.listPlaylistTracks().size() == 1);
+
+        assert(db.upsertFmPreset({ 98300, "Radio Mirchi", "", 500LL }));
+        assert(db.listFmPresets().size() == 1 && db.listFmPresets()[0].name == "Radio Mirchi");
+
+        assert(db.setSetting("theme", "warm_amber"));
+        assert(db.getSetting("theme") == "warm_amber");
+
+        // Re-open from disk to prove SQLite persistence + PRAGMA user_version = 1 baseline
+        assert(db.schemaVersion() == nokia::NokiaDatabase::kSchemaVersion);
+        db.close();
+        assert(db.open(tmpDb.string()));
+        assert(db.schemaVersion() == nokia::NokiaDatabase::kSchemaVersion);
+        assert(db.getSetting("theme") == "warm_amber");
+        assert(db.listContacts().size() == 1);
+
+        // Version mismatch (user_version = 99 > kSchemaVersion): must return error AND preserve existing data
+        db.close();
+        sqlite3* rawDb = nullptr;
+        assert(sqlite3_open(tmpDb.string().c_str(), &rawDb) == SQLITE_OK && rawDb != nullptr);
+        assert(sqlite3_exec(rawDb, "PRAGMA user_version = 99;", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close_v2(rawDb);
+        assert(!db.open(tmpDb.string()));
+        assert(!db.isOpen());
+        assert(db.lastError().find("mismatch") != std::string::npos);
+
+        // Restore matching user_version and verify zero data was deleted during mismatch
+        rawDb = nullptr;
+        assert(sqlite3_open(tmpDb.string().c_str(), &rawDb) == SQLITE_OK && rawDb != nullptr);
+        assert(sqlite3_exec(rawDb, "PRAGMA user_version = 1;", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close_v2(rawDb);
+        assert(db.open(tmpDb.string()));
+        assert(db.schemaVersion() == nokia::NokiaDatabase::kSchemaVersion);
+        assert(db.listContacts().size() == 1 && db.listContacts()[0].name == "Aarav");
+        assert(db.listMessages().size() == 1 && db.listMessages()[0].body == "Namaste 🙏");
+        assert(db.getSetting("theme") == "warm_amber");
+
+        assert(db.resetFactoryAll());
+        assert(db.listContacts().empty());
+        assert(db.listMessages().empty());
+        assert(db.listFmPresets().empty());
+        assert(db.getSetting("theme", "fallback") == "fallback");
+        db.close();
+        std::filesystem::remove(tmpDb, ec);
+
+        // Older unversioned schema (user_version = 0) with existing records:
+        // transactional upgrade to user_version = 1 must preserve all old data.
+        const std::filesystem::path oldDb = std::filesystem::temp_directory_path() / "nokia_os_old_ver_db.sqlite";
+        std::filesystem::remove(oldDb, ec);
+        sqlite3* legacyDb = nullptr;
+        assert(sqlite3_open(oldDb.string().c_str(), &legacyDb) == SQLITE_OK && legacyDb != nullptr);
+        const char* kLegacyInitSql =
+            "CREATE TABLE contacts ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,"
+            "name TEXT NOT NULL,"
+            "phone TEXT NOT NULL,"
+            "phone2 TEXT NOT NULL DEFAULT '',"
+            "email TEXT NOT NULL DEFAULT '',"
+            "groupName TEXT NOT NULL DEFAULT 'None',"
+            "speedDialKey INTEGER,"
+            "storage TEXT NOT NULL DEFAULT 'Phone',"
+            "extraPhonesJson TEXT NOT NULL DEFAULT ''"
+            ");"
+            "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);"
+            "INSERT INTO contacts(name,phone,storage) VALUES('Purana User','+919988776655','Phone');"
+            "INSERT INTO settings(key,value) VALUES('theme','classic_blue');"
+            "PRAGMA user_version = 0;";
+        assert(sqlite3_exec(legacyDb, kLegacyInitSql, nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close_v2(legacyDb);
+
+        assert(db.open(oldDb.string()));
+        assert(db.schemaVersion() == nokia::NokiaDatabase::kSchemaVersion);
+        const auto preservedContacts = db.listContacts();
+        assert(preservedContacts.size() == 1 && preservedContacts[0].name == "Purana User");
+        assert(preservedContacts[0].phone == "+919988776655");
+        assert(db.getSetting("theme") == "classic_blue");
+        db.close();
+        std::filesystem::remove(oldDb, ec);
+    }
+
+    // Phase C: Pure C++ Multi-Tap, T9, Symbol Picker & Master OS Runtime tests
+    {
+        std::string committed;
+        core.osOpenTextInput(nokia::TextInputConfig{"Compose", "", "Type here", nokia::NokiaInputService::kTypeText, 128, true, true, "en"},
+                             [&](const std::string& val) { committed = val; });
+        assert(core.osRuntime().inputController().isOpen());
+
+        // Multi-tap '4' twice quickly -> "H" -> "I", then wait >900ms, then '4' twice lower/auto
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 100ULL);
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 250ULL);
+        assert(core.osRuntime().inputController().text() == "H");
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 400ULL); // Abc -> abc
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 450ULL);
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 550ULL);
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 650ULL);
+        assert(core.osRuntime().inputController().text() == "Hi");
+
+        // Open Full-Screen Symbol Picker via '*', select emoji, and grapheme-safe backspace
+        core.osOnKey(NOKIA_KEY_STAR, false, 0, false, 1700ULL);
+        assert(core.osRuntime().inputController().isSymbolPickerOpen());
+        // Render Mode 8 (Full-Screen Edge-to-Edge Symbol Picker)
+        std::vector<uint32_t> fb(240u * 320u, 0u);
+        assert(core.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        // Switch tab to Symbol and back to Emoji, pick ❤️ (index 18) and insert cleanly
+        core.osOnKey(NOKIA_KEY_RIGHT, false, 0, false, 1800ULL); // moves across grid
+        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 1850ULL);
+        assert(!core.osRuntime().inputController().isSymbolPickerOpen());
+        assert(core.osRuntime().inputController().text().size() > 2u);
+        // Render Mode 10 (Text Input Editor with emoji)
+        assert(core.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        // Backspace deletes entire multi-byte emoji grapheme cleanly with zero corrupt '?'
+        core.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 1900ULL);
+        assert(core.osRuntime().inputController().text() == "Hi");
+
+        // Switch to T9 mode (# twice: abc -> ABC -> T9), type "43556" ("hello") + '0' (space)
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2000ULL); // ABC
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2050ULL); // T9
+        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeT9Lower);
+        core.osOnKey(NOKIA_KEY_NUM_0, false, 0, false, 2100ULL); // space after "Hi"
+        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 2120ULL);
+        core.osOnKey(NOKIA_KEY_NUM_3, false, 0, false, 2140ULL);
+        core.osOnKey(NOKIA_KEY_NUM_5, false, 0, false, 2160ULL);
+        core.osOnKey(NOKIA_KEY_NUM_5, false, 0, false, 2180ULL);
+        core.osOnKey(NOKIA_KEY_NUM_6, false, 0, false, 2200ULL);
+        assert(!core.osRuntime().inputController().t9Candidates().empty());
+        assert(core.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 2250ULL); // commit T9 word
+        assert(core.osRuntime().inputController().text() == "Hi hello");
+        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 2300ULL); // confirm text input
+        assert(!core.osRuntime().inputController().isOpen());
+        assert(committed == "Hi hello");
+
+        // Master Navigation & Dialer -> Active Call -> End logs call in NokiaDatabase
+        assert(core.uiCurrentRoute() == "standby");
+        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3000ULL); // open Main Menu
+        assert(core.uiCurrentRoute() == "main_menu");
+        core.osOnKey(NOKIA_KEY_END, false, 0, false, 3100ULL); // back to Standby
+        assert(core.uiCurrentRoute() == "standby");
+
+        core.osOnKey(NOKIA_KEY_NUM_1, false, 0, false, 3200ULL);
+        core.osOnKey(NOKIA_KEY_NUM_2, false, 0, false, 3250ULL);
+        core.osOnKey(NOKIA_KEY_NUM_3, false, 0, false, 3300ULL);
+        assert(core.uiCurrentRoute() == "dialer");
+        core.osOnKey(NOKIA_KEY_CALL, false, 0, false, 3400ULL); // connect call
+        assert(core.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        core.osOnKey(NOKIA_KEY_END, false, 0, false, 6400ULL); // end 3s call
+        assert(!core.db().listCallLogs().empty());
+        assert(core.db().listCallLogs()[0].number == "123");
+
+        // Keyguard Lock & Unlock via SOFT_LEFT + *
+        core.osOnKey(NOKIA_KEY_END, true, 0, false, 7000ULL); // open Power Options
+        core.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 7050ULL);
+        core.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 7100ULL);
+        core.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 7150ULL); // "Lock keypad"
+        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 7200ULL);
+        assert(core.osRuntime().isKeypadLocked());
+        core.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 7300ULL);
+        core.osOnKey(NOKIA_KEY_STAR, false, 0, false, 7400ULL);
+        assert(!core.osRuntime().isKeypadLocked());
+    }
+
+    // Phase D: Full 4-Domain C++ OS Apps + Host Surface Mode Lifecycle
+    {
+        struct HostSurfaceProbe {
+            VirtualDisplayState hw{};
+            NokiaHostSurfaceMode lastMode = NOKIA_HOST_SURFACE_NONE;
+            std::string lastArg;
+            int modeChanges = 0;
+            int actionRequests = 0;
+        } probe;
+
+        auto hal = makeVirtualHal(probe.hw, true, true);
+        hal.user_ctx = &probe;
+        hal.host.set_surface_mode = [](void* ctx, NokiaHostSurfaceMode mode, const char* arg, bool, bool) {
+            auto* p = static_cast<HostSurfaceProbe*>(ctx);
+            p->lastMode = mode;
+            p->lastArg = arg ? arg : "";
+            p->modeChanges++;
+        };
+        hal.host.request_action = [](void* ctx, NokiaHostAction, const char*, const char*) -> bool {
+            static_cast<HostSurfaceProbe*>(ctx)->actionRequests++;
+            return true;
+        };
+
+        nokia::NokiaOsCore appCore(hal);
+        appCore.initialize(240, 320, 160);
+        std::vector<uint32_t> fb(240u * 320u, 0u);
+
+        // 1. Contacts & Messaging (save contact in SQLite -> render Contacts & Messaging)
+        nokia::DbContact c{};
+        c.name = "Meera";
+        c.phone = "+919900112233";
+        c.storage = "Phone";
+        assert(appCore.db().saveContact(c) > 0);
+        appCore.osRuntime().navigateToRoute("contacts_list");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osRuntime().navigateToRoute("messaging_home");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osRuntime().navigateToRoute("call_register");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        // 2. Settings & Connectivity
+        appCore.osRuntime().navigateToRoute("settings_home");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osRuntime().navigateToRoute("connectivity");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        // 3. Media, Camera HUD -> triggers NOKIA_HOST_SURFACE_CAMERA_STILL, popBack resets NONE
+        appCore.osRuntime().navigateToRoute("camera");
+        assert(appCore.osActiveSurfaceMode() == NOKIA_HOST_SURFACE_CAMERA_STILL);
+        assert(probe.lastMode == NOKIA_HOST_SURFACE_CAMERA_STILL);
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 8100ULL);
+        assert(appCore.osActiveSurfaceMode() == NOKIA_HOST_SURFACE_NONE);
+        assert(probe.lastMode == NOKIA_HOST_SURFACE_NONE);
+
+        // 4. Organiser: Calculator key evaluation, Calendar Month Mode 5, Playable J2ME Mode 7
+        appCore.osRuntime().navigateToRoute("calculator");
+        appCore.osOnKey(NOKIA_KEY_NUM_7, false, 0, false, 8200ULL);
+        appCore.osOnKey(NOKIA_KEY_RIGHT, false, 0, false, 8250ULL);
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        appCore.osRuntime().navigateToRoute("calendar_month");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        appCore.osRuntime().navigateToRoute("j2me_runner");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osTick(8600ULL);
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+
+        // 5. Web Browser View -> triggers NOKIA_HOST_SURFACE_BROWSER_WEBVIEW & tracks nav events
+        appCore.osRuntime().navigateToRoute("web_browser_view");
+        assert(appCore.osActiveSurfaceMode() == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW);
+        assert(probe.lastMode == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW);
+        appCore.osBrowserNavigationEvent("https://example.org", "Example Domain", 100);
+        assert(appCore.osActiveSurfaceArg() == "https://example.org");
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osRuntime().popToStandbyAndSync();
+        assert(appCore.osActiveSurfaceMode() == NOKIA_HOST_SURFACE_NONE);
+        assert(probe.lastMode == NOKIA_HOST_SURFACE_NONE);
+
+        // 6. Phase E Regression Checks:
+        // 6a. Keyguard emergency dial (112 + Call unlocks and starts call)
+        appCore.osRuntime().setKeypadLocked(true);
+        appCore.osOnKey(NOKIA_KEY_NUM_1, false, 0, false, 9000ULL);
+        appCore.osOnKey(NOKIA_KEY_NUM_1, false, 0, false, 9020ULL);
+        appCore.osOnKey(NOKIA_KEY_NUM_2, false, 0, false, 9040ULL);
+        assert(appCore.osRenderFramebuffer(fb.data(), 240, 240, 320));
+        appCore.osOnKey(NOKIA_KEY_CALL, false, 0, false, 9060ULL);
+        assert(!appCore.osRuntime().isKeypadLocked());
+        appCore.osOnKey(NOKIA_KEY_END, false, 0, false, 10060ULL); // end emergency call
+
+        // 6b. MMS / AUDIO row 2 opens attachment picker (not sending accidentally) & MESSAGE_SEND_TO dispatches EMAIL SMTP
+        appCore.osRuntime().navigateToRoute("message_compose_audio");
+        const int prevActions = probe.actionRequests;
+        appCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 10100ULL);
+        appCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 10120ULL); // row 2 = Attachment
+        appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10140ULL);
+        assert(probe.actionRequests == prevActions + 1);
+        assert(appCore.uiCurrentRoute() == "message_compose");
+        appCore.osRuntime().popToStandbyAndSync();
+
+        // 6c. Selecting 2nd audio/video track from DB opens exact track (not track[0])
+        nokia::DbFileItem a1{}; a1.name = "Song1.mp3"; a1.folder = "Music"; a1.mimeType = "audio/mpeg"; a1.resourceKey = "/tmp/song1.mp3";
+        nokia::DbFileItem a2{}; a2.name = "Song2.mp3"; a2.folder = "Music"; a2.mimeType = "audio/mpeg"; a2.resourceKey = "/tmp/song2.mp3";
+        const int64_t id1 = appCore.db().insertFile(a1);
+        const int64_t id2 = appCore.db().insertFile(a2);
+        assert(id1 > 0 && id2 > 0);
+        appCore.osRuntime().navigateToRoute("gallery_home");
+        appCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 10200ULL);
+        appCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 10220ULL); // Music
+        appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10240ULL);
+        appCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 10260ULL); // Song2.mp3
+        appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10280ULL);
+        assert(appCore.uiCurrentRoute() == "music_player");
+        assert(appCore.musicState().activeFileId == id2);
+        assert(appCore.musicState().currentIndex == 1);
+
+        // 6d. FM Radio keeps playback alive when leaving via Back
+        appCore.osRuntime().navigateToRoute("fm_radio");
+        appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10300ULL);
+        assert(appCore.radioPlayState() == nokia::RadioPlayState::PLAYING);
+        appCore.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 10320ULL);
+        assert(appCore.radioPlayState() == nokia::RadioPlayState::PLAYING);
+
+        // 6e. kTypeTime initialText ("07:00") accepts direct digit replacement -> "09:30"
+        std::string alarmTimeOut;
+        appCore.osOpenTextInput(
+            nokia::TextInputConfig{"Alarm time", "07:00", "HH:MM", nokia::NokiaInputService::kTypeTime, 5, false, false, "en"},
+            [&](const std::string& val) { alarmTimeOut = val; }
+        );
+        appCore.osOnKey(NOKIA_KEY_NUM_0, false, 0, false, 10400ULL);
+        appCore.osOnKey(NOKIA_KEY_NUM_9, false, 0, false, 10420ULL);
+        appCore.osOnKey(NOKIA_KEY_NUM_3, false, 0, false, 10440ULL);
+        appCore.osOnKey(NOKIA_KEY_NUM_0, false, 0, false, 10460ULL);
+        appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10480ULL);
+        assert(alarmTimeOut == "09:30");
+
+        // 6f. Long multiline input scrolls cleanly in Mode 10 framebuffer render
+        appCore.osOpenTextInput(
+            nokia::TextInputConfig{
+                "Note",
+                "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9\nLine 10 😄",
+                "Write note",
+                nokia::NokiaInputService::kTypeText,
+                512,
+                true,
+                true,
+                "en"
+            },
+            nullptr
+        );
+        std::vector<uint32_t> fb480(480u * 600u, 0u);
+        assert(appCore.osRenderFramebuffer(fb480.data(), 480, 480, 600));
+        appCore.osOnKey(NOKIA_KEY_END, false, 0, false, 10500ULL);
+
+        // 6g. OS_NAME == "Nokia S40", C++/HAL-free About phone & SW update, and read-only HAL IMEI ("Unavailable" when missing)
+        assert(std::string(nokia::OS_NAME) == "Nokia S40");
+        assert(appCore.osRuntime().readHalImei() == "Unavailable");
+        appCore.osRuntime().navigateToRoute("device_info");
+        {
+            nokia::NokiaFbRenderState devState;
+            appCore.osRuntime().buildRenderState(devState, 240, 320);
+            assert(devState.rowValues.size() >= 3);
+            assert(devState.rowValues[1] == "Nokia S40");
+            assert(devState.rowValues[2] == "Unavailable");
+            for (const auto& lbl : devState.rowLabels) {
+                assert(lbl.find("C++") == std::string::npos && lbl.find("HAL") == std::string::npos);
+            }
+            for (const auto& val : devState.rowValues) {
+                assert(val.find("C++") == std::string::npos && val.find("HAL") == std::string::npos);
+            }
+        }
+        appCore.osRuntime().navigateToRoute("software_update");
+        {
+            nokia::NokiaFbRenderState swState;
+            appCore.osRuntime().buildRenderState(swState, 240, 320);
+            assert(!swState.rowValues.empty() && swState.rowValues[0] == "Nokia S40");
+            for (const auto& val : swState.rowValues) {
+                assert(val.find("C++") == std::string::npos && val.find("HAL") == std::string::npos);
+            }
+        }
+        {
+            auto halWithImei = makeVirtualHal(probe.hw, true, true);
+            halWithImei.telephony.get_imei = [](void*, char* outImei, size_t maxLen) -> bool {
+                if (!outImei || maxLen < 16u) return false;
+                std::snprintf(outImei, maxLen, "%s", "490154203237518");
+                return true;
+            };
+            nokia::NokiaOsCore imeiCore(halWithImei);
+            imeiCore.initialize(240, 320, 160);
+            assert(imeiCore.osRuntime().readHalImei() == "490154203237518");
+            imeiCore.osRuntime().showImeiDialog();
+            nokia::NokiaFbRenderState imeiState;
+            imeiCore.osRuntime().buildRenderState(imeiState, 240, 320);
+            assert(imeiState.dialogMessage == "IMEI: 490154203237518\nOS: Nokia S40");
+            imeiCore.shutdownCleanly();
+        }
+
+        {
+            const std::filesystem::path badDb = std::filesystem::temp_directory_path() / "nokia_os_init_mismatch.sqlite";
+            std::error_code badEc;
+            std::filesystem::remove(badDb, badEc);
+            sqlite3* badRaw = nullptr;
+            assert(sqlite3_open(badDb.string().c_str(), &badRaw) == SQLITE_OK && badRaw != nullptr);
+            assert(sqlite3_exec(badRaw, "CREATE TABLE contacts(id INTEGER PRIMARY KEY, name TEXT, phone TEXT); INSERT INTO contacts VALUES(1,'KeepMe','123'); PRAGMA user_version = 99;", nullptr, nullptr, nullptr) == SQLITE_OK);
+            sqlite3_close_v2(badRaw);
+
+            nokia::NokiaOsCore badCore(hal);
+            assert(!badCore.openDatabase(badDb.string()));
+            badCore.initialize(240, 320, 160);
+            assert(!badCore.db().isOpen());
+            assert(badCore.db().lastError().find("mismatch") != std::string::npos);
+            nokia::NokiaFbRenderState errState;
+            badCore.osRuntime().buildRenderState(errState, 240, 320);
+            assert(errState.dialogMessage.find("mismatch") != std::string::npos);
+            badCore.shutdownCleanly();
+            std::filesystem::remove(badDb, badEc);
+        }
+
+        appCore.shutdownCleanly();
     }
 
     core.shutdownCleanly();

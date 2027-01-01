@@ -121,6 +121,7 @@ typedef struct NokiaHalStorageOps {
     bool (*write_bytes)(void* ctx, const char* rel_path, const uint8_t* data, size_t len);
     bool (*remove_file)(void* ctx, const char* rel_path);
     uint64_t (*available_bytes)(void* ctx);
+    const char* (*get_data_dir)(void* ctx);
 } NokiaHalStorageOps;
 
 /* 5. Power management hardware interface */
@@ -218,7 +219,7 @@ typedef struct NokiaHalMailOps {
     bool (*is_smtp_configured)(void* ctx);
 } NokiaHalMailOps;
 
-/* 11. Hardware FM radio tuner HAL (V4L2 /dev/radio0 on Linux / BroadcastRadio on Android) */
+/* 11. Hardware FM & online stream Radio HAL */
 typedef struct NokiaHalRadioOps {
     bool (*is_available)(void* ctx);
     bool (*open)(void* ctx);
@@ -228,6 +229,10 @@ typedef struct NokiaHalRadioOps {
     int32_t (*seek)(void* ctx, bool upward);
     int32_t (*get_signal_rssi)(void* ctx);
     bool (*set_muted)(void* ctx, bool muted);
+    bool (*is_headset_plugged)(void* ctx);
+    bool (*play_stream)(void* ctx, const char* url);
+    void (*stop_stream)(void* ctx);
+    bool (*fetch_directory)(void* ctx, const char* country_code, const char* query, char* out_json, size_t max_len);
 } NokiaHalRadioOps;
 
 /* 12. Bluetooth hardware interface (BlueZ/D-Bus/OBEX on Linux / host adapter) */
@@ -307,6 +312,57 @@ typedef struct NokiaHalHotspotOps {
     bool (*get_ip_address)(void* ctx, char* out_ip, size_t max_len);
 } NokiaHalHotspotOps;
 
+/* 15. SIM / Telephony modem HAL */
+typedef enum NokiaHalSimStatus {
+    NOKIA_HAL_SIM_ABSENT = 0,
+    NOKIA_HAL_SIM_READY = 1,
+    NOKIA_HAL_SIM_PIN_LOCKED = 2,
+    NOKIA_HAL_SIM_PUK_LOCKED = 3
+} NokiaHalSimStatus;
+
+typedef struct NokiaHalSimInfo {
+    int32_t slot;
+    NokiaHalSimStatus status;
+    char carrier[64];
+    int32_t signal_bars;
+} NokiaHalSimInfo;
+
+typedef struct NokiaHalTelephonyOps {
+    int32_t (*get_sim_count)(void* ctx);
+    NokiaHalSimInfo (*get_sim_info)(void* ctx, int32_t slot);
+    bool (*get_imei)(void* ctx, char* out_imei, size_t max_len);
+    bool (*place_call)(void* ctx, int32_t sim_slot, const char* number);
+    void (*end_call)(void* ctx);
+    bool (*send_dtmf)(void* ctx, char digit);
+    bool (*send_sms)(void* ctx, int32_t sim_slot, const char* number, const char* text);
+} NokiaHalTelephonyOps;
+
+/* 16. Thin Host Surface & OS Action Dispatch HAL (zero OS logic in host) */
+typedef enum NokiaHostSurfaceMode {
+    NOKIA_HOST_SURFACE_NONE = 0,
+    NOKIA_HOST_SURFACE_CAMERA_STILL = 1,
+    NOKIA_HOST_SURFACE_CAMERA_VIDEO = 2,
+    NOKIA_HOST_SURFACE_VIDEO_PLAYER = 3,
+    NOKIA_HOST_SURFACE_BROWSER_WEBVIEW = 4
+} NokiaHostSurfaceMode;
+
+typedef enum NokiaHostAction {
+    NOKIA_HOST_ACT_NONE = 0,
+    NOKIA_HOST_ACT_PICK_FILE = 1,
+    NOKIA_HOST_ACT_SEND_SMTP_MAIL = 2,
+    NOKIA_HOST_ACT_OPEN_BT_SETTINGS = 3,
+    NOKIA_HOST_ACT_OPEN_WIFI_SETTINGS = 4,
+    NOKIA_HOST_ACT_REQUEST_PERMISSION = 5,
+    NOKIA_HOST_ACT_PLAY_RINGTONE = 6,
+    NOKIA_HOST_ACT_STOP_RINGTONE = 7,
+    NOKIA_HOST_ACT_BROWSER_CMD = 8
+} NokiaHostAction;
+
+typedef struct NokiaHalHostOps {
+    void (*set_surface_mode)(void* ctx, NokiaHostSurfaceMode mode, const char* arg, bool front_lens, bool landscape);
+    bool (*request_action)(void* ctx, NokiaHostAction action, const char* arg1, const char* arg2);
+} NokiaHalHostOps;
+
 /* Unified platform HAL device bundle injected into NokiaOsCore */
 typedef struct NokiaHalDevice {
     const char* backend_name;
@@ -325,6 +381,8 @@ typedef struct NokiaHalDevice {
     NokiaHalBluetoothOps bluetooth;
     NokiaHalWifiOps wifi;
     NokiaHalHotspotOps hotspot;
+    NokiaHalTelephonyOps telephony;
+    NokiaHalHostOps host;
 } NokiaHalDevice;
 
 /* Pure C11 lock-free keypad ring-buffer helpers (hardware-agnostic) */
@@ -332,7 +390,7 @@ void nokia_hal_key_queue_init(NokiaHalKeyQueue* q);
 bool nokia_hal_key_queue_push(NokiaHalKeyQueue* q, NokiaKeyCode code, bool pressed, uint64_t ts_ms);
 bool nokia_hal_key_queue_pop(NokiaHalKeyQueue* q, NokiaHalKeyEvent* out_event);
 
-/* Platform factory (implemented by platform/android or platform/linux) */
+/* Platform factory (implemented by hal/android or hal/linux) */
 NokiaHalDevice nokia_hal_create_platform_device(void);
 
 #ifdef __cplusplus

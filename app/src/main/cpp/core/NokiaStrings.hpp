@@ -7,6 +7,8 @@
 
 namespace nokia {
 
+inline constexpr const char* OS_NAME = "Nokia S40";
+
 enum class NokiaStringId : uint8_t {
     Menu = 0,
     GoTo,

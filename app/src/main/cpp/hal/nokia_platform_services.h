@@ -94,7 +94,12 @@ typedef struct NokiaAccessibilityOps {
     void (*on_config_changed)(void* user_data, const NokiaA11yConfig* config);
 } NokiaAccessibilityOps;
 
-/* Default Linux/desktop-agnostic pluggable providers (implemented in nokia_platform_services_linux.c) */
+/* Portable platform service accessors (implemented by hal/android and hal/linux) */
+const NokiaClipboardOps* nokia_platform_clipboard_ops(void);
+const NokiaShareOps* nokia_platform_share_ops(void);
+const NokiaAccessibilityOps* nokia_platform_accessibility_ops(void);
+
+/* Linux provider registration & compatibility aliases */
 void nokia_linux_clipboard_register_provider(const NokiaClipboardOps* ops);
 const NokiaClipboardOps* nokia_linux_clipboard_ops(void);
 
