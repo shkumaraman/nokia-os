@@ -3,4 +3,7 @@
     <files-path
         name="s40_files"
         path="s40_files/" />
+    <cache-path
+        name="bt_share"
+        path="bt_share/" />
 </paths>

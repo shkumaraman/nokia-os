@@ -132,4 +132,108 @@ class ConnectivityCameraFilesTest {
         vm.closeCameraSession()
         assertEquals(false, com.example.nativeos.NokiaNativeBridge.cameraState().isOpen)
     }
+
+    @Test
+    fun nokiaBluetooth_registryAndScreensRouteCleanly() {
+        assertEquals(true, com.example.nativeos.NokiaNativeBridge.btIsValidAddress("aa:bb:cc:11:22:33"))
+        assertEquals(false, com.example.nativeos.NokiaNativeBridge.btIsValidAddress("not-a-mac"))
+        assertEquals("AA:BB:CC:11:22:33", com.example.nativeos.NokiaNativeBridge.btNormalizeAddress(" aa:bb:cc:11:22:33 "))
+
+        com.example.nativeos.NokiaNativeBridge.btClearScanResults()
+        com.example.nativeos.NokiaNativeBridge.btUpsertDevice(
+            address = "AA:00:00:00:00:01",
+            name = "Nokia Headset",
+            rssi = -55,
+            deviceClass = com.example.nativeos.NokiaNativeBridge.BtDeviceClass.AUDIO,
+            paired = true,
+            connected = true
+        )
+        com.example.nativeos.NokiaNativeBridge.btUpsertDevice(
+            address = "AA:00:00:00:00:02",
+            name = "Nearby Phone",
+            rssi = -64,
+            deviceClass = com.example.nativeos.NokiaNativeBridge.BtDeviceClass.PHONE,
+            paired = false,
+            connected = false
+        )
+
+        val paired = com.example.nativeos.NokiaNativeBridge.btPairedDevices()
+        assertEquals(1, paired.size)
+        assertEquals("Nokia Headset", paired[0].name)
+        assertEquals(true, paired[0].connected)
+
+        val discovered = com.example.nativeos.NokiaNativeBridge.btDiscoveredDevices()
+        assertEquals(1, discovered.size)
+        assertEquals("Nearby Phone", discovered[0].name)
+
+        val app = RuntimeEnvironment.getApplication()
+        val vm = S40ViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        vm.navigateTo(com.example.model.S40Screen.BluetoothManager)
+        assertEquals(com.example.model.S40Screen.BluetoothManager, vm.currentScreen.value)
+
+        vm.openBluetoothPairedDevices()
+        assertEquals(com.example.model.S40Screen.BluetoothPaired, vm.currentScreen.value)
+
+        // Sharing via Bluetooth routes to BluetoothManager when Bluetooth is off
+        vm.setSetting("bluetooth_on", "false")
+        vm.openShareSheet(com.example.platform.ShareRequest(title = "Test Photo", text = "photo"))
+        vm.executeShareTarget(com.example.platform.ShareTarget.BLUETOOTH)
+        assertEquals(com.example.model.S40Screen.BluetoothManager, vm.currentScreen.value)
+        assertEquals("Test Photo", vm.pendingBluetoothShare.value?.title)
+        vm.clearPendingBluetoothShare()
+        assertNull(vm.pendingBluetoothShare.value)
+    }
+
+    @Test
+    fun nokiaWifi_andHotspotRegistryAndRoutesWorkCleanly() {
+        assertEquals(true, com.example.nativeos.NokiaNativeBridge.wifiIsValidSsid("Nokia-AP"))
+        assertEquals(false, com.example.nativeos.NokiaNativeBridge.wifiIsValidSsid("   "))
+        assertEquals("Home-5G", com.example.nativeos.NokiaNativeBridge.wifiNormalizeSsid(" Home-5G "))
+
+        com.example.nativeos.NokiaNativeBridge.wifiClearScanResults()
+        com.example.nativeos.NokiaNativeBridge.wifiUpsertNetwork(
+            ssid = "CoffeeSpot",
+            rssi = -70,
+            freqMhz = 2412,
+            security = com.example.nativeos.NokiaNativeBridge.WifiSecurity.OPEN,
+            saved = false,
+            connected = false
+        )
+        com.example.nativeos.NokiaNativeBridge.wifiUpsertNetwork(
+            ssid = "Office-5G",
+            rssi = -52,
+            freqMhz = 5180,
+            security = com.example.nativeos.NokiaNativeBridge.WifiSecurity.WPA2_PSK,
+            saved = true,
+            connected = true
+        )
+        val sorted = com.example.nativeos.NokiaNativeBridge.wifiAllNetworks()
+        assertEquals(true, sorted.firstOrNull()?.ssid == "Office-5G")
+        assertEquals(true, sorted.firstOrNull()?.connected == true)
+        assertEquals("5 GHz", sorted.firstOrNull()?.bandLabel)
+
+        com.example.nativeos.NokiaNativeBridge.hotspotSyncTelemetry(3, "192.168.43.1", "")
+        assertEquals(3, com.example.nativeos.NokiaNativeBridge.hotspotClientCount())
+        assertEquals("192.168.43.1", com.example.nativeos.NokiaNativeBridge.hotspotGatewayIp())
+
+        val app = RuntimeEnvironment.getApplication()
+        val vm = S40ViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        vm.openWifiManager()
+        assertEquals(com.example.model.S40Screen.WifiManager, vm.currentScreen.value)
+        vm.openWifiNetworks()
+        assertEquals(com.example.model.S40Screen.WifiNetworks, vm.currentScreen.value)
+
+        // Clean up static bridge state
+        com.example.nativeos.NokiaNativeBridge.wifiForgetNetwork("Office-5G")
+        com.example.nativeos.NokiaNativeBridge.wifiForgetNetwork("CoffeeSpot")
+        com.example.nativeos.NokiaNativeBridge.hotspotSyncTelemetry(0, "", "")
+    }
 }

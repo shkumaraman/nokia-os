@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
@@ -55,6 +56,7 @@ fun buildMainMenuItems(
     add(MainMenuItem("music", "Music", Icons.Filled.MusicNote, Color(0xFF9333EA), S40Screen.MusicPlayer))
     add(MainMenuItem("radio", "Radio", Icons.Filled.Radio, Color(0xFFF59E0B), S40Screen.FmRadio))
     add(MainMenuItem("recorder", "Recorder", Icons.Filled.Mic, Color(0xFFE11D48), S40Screen.VoiceRecorder))
+    add(MainMenuItem("notes", "Notes", Icons.Filled.Description, Color(0xFFEAB308), S40Screen.NotesList))
     if (showSimServices) {
         add(MainMenuItem("sim_services", "SIM services", Icons.Filled.SimCard, Color(0xFF10B981), S40Screen.SimServices))
     }

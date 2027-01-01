@@ -6,16 +6,21 @@ CEF_CACHE_DIR="${1:-${ROOT_DIR}/.cef_prebuilt}"
 BUILD_DIR="${2:-${ROOT_DIR}/build-linux-cef}"
 
 echo "[nokia-cef] Querying latest prebuilt Linux CEF minimal archive..."
-CEF_META="$(curl -fsSL https://cef-builds.spotifycdn.com/index.json | python3 -c '
+INDEX_JSON="$(mktemp)"
+trap 'rm -f "${INDEX_JSON}"' EXIT
+curl -fsSL "https://cef-builds.spotifycdn.com/index.json" -o "${INDEX_JSON}"
+CEF_META="$(python3 - "${INDEX_JSON}" <<'PYEOF'
 import json, sys
-data = json.load(sys.stdin)
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
 for v in data["linux64"]["versions"]:
     for f in v["files"]:
         if f["type"] == "minimal":
-            print(f"{v[\"cef_version\"]}|{f[\"name\"]}|{f[\"sha1\"]}")
+            print(v["cef_version"] + "|" + f["name"] + "|" + f["sha1"])
             sys.exit(0)
 raise SystemExit("No minimal linux64 CEF build found")
-')"
+PYEOF
+)"
 
 CEF_VERSION="${CEF_META%%|*}"
 REST="${CEF_META#*|}"
@@ -37,7 +42,9 @@ if [ ! -f "${CEF_SRC_DIR}/include/cef_app.h" ]; then
 fi
 
 echo "[nokia-cef] Building libcef_dll_wrapper..."
-cmake -S "${CEF_SRC_DIR}" -B "${CEF_SRC_DIR}/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S "${CEF_SRC_DIR}" -B "${CEF_SRC_DIR}/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 cmake --build "${CEF_SRC_DIR}/build" --target libcef_dll_wrapper --parallel
 
 echo "[nokia-cef] Building libnokia_os_linux.so + libnokia_chromium_content.so (${CEF_VERSION})..."

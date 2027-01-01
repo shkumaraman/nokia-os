@@ -230,6 +230,83 @@ typedef struct NokiaHalRadioOps {
     bool (*set_muted)(void* ctx, bool muted);
 } NokiaHalRadioOps;
 
+/* 12. Bluetooth hardware interface (BlueZ/D-Bus/OBEX on Linux / host adapter) */
+typedef enum NokiaBtDeviceClass {
+    NOKIA_BT_DEV_UNKNOWN = 0,
+    NOKIA_BT_DEV_PHONE = 1,
+    NOKIA_BT_DEV_AUDIO = 2,
+    NOKIA_BT_DEV_COMPUTER = 3,
+    NOKIA_BT_DEV_PERIPHERAL = 4
+} NokiaBtDeviceClass;
+
+typedef struct NokiaHalBtDevice {
+    char addr[24];
+    char name[64];
+    int32_t rssi;
+    NokiaBtDeviceClass dev_class;
+    bool paired;
+    bool connected;
+} NokiaHalBtDevice;
+
+typedef struct NokiaHalBluetoothOps {
+    bool (*is_available)(void* ctx);
+    bool (*is_enabled)(void* ctx);
+    bool (*set_enabled)(void* ctx, bool enabled);
+    bool (*set_discoverable)(void* ctx, bool discoverable, uint32_t timeout_sec);
+    bool (*set_name)(void* ctx, const char* name);
+    bool (*start_scan)(void* ctx);
+    void (*stop_scan)(void* ctx);
+    bool (*is_scanning)(void* ctx);
+    int32_t (*get_devices)(void* ctx, NokiaHalBtDevice* out_devices, int32_t max_count);
+    bool (*pair_device)(void* ctx, const char* addr);
+    bool (*unpair_device)(void* ctx, const char* addr);
+    bool (*connect_device)(void* ctx, const char* addr);
+    void (*disconnect_device)(void* ctx, const char* addr);
+    bool (*send_file)(void* ctx, const char* addr, const char* file_path);
+} NokiaHalBluetoothOps;
+
+/* 13. Wi-Fi (WLAN) hardware interface (Linux nl80211/nmcli/wpa_cli + sysfs / host adapter) */
+typedef enum NokiaWifiSecurity {
+    NOKIA_WIFI_SEC_OPEN = 0,
+    NOKIA_WIFI_SEC_WEP = 1,
+    NOKIA_WIFI_SEC_WPA_PSK = 2,
+    NOKIA_WIFI_SEC_WPA2_PSK = 3,
+    NOKIA_WIFI_SEC_WPA3_SAE = 4,
+    NOKIA_WIFI_SEC_EAP = 5
+} NokiaWifiSecurity;
+
+typedef struct NokiaHalWifiNetwork {
+    char ssid[64];
+    char bssid[24];
+    int32_t rssi;
+    int32_t freq_mhz;
+    NokiaWifiSecurity security;
+    bool saved;
+    bool connected;
+} NokiaHalWifiNetwork;
+
+typedef struct NokiaHalWifiOps {
+    bool (*is_available)(void* ctx);
+    bool (*is_enabled)(void* ctx);
+    bool (*set_enabled)(void* ctx, bool enabled);
+    bool (*start_scan)(void* ctx);
+    bool (*is_scanning)(void* ctx);
+    int32_t (*get_networks)(void* ctx, NokiaHalWifiNetwork* out_networks, int32_t max_count);
+    bool (*get_connected_ssid)(void* ctx, char* out_ssid, size_t max_len);
+    bool (*connect_network)(void* ctx, const char* ssid, const char* password, NokiaWifiSecurity security);
+    void (*disconnect)(void* ctx);
+    bool (*forget_network)(void* ctx, const char* ssid);
+} NokiaHalWifiOps;
+
+/* 14. Wi-Fi Hotspot / SoftAP hardware interface (Linux AP / NetworkManager / host SoftAP) */
+typedef struct NokiaHalHotspotOps {
+    bool (*is_available)(void* ctx);
+    bool (*is_active)(void* ctx);
+    bool (*set_enabled)(void* ctx, bool enabled, const char* ssid, const char* password, const char* security);
+    int32_t (*get_client_count)(void* ctx);
+    bool (*get_ip_address)(void* ctx, char* out_ip, size_t max_len);
+} NokiaHalHotspotOps;
+
 /* Unified platform HAL device bundle injected into NokiaOsCore */
 typedef struct NokiaHalDevice {
     const char* backend_name;
@@ -245,6 +322,9 @@ typedef struct NokiaHalDevice {
     NokiaHalCameraOps camera;
     NokiaHalMailOps mail;
     NokiaHalRadioOps radio;
+    NokiaHalBluetoothOps bluetooth;
+    NokiaHalWifiOps wifi;
+    NokiaHalHotspotOps hotspot;
 } NokiaHalDevice;
 
 /* Pure C11 lock-free keypad ring-buffer helpers (hardware-agnostic) */

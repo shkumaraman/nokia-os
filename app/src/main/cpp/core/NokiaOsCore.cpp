@@ -1448,6 +1448,497 @@ std::string NokiaOsCore::connNormalizeUsbMode(const std::string& rawMode) {
     return NokiaConnectivityService::normalizeUsbMode(rawMode);
 }
 
+bool NokiaOsCore::btIsValidAddress(const std::string& raw) noexcept {
+    return NokiaConnectivityService::isValidBtAddress(raw);
+}
+
+std::string NokiaOsCore::btNormalizeAddress(const std::string& raw) {
+    return NokiaConnectivityService::normalizeBtAddress(raw);
+}
+
+void NokiaOsCore::btSetScanning(bool scanning, const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btSetScanning(scanning, error);
+}
+
+bool NokiaOsCore::btIsScanning() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btIsScanning();
+}
+
+std::string NokiaOsCore::btLastError() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btLastError();
+}
+
+bool NokiaOsCore::btUpsertDevice(const NokiaBtDeviceInfo& dev) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btUpsertDevice(dev);
+}
+
+void NokiaOsCore::btReplaceDevices(const std::vector<NokiaBtDeviceInfo>& devices) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btReplaceDevices(devices);
+}
+
+bool NokiaOsCore::btRemoveDevice(const std::string& rawAddress) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btRemoveDevice(rawAddress);
+}
+
+void NokiaOsCore::btClearScanResults() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btClearScanResults();
+}
+
+std::vector<NokiaBtDeviceInfo> NokiaOsCore::btPairedDevices() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btPairedDevices();
+}
+
+std::vector<NokiaBtDeviceInfo> NokiaOsCore::btDiscoveredDevices() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btDiscoveredDevices();
+}
+
+std::vector<NokiaBtDeviceInfo> NokiaOsCore::btAllDevices() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btAllDevices();
+}
+
+bool NokiaOsCore::btFindDevice(const std::string& rawAddress, NokiaBtDeviceInfo& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btFindDevice(rawAddress, out);
+}
+
+bool NokiaOsCore::btMarkPaired(const std::string& rawAddress, bool paired) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btMarkPaired(rawAddress, paired);
+}
+
+bool NokiaOsCore::btMarkConnected(const std::string& rawAddress, bool connected) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btMarkConnected(rawAddress, connected);
+}
+
+bool NokiaOsCore::btHwAvailable() const {
+    return hal_.bluetooth.is_available != nullptr && hal_.bluetooth.is_available(hal_.user_ctx);
+}
+
+bool NokiaOsCore::btHwEnabled() const {
+    if (hal_.bluetooth.is_enabled != nullptr) {
+        return hal_.bluetooth.is_enabled(hal_.user_ctx);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.state().bluetoothOn;
+}
+
+bool NokiaOsCore::btHwSetEnabled(bool enabled) {
+    if (enabled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode) {
+            return false;
+        }
+    }
+    const bool ok = (hal_.bluetooth.set_enabled == nullptr) || hal_.bluetooth.set_enabled(hal_.user_ctx, enabled);
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto st = connectivityService_.state();
+        connectivityService_.setBluetooth(enabled, enabled && st.bluetoothVisible, st.bluetoothName);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::btHwSetDiscoverable(bool discoverable, uint32_t timeoutSec) {
+    const bool ok = (hal_.bluetooth.set_discoverable == nullptr) ||
+        hal_.bluetooth.set_discoverable(hal_.user_ctx, discoverable, timeoutSec);
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto st = connectivityService_.state();
+        connectivityService_.setBluetooth(st.bluetoothOn, discoverable, st.bluetoothName);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::btHwSetName(const std::string& name) {
+    const bool ok = (hal_.bluetooth.set_name == nullptr) || hal_.bluetooth.set_name(hal_.user_ctx, name.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto st = connectivityService_.state();
+        connectivityService_.setBluetooth(st.bluetoothOn, st.bluetoothVisible, name);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::btHwStartScan() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode || !connectivityService_.state().bluetoothOn) {
+            return false;
+        }
+    }
+    if (hal_.bluetooth.start_scan == nullptr) return false;
+    const bool ok = hal_.bluetooth.start_scan(hal_.user_ctx);
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btSetScanning(ok, ok ? "" : "Scan unavailable");
+    return ok;
+}
+
+void NokiaOsCore::btHwStopScan() {
+    if (hal_.bluetooth.stop_scan != nullptr) {
+        hal_.bluetooth.stop_scan(hal_.user_ctx);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btSetScanning(false);
+}
+
+bool NokiaOsCore::btHwIsScanning() const {
+    if (hal_.bluetooth.is_scanning != nullptr && hal_.bluetooth.is_scanning(hal_.user_ctx)) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.btIsScanning();
+}
+
+int32_t NokiaOsCore::btHwSyncDevicesFromHal() {
+    if (hal_.bluetooth.get_devices == nullptr) return 0;
+    NokiaHalBtDevice raw[32]{};
+    const int32_t count = hal_.bluetooth.get_devices(hal_.user_ctx, raw, 32);
+    if (count <= 0) return 0;
+    std::vector<NokiaBtDeviceInfo> list;
+    list.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i < count; ++i) {
+        NokiaBtDeviceInfo d;
+        d.address = raw[i].addr;
+        d.name = raw[i].name;
+        d.rssi = raw[i].rssi;
+        d.deviceClass = static_cast<NokiaBtDevClass>(raw[i].dev_class);
+        d.paired = raw[i].paired;
+        d.connected = raw[i].connected;
+        list.push_back(d);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btReplaceDevices(list);
+    return static_cast<int32_t>(connectivityService_.btAllDevices().size());
+}
+
+bool NokiaOsCore::btHwPair(const std::string& rawAddress) {
+    const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
+    if (norm.empty() || hal_.bluetooth.pair_device == nullptr) return false;
+    const bool ok = hal_.bluetooth.pair_device(hal_.user_ctx, norm.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.btMarkPaired(norm, true);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::btHwUnpair(const std::string& rawAddress) {
+    const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
+    if (norm.empty() || hal_.bluetooth.unpair_device == nullptr) return false;
+    const bool ok = hal_.bluetooth.unpair_device(hal_.user_ctx, norm.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.btMarkPaired(norm, false);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::btHwConnect(const std::string& rawAddress) {
+    const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
+    if (norm.empty() || hal_.bluetooth.connect_device == nullptr) return false;
+    const bool ok = hal_.bluetooth.connect_device(hal_.user_ctx, norm.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.btMarkConnected(norm, true);
+    }
+    return ok;
+}
+
+void NokiaOsCore::btHwDisconnect(const std::string& rawAddress) {
+    const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
+    if (norm.empty()) return;
+    if (hal_.bluetooth.disconnect_device != nullptr) {
+        hal_.bluetooth.disconnect_device(hal_.user_ctx, norm.c_str());
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.btMarkConnected(norm, false);
+}
+
+bool NokiaOsCore::btHwSendFile(const std::string& rawAddress, const std::string& filePath) {
+    const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
+    if (norm.empty() || filePath.empty() || hal_.bluetooth.send_file == nullptr) return false;
+    return hal_.bluetooth.send_file(hal_.user_ctx, norm.c_str(), filePath.c_str());
+}
+
+bool NokiaOsCore::wifiIsValidSsid(const std::string& raw) {
+    return NokiaConnectivityService::isValidWifiSsid(raw);
+}
+
+std::string NokiaOsCore::wifiNormalizeSsid(const std::string& raw) {
+    return NokiaConnectivityService::normalizeWifiSsid(raw);
+}
+
+std::string NokiaOsCore::wifiSecurityLabel(NokiaWifiSecType sec) {
+    return NokiaConnectivityService::wifiSecurityLabel(sec);
+}
+
+void NokiaOsCore::wifiSetScanning(bool scanning, const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.wifiSetScanning(scanning, error);
+}
+
+bool NokiaOsCore::wifiIsScanning() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiIsScanning();
+}
+
+std::string NokiaOsCore::wifiLastError() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiLastError();
+}
+
+bool NokiaOsCore::wifiUpsertNetwork(const NokiaWifiNetworkInfo& net) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiUpsertNetwork(net);
+}
+
+void NokiaOsCore::wifiReplaceNetworks(const std::vector<NokiaWifiNetworkInfo>& networks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.wifiReplaceNetworks(networks);
+}
+
+void NokiaOsCore::wifiClearScanResults() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.wifiClearScanResults();
+}
+
+std::vector<NokiaWifiNetworkInfo> NokiaOsCore::wifiAllNetworks() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiAllNetworks();
+}
+
+bool NokiaOsCore::wifiFindNetwork(const std::string& rawSsid, NokiaWifiNetworkInfo& out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiFindNetwork(rawSsid, out);
+}
+
+bool NokiaOsCore::wifiMarkConnected(const std::string& rawSsid, bool connected) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiMarkConnected(rawSsid, connected);
+}
+
+bool NokiaOsCore::wifiForgetNetwork(const std::string& rawSsid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiForgetNetwork(rawSsid);
+}
+
+std::string NokiaOsCore::wifiConnectedSsid() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiConnectedSsid();
+}
+
+bool NokiaOsCore::wifiHwAvailable() const {
+    return hal_.wifi.is_available != nullptr && hal_.wifi.is_available(hal_.user_ctx);
+}
+
+bool NokiaOsCore::wifiHwEnabled() const {
+    if (hal_.wifi.is_enabled != nullptr) {
+        return hal_.wifi.is_enabled(hal_.user_ctx);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.state().wifiEnabled;
+}
+
+bool NokiaOsCore::wifiHwSetEnabled(bool enabled) {
+    if (enabled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode) {
+            return false;
+        }
+    }
+    const bool ok = (hal_.wifi.set_enabled == nullptr) || hal_.wifi.set_enabled(hal_.user_ctx, enabled);
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto st = connectivityService_.state();
+        connectivityService_.setWifi(enabled, enabled && st.wifiConnected);
+    }
+    return ok;
+}
+
+bool NokiaOsCore::wifiHwStartScan() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode || !connectivityService_.state().wifiEnabled) {
+            return false;
+        }
+    }
+    if (hal_.wifi.start_scan == nullptr) return false;
+    const bool ok = hal_.wifi.start_scan(hal_.user_ctx);
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.wifiSetScanning(false, ok ? "" : "Scan unavailable");
+    return ok;
+}
+
+bool NokiaOsCore::wifiHwIsScanning() const {
+    if (hal_.wifi.is_scanning != nullptr && hal_.wifi.is_scanning(hal_.user_ctx)) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.wifiIsScanning();
+}
+
+int32_t NokiaOsCore::wifiHwSyncNetworksFromHal() {
+    if (hal_.wifi.get_networks == nullptr) return 0;
+    NokiaHalWifiNetwork raw[32]{};
+    const int32_t count = hal_.wifi.get_networks(hal_.user_ctx, raw, 32);
+    if (count <= 0) return 0;
+    std::vector<NokiaWifiNetworkInfo> list;
+    list.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i < count; ++i) {
+        NokiaWifiNetworkInfo n;
+        n.ssid = raw[i].ssid;
+        n.bssid = raw[i].bssid;
+        n.rssi = raw[i].rssi;
+        n.freqMhz = raw[i].freq_mhz;
+        n.security = static_cast<NokiaWifiSecType>(raw[i].security);
+        n.saved = raw[i].saved;
+        n.connected = raw[i].connected;
+        list.push_back(n);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.wifiReplaceNetworks(list);
+    return static_cast<int32_t>(connectivityService_.wifiAllNetworks().size());
+}
+
+bool NokiaOsCore::wifiHwConnect(const std::string& ssid, const std::string& password, NokiaWifiSecType security) {
+    const std::string cleanSsid = NokiaConnectivityService::normalizeWifiSsid(ssid);
+    if (cleanSsid.empty() || hal_.wifi.connect_network == nullptr) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode) return false;
+    }
+    const bool ok = hal_.wifi.connect_network(
+        hal_.user_ctx,
+        cleanSsid.c_str(),
+        password.c_str(),
+        static_cast<NokiaWifiSecurity>(security)
+    );
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.setWifi(true, true);
+        connectivityService_.wifiMarkConnected(cleanSsid, true);
+    }
+    return ok;
+}
+
+void NokiaOsCore::wifiHwDisconnect() {
+    if (hal_.wifi.disconnect != nullptr) {
+        hal_.wifi.disconnect(hal_.user_ctx);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string cur = connectivityService_.wifiConnectedSsid();
+    if (!cur.empty()) {
+        connectivityService_.wifiMarkConnected(cur, false);
+    }
+    connectivityService_.setWifi(connectivityService_.state().wifiEnabled, false);
+}
+
+bool NokiaOsCore::wifiHwForget(const std::string& ssid) {
+    const std::string cleanSsid = NokiaConnectivityService::normalizeWifiSsid(ssid);
+    if (cleanSsid.empty() || hal_.wifi.forget_network == nullptr) return false;
+    const bool ok = hal_.wifi.forget_network(hal_.user_ctx, cleanSsid.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.wifiForgetNetwork(cleanSsid);
+    }
+    return ok;
+}
+
+void NokiaOsCore::hotspotSyncTelemetry(int32_t clientCount, const std::string& gatewayIp, const std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    connectivityService_.hotspotSyncTelemetry(clientCount, gatewayIp, error);
+}
+
+int32_t NokiaOsCore::hotspotClientCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.hotspotClientCount();
+}
+
+std::string NokiaOsCore::hotspotGatewayIp() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.hotspotGatewayIp();
+}
+
+std::string NokiaOsCore::hotspotLastError() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.hotspotLastError();
+}
+
+bool NokiaOsCore::hotspotHwAvailable() const {
+    return hal_.hotspot.is_available != nullptr && hal_.hotspot.is_available(hal_.user_ctx);
+}
+
+bool NokiaOsCore::hotspotHwActive() const {
+    if (hal_.hotspot.is_active != nullptr) {
+        return hal_.hotspot.is_active(hal_.user_ctx);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connectivityService_.state().hotspotOn;
+}
+
+bool NokiaOsCore::hotspotHwSetEnabled(
+    bool enabled,
+    const std::string& ssid,
+    const std::string& password,
+    const std::string& security
+) {
+    if (enabled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (connectivityService_.state().flightMode) return false;
+        if (NokiaConnectivityService::canEnableHotspot(false, ssid, password, security) !=
+            ConnectivityPolicyResult::ALLOW) {
+            return false;
+        }
+    }
+    if (hal_.hotspot.set_enabled == nullptr) return false;
+    const bool ok = hal_.hotspot.set_enabled(hal_.user_ctx, enabled, ssid.c_str(), password.c_str(), security.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        connectivityService_.setHotspot(enabled, ssid, security);
+        if (enabled) {
+            char ipBuf[48] = {0};
+            if (hal_.hotspot.get_ip_address != nullptr) {
+                hal_.hotspot.get_ip_address(hal_.user_ctx, ipBuf, sizeof(ipBuf));
+            }
+            const int32_t clients = hal_.hotspot.get_client_count != nullptr
+                ? hal_.hotspot.get_client_count(hal_.user_ctx)
+                : 0;
+            connectivityService_.hotspotSyncTelemetry(clients, ipBuf);
+        }
+    }
+    return ok;
+}
+
+void NokiaOsCore::hotspotHwSyncFromHal() {
+    if (hal_.hotspot.is_active == nullptr) return;
+    const bool active = hal_.hotspot.is_active(hal_.user_ctx);
+    int32_t clients = 0;
+    char ipBuf[48] = {0};
+    if (active) {
+        if (hal_.hotspot.get_client_count != nullptr) {
+            clients = hal_.hotspot.get_client_count(hal_.user_ctx);
+        }
+        if (hal_.hotspot.get_ip_address != nullptr) {
+            hal_.hotspot.get_ip_address(hal_.user_ctx, ipBuf, sizeof(ipBuf));
+        }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto st = connectivityService_.state();
+    connectivityService_.setHotspot(active, st.hotspotSsid, st.hotspotSecurity);
+    connectivityService_.hotspotSyncTelemetry(clients, ipBuf);
+}
+
 void NokiaOsCore::settingsSyncState(const NokiaSettingsState& state) {
     std::lock_guard<std::mutex> lock(mutex_);
     settingsService_.syncState(state);

@@ -194,6 +194,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
     val simInfo by vm.simInfo.collectAsStateWithLifecycle()
     val radioState by vm.radioState.collectAsStateWithLifecycle()
     val stkPath by vm.stkPath.collectAsStateWithLifecycle()
+    val btDevices by vm.btDevices.collectAsStateWithLifecycle()
+    val btScanning by vm.btScanning.collectAsStateWithLifecycle()
+    val pendingBluetoothShare by vm.pendingBluetoothShare.collectAsStateWithLifecycle()
+    val btUiAction by vm.btUiAction.collectAsStateWithLifecycle()
+    val wifiNetworks by vm.wifiNetworks.collectAsStateWithLifecycle()
+    val wifiScanning by vm.wifiScanning.collectAsStateWithLifecycle()
+    val wifiUiAction by vm.wifiUiAction.collectAsStateWithLifecycle()
+    val hotspotLiveInfo by vm.hotspotLiveInfo.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val strings = stringsFor(settings.language)
@@ -310,7 +318,111 @@ fun S40DisplayHost(vm: S40ViewModel) {
         }
     }
 
+    val btPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.all { it }
+        vm.onBluetoothPermissionsResult(allGranted)
+    }
+
+    val btEnableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        vm.onBluetoothEnableActivityResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+
+    val btDiscoverableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.refreshBluetoothDevices()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(btUiAction) {
+        val act = btUiAction ?: return@LaunchedEffect
+        vm.consumeBtUiAction(act.id)
+        when (act.kind) {
+            S40ViewModel.BtUiActionKind.REQUEST_PERMISSIONS -> {
+                val missing = com.example.platform.NokiaBluetoothController.missingRuntimePermissions(context)
+                if (missing.isNotEmpty()) {
+                    btPermLauncher.launch(missing)
+                } else {
+                    vm.onBluetoothPermissionsResult(true)
+                }
+            }
+            S40ViewModel.BtUiActionKind.REQUEST_ENABLE -> {
+                runCatching {
+                    btEnableLauncher.launch(com.example.platform.NokiaBluetoothController.requestEnableIntent())
+                }.onFailure {
+                    com.example.engine.S40SystemActions.openBluetoothSettings(context)
+                }
+            }
+            S40ViewModel.BtUiActionKind.REQUEST_DISCOVERABLE -> {
+                runCatching {
+                    btDiscoverableLauncher.launch(
+                        com.example.platform.NokiaBluetoothController.requestDiscoverableIntent(act.durationSec)
+                    )
+                }.onFailure {
+                    vm.showToast("Discoverable mode unavailable")
+                }
+            }
+            S40ViewModel.BtUiActionKind.OPEN_SYSTEM_SETTINGS -> {
+                com.example.engine.S40SystemActions.openBluetoothSettings(context)
+            }
+        }
+    }
+
+    val wifiPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val allGranted = results.values.all { it }
+        vm.onWifiPermissionsResult(allGranted)
+    }
+
+    val wifiPanelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.onWifiSystemPanelResult()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(wifiUiAction) {
+        val act = wifiUiAction ?: return@LaunchedEffect
+        vm.consumeWifiUiAction(act.id)
+        when (act.kind) {
+            S40ViewModel.WifiUiActionKind.REQUEST_PERMISSIONS -> {
+                val missing = com.example.platform.NokiaWifiController.missingRuntimePermissions(context)
+                if (missing.isNotEmpty()) {
+                    wifiPermLauncher.launch(missing)
+                } else {
+                    vm.onWifiPermissionsResult(true)
+                }
+            }
+            S40ViewModel.WifiUiActionKind.OPEN_SYSTEM_PANEL -> {
+                val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI)
+                } else {
+                    android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                }
+                runCatching {
+                    wifiPanelLauncher.launch(intent)
+                }.onFailure {
+                    com.example.platform.NokiaWifiController.openSystemWifiPanel(context)
+                }
+            }
+            S40ViewModel.WifiUiActionKind.OPEN_HOTSPOT_SETTINGS -> {
+                com.example.engine.S40SystemActions.openTetherOrHotspotSettings(context)
+            }
+        }
+    }
+
     androidx.compose.runtime.LaunchedEffect(screen) {
+        if (screen is S40Screen.BluetoothManager || screen is S40Screen.BluetoothPaired || screen is S40Screen.BluetoothSearch) {
+            vm.refreshBluetoothDevices()
+        } else if (btScanning) {
+            vm.stopBluetoothScan()
+        }
+        if (screen is S40Screen.WifiManager || screen is S40Screen.WifiNetworks || screen is S40Screen.ConnectivitySettings) {
+            vm.refreshWifiNetworks()
+        }
         if (screen is S40Screen.CameraApp || screen is S40Screen.VideoRecorder) {
             vm.openCameraSession(isVideo = screen is S40Screen.VideoRecorder)
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -401,8 +513,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.WallpaperPicker -> com.example.model.S40Wallpaper.entries.size + 1
             is S40Screen.ConnectivitySettings -> 6
             is S40Screen.LocationSettings -> 5
-            is S40Screen.BluetoothManager -> 3
-            is S40Screen.WifiHotspot -> 4
+            is S40Screen.BluetoothManager -> 5
+            is S40Screen.BluetoothPaired -> btDevices.count { it.paired }
+            is S40Screen.BluetoothSearch -> btDevices.count { !it.paired }
+            is S40Screen.WifiManager -> 4
+            is S40Screen.WifiNetworks -> wifiNetworks.size
+            is S40Screen.WifiHotspot -> 5
             is S40Screen.CallSettings -> 9
             is S40Screen.CallDivertSettings -> 6
             is S40Screen.CallBarringSettings -> 4
@@ -1099,7 +1215,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
             is S40Screen.ConnectivitySettings -> {
                 when (selectedIndex.coerceIn(0, 5)) {
                     0 -> vm.navigateTo(S40Screen.BluetoothManager)
-                    1 -> vm.openWifiControlPanel()
+                    1 -> vm.openWifiManager()
                     2 -> vm.navigateTo(S40Screen.WifiHotspot)
                     3 -> vm.toggleMobileData()
                     4 -> vm.openFlightModeSettings()
@@ -1122,11 +1238,113 @@ fun S40DisplayHost(vm: S40ViewModel) {
                     }
                 }
             }
+            is S40Screen.WifiManager -> {
+                val wifiOnNow = com.example.platform.NokiaWifiController.isEnabled(context)
+                val connectedNet = wifiNetworks.firstOrNull { it.connected }
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            add(ContextOption("wifi_pwr", if (wifiOnNow) "Turn Wi-Fi off" else "Turn Wi-Fi on") { vm.toggleWifi() })
+                            add(ContextOption("wifi_scan", "Search for WLAN") { vm.startWifiScan() })
+                            add(ContextOption("wifi_list", "Known & found WLANs") { vm.openWifiNetworks() })
+                            if (connectedNet != null) {
+                                add(ContextOption("wifi_disc", "Disconnect (${connectedNet.ssid})") { vm.disconnectWifi() })
+                            }
+                            add(ContextOption("wifi_panel", "Open system Wi-Fi panel") { vm.openWifiControlPanel() })
+                        }
+                    )
+                } else {
+                    when (selectedIndex.coerceIn(0, 3)) {
+                        0 -> vm.toggleWifi()
+                        1 -> vm.startWifiScan()
+                        2 -> {
+                            if (connectedNet != null) {
+                                vm.showDialog(
+                                    S40Dialog(
+                                        title = connectedNet.ssid,
+                                        message = "Security: ${connectedNet.security.label}\nBand: ${connectedNet.bandLabel}\nSignal: ${connectedNet.rssi} dBm\nStatus: Connected",
+                                        isConfirm = true,
+                                        leftSoftLabel = "Disconnect",
+                                        rightSoftLabel = "Back",
+                                        onConfirm = { vm.disconnectWifi() }
+                                    )
+                                )
+                            } else {
+                                vm.openWifiNetworks()
+                            }
+                        }
+                        3 -> vm.openWifiControlPanel()
+                    }
+                }
+            }
+            is S40Screen.WifiNetworks -> {
+                val net = wifiNetworks.getOrNull(selectedIndex.coerceIn(0, (wifiNetworks.size - 1).coerceAtLeast(0)))
+                val openConnectFor: (com.example.nativeos.NokiaNativeBridge.WifiNetworkRecord) -> Unit = { target ->
+                    if (!target.security.requiresPassword) {
+                        vm.connectWifiNetwork(target.ssid, "", target.security)
+                    } else {
+                        vm.showDialog(
+                            S40Dialog(
+                                title = target.ssid,
+                                message = "Enter ${target.security.label} password:",
+                                isInput = true,
+                                isPassword = true,
+                                inputType = com.example.engine.NokiaInputType.PASSWORD,
+                                inputLabel = "Password",
+                                onConfirmText = { pw ->
+                                    vm.connectWifiNetwork(target.ssid, pw, target.security)
+                                }
+                            )
+                        )
+                    }
+                }
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (net != null) {
+                                if (net.connected) {
+                                    add(ContextOption("wifi_disc", "Disconnect") { vm.disconnectWifi() })
+                                } else {
+                                    add(ContextOption("wifi_conn", "Connect") { openConnectFor(net) })
+                                }
+                                add(
+                                    ContextOption("wifi_info", "Network details") {
+                                        vm.showDialog(
+                                            S40Dialog(
+                                                title = net.ssid,
+                                                message = "BSSID: ${net.bssid.ifBlank { "-" }}\nSecurity: ${net.security.label}\nBand: ${net.bandLabel} (${net.freqMhz} MHz)\nSignal: ${net.rssi} dBm\nStatus: ${if (net.connected) "Connected" else if (net.saved) "Saved" else "Available"}"
+                                            )
+                                        )
+                                    }
+                                )
+                                if (net.saved || net.connected) {
+                                    add(
+                                        ContextOption("wifi_forget", "Forget network") {
+                                            vm.forgetWifiNetwork(net.ssid)
+                                        }
+                                    )
+                                }
+                            }
+                            add(ContextOption("wifi_rescan", "Search again") { vm.startWifiScan() })
+                            add(ContextOption("wifi_panel", "Open system Wi-Fi panel") { vm.openWifiControlPanel() })
+                        }
+                    )
+                } else if (net != null) {
+                    if (net.connected) {
+                        vm.disconnectWifi()
+                    } else {
+                        openConnectFor(net)
+                    }
+                } else {
+                    vm.startWifiScan()
+                }
+            }
             is S40Screen.WifiHotspot -> {
+                val hotspotActiveNow = settings.wifiHotspotOn || hotspotLiveInfo.active
                 if (isLeftSoft) {
                     vm.setContextMenu(
                         listOf(
-                            ContextOption("toggle", if (settings.wifiHotspotOn) "Turn hotspot off" else "Turn hotspot on") { vm.toggleWifiHotspot() },
+                            ContextOption("toggle", if (hotspotActiveNow) "Turn hotspot off" else "Turn hotspot on") { vm.toggleWifiHotspot() },
                             ContextOption("sec", "Security: ${settings.wifiHotspotSecurity}") { vm.cycleHotspotSecurity() },
                             ContextOption("ssid", "Edit network name") {
                                 vm.showDialog(S40Dialog("Network name", "Hotspot SSID:", isInput = true, inputLabel = "SSID", inputInitial = settings.wifiHotspotSsid, onConfirmText = {
@@ -1141,11 +1359,12 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                         vm.showToast("Password min. 8 chars")
                                     }
                                 }))
-                            }
+                            },
+                            ContextOption("sys_ap", "System Hotspot & tethering") { vm.openSystemHotspotSettings() }
                         )
                     )
                 } else {
-                    when (selectedIndex.coerceIn(0, 3)) {
+                    when (selectedIndex.coerceIn(0, 4)) {
                         0 -> vm.toggleWifiHotspot()
                         1 -> vm.showDialog(S40Dialog("Network name", "Hotspot SSID:", isInput = true, inputLabel = "SSID", inputInitial = settings.wifiHotspotSsid, onConfirmText = {
                             vm.setSetting("wifi_hotspot_ssid", it)
@@ -1158,6 +1377,22 @@ fun S40DisplayHost(vm: S40ViewModel) {
                             }
                         }))
                         3 -> vm.cycleHotspotSecurity()
+                        4 -> {
+                            if (hotspotLiveInfo.active) {
+                                vm.showDialog(
+                                    S40Dialog(
+                                        title = "Active Hotspot",
+                                        message = "SSID: ${hotspotLiveInfo.liveSsid}\nPassword: ${hotspotLiveInfo.livePassword.ifBlank { "-" }}\nGateway: ${hotspotLiveInfo.gatewayIp}\nClients: ${hotspotLiveInfo.clientCount}",
+                                        isConfirm = true,
+                                        leftSoftLabel = "System sett.",
+                                        rightSoftLabel = "Close",
+                                        onConfirm = { vm.openSystemHotspotSettings() }
+                                    )
+                                )
+                            } else {
+                                vm.openSystemHotspotSettings()
+                            }
+                        }
                     }
                 }
             }
@@ -1743,6 +1978,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                                 add(ContextOption("open", if (FileStorageEngine.isVideoFile(f.name, f.mimeType, f.folder)) "Play video" else "Open") {
                                     vm.openMediaFile(f)
                                 })
+                                add(ContextOption("share", "Share") { vm.shareFile(f) })
                             }
                             val galleryImages = mediaItems.filter {
                                 (it.folder == "Images" || it.folder == "Graphics" || it.mimeType.startsWith("image/")) &&
@@ -2358,6 +2594,7 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         buildList {
                             if (f != null) {
                                 add(ContextOption("open", "Play video") { vm.openMediaFile(f) })
+                                add(ContextOption("share", "Share") { vm.shareFile(f) })
                             }
                             add(ContextOption("cam", "Camera") { vm.navigateTo(S40Screen.CameraApp) })
                             add(ContextOption("files", "Open Files") { vm.navigateTo(S40Screen.FileManagerHome) })
@@ -2583,6 +2820,8 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         buildList {
                             if (b != null) {
                                 add(ContextOption("open", "Open page") { vm.navigateTo(S40Screen.WebBrowserView(b.url)) })
+                                add(ContextOption("share", "Share link") { vm.requestBrowserShareUrl(b.url, b.title.ifBlank { "Bookmark" }) })
+                                add(ContextOption("copy", "Copy link") { vm.requestBrowserCopyUrl(b.url) })
                             }
                             if (s.folder == "Bookmarks") {
                                 add(ContextOption("add", "Add bookmark") { openAddBookmarkDialog() })
@@ -3072,12 +3311,134 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 )
             }
             is S40Screen.BluetoothManager -> {
-                when (selectedIndex.coerceIn(0, 2)) {
-                    0 -> vm.toggleBluetooth()
-                    1 -> vm.toggleBluetoothVisibility()
-                    2 -> vm.showDialog(S40Dialog("Device label", "Local Bluetooth label:", isInput = true, inputLabel = "Name", inputInitial = settings.bluetoothName, onConfirmText = {
-                        vm.setSetting("bluetooth_name", it.ifBlank { settings.modelProfile.displayName })
-                    }))
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        listOf(
+                            ContextOption("bt_pwr", if (settings.bluetoothOn) "Turn Bluetooth off" else "Turn Bluetooth on") { vm.toggleBluetooth() },
+                            ContextOption("bt_scan", if (btScanning) "View found devices" else "Search for devices") {
+                                if (btScanning) vm.navigateTo(S40Screen.BluetoothSearch) else vm.startBluetoothScan()
+                            },
+                            ContextOption("bt_paired", "Paired devices") { vm.openBluetoothPairedDevices() },
+                            ContextOption("bt_vis", if (settings.bluetoothVisible) "Hide visibility" else "Show to all") { vm.toggleBluetoothVisibility() },
+                            ContextOption("bt_name", "Device label") {
+                                vm.showDialog(
+                                    S40Dialog(
+                                        "Device label",
+                                        "Local Bluetooth label:",
+                                        isInput = true,
+                                        inputLabel = "Name",
+                                        inputInitial = settings.bluetoothName,
+                                        onConfirmText = { vm.setBluetoothDeviceName(it) }
+                                    )
+                                )
+                            }
+                        )
+                    )
+                } else {
+                    when (selectedIndex.coerceIn(0, 4)) {
+                        0 -> vm.toggleBluetooth()
+                        1 -> if (btScanning) vm.navigateTo(S40Screen.BluetoothSearch) else vm.startBluetoothScan()
+                        2 -> vm.openBluetoothPairedDevices()
+                        3 -> vm.toggleBluetoothVisibility()
+                        4 -> vm.showDialog(
+                            S40Dialog(
+                                "Device label",
+                                "Local Bluetooth label:",
+                                isInput = true,
+                                inputLabel = "Name",
+                                inputInitial = settings.bluetoothName,
+                                onConfirmText = { vm.setBluetoothDeviceName(it) }
+                            )
+                        )
+                    }
+                }
+            }
+            is S40Screen.BluetoothPaired -> {
+                val pairedList = btDevices.filter { it.paired }
+                val dev = pairedList.getOrNull(selectedIndex.coerceIn(0, (pairedList.size - 1).coerceAtLeast(0)))
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (dev != null) {
+                                if (pendingBluetoothShare != null) {
+                                    add(ContextOption("bt_send", "Send item") { vm.sendShareViaBluetooth(dev.name) })
+                                }
+                                add(
+                                    ContextOption("bt_conn", if (dev.connected) "Disconnect" else "Connect") {
+                                        if (dev.connected) vm.disconnectBluetoothDevice(dev.address)
+                                        else vm.connectBluetoothDevice(dev.address)
+                                    }
+                                )
+                                add(
+                                    ContextOption("bt_info", "Device info") {
+                                        vm.showDialog(
+                                            S40Dialog(
+                                                title = dev.name.ifBlank { "Bluetooth device" },
+                                                message = "Address: ${dev.address}\nType: ${dev.deviceClass.label}\nPaired: Yes\nStatus: ${if (dev.connected) "Connected" else "Disconnected"}"
+                                            )
+                                        )
+                                    }
+                                )
+                                add(
+                                    ContextOption("bt_unpair", "Unpair device") {
+                                        vm.showDialog(
+                                            S40Dialog(
+                                                title = "Unpair device",
+                                                message = "Remove pairing with ${dev.name.ifBlank { dev.address }}?",
+                                                isConfirm = true,
+                                                onConfirm = { vm.unpairBluetoothDevice(dev.address) }
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                            add(ContextOption("bt_search", "Search for devices") { vm.startBluetoothScan() })
+                            add(ContextOption("bt_refresh", "Refresh list") { vm.refreshBluetoothDevices() })
+                        }
+                    )
+                } else if (dev != null) {
+                    if (pendingBluetoothShare != null) {
+                        vm.sendShareViaBluetooth(dev.name)
+                    } else if (dev.connected) {
+                        vm.disconnectBluetoothDevice(dev.address)
+                    } else {
+                        vm.connectBluetoothDevice(dev.address)
+                    }
+                } else {
+                    vm.startBluetoothScan()
+                }
+            }
+            is S40Screen.BluetoothSearch -> {
+                val foundList = btDevices.filter { !it.paired }
+                val dev = foundList.getOrNull(selectedIndex.coerceIn(0, (foundList.size - 1).coerceAtLeast(0)))
+                if (isLeftSoft) {
+                    vm.setContextMenu(
+                        buildList {
+                            if (dev != null) {
+                                add(ContextOption("bt_pair", "Pair") { vm.pairBluetoothDevice(dev.address) })
+                                add(
+                                    ContextOption("bt_info", "Device info") {
+                                        vm.showDialog(
+                                            S40Dialog(
+                                                title = dev.name.ifBlank { "Bluetooth device" },
+                                                message = "Address: ${dev.address}\nType: ${dev.deviceClass.label}\nSignal: ${dev.rssi} dBm\nPaired: No"
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                            add(
+                                ContextOption("bt_scan_toggle", if (btScanning) "Stop searching" else "Search again") {
+                                    if (btScanning) vm.stopBluetoothScan() else vm.startBluetoothScan()
+                                }
+                            )
+                            add(ContextOption("bt_paired", "Paired devices") { vm.openBluetoothPairedDevices() })
+                        }
+                    )
+                } else if (dev != null) {
+                    vm.pairBluetoothDevice(dev.address)
+                } else {
+                    if (btScanning) vm.stopBluetoothScan() else vm.startBluetoothScan()
                 }
             }
             is S40Screen.CallSettings -> {
@@ -3669,6 +4030,14 @@ fun S40DisplayHost(vm: S40ViewModel) {
                         buildList {
                             if (selectedNote != null) {
                                 add(ContextOption("open", "Open") { vm.navigateTo(S40Screen.NoteEdit(selectedNote.id)) })
+                                add(ContextOption("share", "Share") {
+                                    val content = selectedNote.body.ifBlank { selectedNote.title }
+                                    val res = com.example.platform.NokiaShare.shareText(
+                                        content,
+                                        title = selectedNote.title.ifBlank { "Note" }
+                                    )
+                                    if (!res.isSuccess) vm.showToast(res.message)
+                                })
                             }
                             add(ContextOption("new", "New note") { vm.navigateTo(S40Screen.NoteEdit()) })
                             if (selectedNote != null) {
@@ -3892,18 +4261,39 @@ fun S40DisplayHost(vm: S40ViewModel) {
         val cppAppUsedBytes = remember(bootState, screen, files, storageRevision) {
             if (bootState == S40BootState.STANDBY && screen is S40Screen.MemoryStatus) FileStorageEngine.totalUsedBytes(context) else 0L
         }
-        val cppBtOn = remember(bootState, screen, settings.bluetoothOn) {
-            if (bootState == S40BootState.STANDBY && (screen is S40Screen.ConnectivitySettings || screen is S40Screen.BluetoothManager)) {
+        val cppBtOn = remember(bootState, screen, settings.bluetoothOn, btDevices) {
+            if (bootState == S40BootState.STANDBY &&
+                (screen is S40Screen.ConnectivitySettings ||
+                    screen is S40Screen.BluetoothManager ||
+                    screen is S40Screen.BluetoothPaired ||
+                    screen is S40Screen.BluetoothSearch)
+            ) {
                 com.example.engine.S40SystemActions.isDeviceBluetoothOn(context) ?: settings.bluetoothOn
             } else {
                 settings.bluetoothOn
             }
         }
-        val cppWifiLabel = remember(bootState, screen, radioState.hasWifi) {
+        val cppWifiOn = remember(bootState, screen, radioState.hasWifi, wifiNetworks) {
+            if (bootState == S40BootState.STANDBY &&
+                (screen is S40Screen.ConnectivitySettings ||
+                    screen is S40Screen.WifiManager ||
+                    screen is S40Screen.WifiNetworks)
+            ) {
+                com.example.platform.NokiaWifiController.isEnabled(context) ||
+                    (com.example.engine.S40SystemActions.isDeviceWifiEnabled(context) == true) ||
+                    radioState.hasWifi
+            } else {
+                false
+            }
+        }
+        val cppWifiLabel = remember(bootState, screen, radioState.hasWifi, wifiNetworks, cppWifiOn) {
             if (bootState == S40BootState.STANDBY && screen is S40Screen.ConnectivitySettings) {
+                val activeSsid = wifiNetworks.firstOrNull { it.connected }?.ssid
+                    ?: com.example.platform.NokiaWifiController.currentConnectedSsid(context)
                 when {
+                    activeSsid.isNotBlank() -> com.example.ui.components.sanitizeNokiaAscii(activeSsid.take(14))
                     radioState.hasWifi -> "Connected"
-                    com.example.engine.S40SystemActions.isDeviceWifiEnabled(context) == true -> "On"
+                    cppWifiOn -> "On"
                     else -> "Off"
                 }
             } else {
@@ -4031,7 +4421,13 @@ fun S40DisplayHost(vm: S40ViewModel) {
                 contactSearch = contactSearch,
                 profileDraft = profileDraft,
                 btOn = cppBtOn,
+                btDevices = btDevices,
+                btScanning = btScanning,
+                wifiOn = cppWifiOn,
+                wifiNetworks = wifiNetworks,
+                wifiScanning = wifiScanning,
                 wifiLabel = cppWifiLabel,
+                hotspotLiveInfo = hotspotLiveInfo,
                 engineDiag = cppEngineDiag,
                 standbySoftLeft = asciiOrFallback(standbyLeftLabel, "Go to"),
                 standbySoftCenter = if (standbyFocusIdx >= 0) "Open" else asciiOrFallback(strings.menu, "Menu"),

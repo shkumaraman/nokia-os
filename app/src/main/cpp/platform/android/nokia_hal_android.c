@@ -32,6 +32,17 @@ typedef struct AndroidHalState {
     NokiaMailAppMode mail_mode;
     int32_t radio_freq_khz;
     bool radio_muted;
+    bool bt_enabled;
+    bool bt_discoverable;
+    bool bt_scanning;
+    char bt_name[64];
+    bool wifi_enabled;
+    bool wifi_scanning;
+    char wifi_connected_ssid[64];
+    bool hotspot_active;
+    char hotspot_ssid[64];
+    char hotspot_ip[48];
+    int32_t hotspot_clients;
 } AndroidHalState;
 
 static AndroidHalState g_android_hal = {
@@ -41,7 +52,9 @@ static AndroidHalState g_android_hal = {
     false, false, false, 1.0f,
     NOKIA_CAM_FILTER_NORMAL, NOKIA_CAM_WB_AUTO, false, false,
     NOKIA_MAIL_MODE_SMTP,
-    98300, true
+    98300, true,
+    false, false, false, "Nokia 112FE",
+    false, false, "", false, "Nokia-112FE", "192.168.43.1", 0
 };
 
 static int android_disp_init(void* ctx, int32_t* out_w, int32_t* out_h, int32_t* out_dpi) {
@@ -388,6 +401,180 @@ static bool android_radio_set_muted(void* ctx, bool muted) {
     return android_radio_available(ctx);
 }
 
+/* --- 12. Bluetooth HAL (host adapter delegates BluetoothAdapter to Kotlin/Java) --- */
+static bool android_bt_available(void* ctx) {
+    (void)ctx;
+    return true;
+}
+
+static bool android_bt_is_enabled(void* ctx) {
+    (void)ctx;
+    return g_android_hal.bt_enabled;
+}
+
+static bool android_bt_set_enabled(void* ctx, bool enabled) {
+    (void)ctx;
+    g_android_hal.bt_enabled = enabled;
+    if (!enabled) {
+        g_android_hal.bt_discoverable = false;
+        g_android_hal.bt_scanning = false;
+    }
+    return true;
+}
+
+static bool android_bt_set_discoverable(void* ctx, bool discoverable, uint32_t timeout_sec) {
+    (void)ctx; (void)timeout_sec;
+    g_android_hal.bt_discoverable = g_android_hal.bt_enabled && discoverable;
+    return g_android_hal.bt_enabled;
+}
+
+static bool android_bt_set_name(void* ctx, const char* name) {
+    (void)ctx;
+    if (!name || !name[0]) return false;
+    size_t len = strlen(name);
+    if (len >= sizeof(g_android_hal.bt_name)) len = sizeof(g_android_hal.bt_name) - 1u;
+    memcpy(g_android_hal.bt_name, name, len);
+    g_android_hal.bt_name[len] = '\0';
+    return true;
+}
+
+static bool android_bt_start_scan(void* ctx) {
+    (void)ctx;
+    if (!g_android_hal.bt_enabled) return false;
+    g_android_hal.bt_scanning = true;
+    return true;
+}
+
+static void android_bt_stop_scan(void* ctx) {
+    (void)ctx;
+    g_android_hal.bt_scanning = false;
+}
+
+static bool android_bt_is_scanning(void* ctx) {
+    (void)ctx;
+    return g_android_hal.bt_scanning;
+}
+
+static int32_t android_bt_get_devices(void* ctx, NokiaHalBtDevice* out_devices, int32_t max_count) {
+    (void)ctx; (void)out_devices; (void)max_count;
+    return 0; /* Populated via host BluetoothAdapter broadcast/bonded listener */
+}
+
+static bool android_bt_pair(void* ctx, const char* addr) {
+    (void)ctx; (void)addr;
+    return false;
+}
+
+static bool android_bt_unpair(void* ctx, const char* addr) {
+    (void)ctx; (void)addr;
+    return false;
+}
+
+static bool android_bt_connect(void* ctx, const char* addr) {
+    (void)ctx; (void)addr;
+    return false;
+}
+
+static void android_bt_disconnect(void* ctx, const char* addr) {
+    (void)ctx; (void)addr;
+}
+
+static bool android_bt_send_file(void* ctx, const char* addr, const char* file_path) {
+    (void)ctx; (void)addr; (void)file_path;
+    return false;
+}
+
+static bool android_wifi_available(void* ctx) {
+    (void)ctx;
+    return false; /* Handled by host WifiManager via NokiaWifiController */
+}
+
+static bool android_wifi_is_enabled(void* ctx) {
+    (void)ctx;
+    return g_android_hal.wifi_enabled;
+}
+
+static bool android_wifi_set_enabled(void* ctx, bool enabled) {
+    (void)ctx;
+    g_android_hal.wifi_enabled = enabled;
+    if (!enabled) {
+        g_android_hal.wifi_scanning = false;
+        g_android_hal.wifi_connected_ssid[0] = '\0';
+    }
+    return true;
+}
+
+static bool android_wifi_start_scan(void* ctx) {
+    (void)ctx;
+    return false;
+}
+
+static bool android_wifi_is_scanning(void* ctx) {
+    (void)ctx;
+    return g_android_hal.wifi_scanning;
+}
+
+static int32_t android_wifi_get_networks(void* ctx, NokiaHalWifiNetwork* out_networks, int32_t max_count) {
+    (void)ctx; (void)out_networks; (void)max_count;
+    return 0;
+}
+
+static bool android_wifi_get_connected_ssid(void* ctx, char* out_ssid, size_t max_len) {
+    (void)ctx;
+    if (!out_ssid || max_len == 0u || g_android_hal.wifi_connected_ssid[0] == '\0') return false;
+    strncpy(out_ssid, g_android_hal.wifi_connected_ssid, max_len - 1u);
+    out_ssid[max_len - 1u] = '\0';
+    return true;
+}
+
+static bool android_wifi_connect_network(void* ctx, const char* ssid, const char* password, NokiaWifiSecurity security) {
+    (void)ctx; (void)ssid; (void)password; (void)security;
+    return false;
+}
+
+static void android_wifi_disconnect(void* ctx) {
+    (void)ctx;
+    g_android_hal.wifi_connected_ssid[0] = '\0';
+}
+
+static bool android_wifi_forget_network(void* ctx, const char* ssid) {
+    (void)ctx; (void)ssid;
+    return false;
+}
+
+static bool android_hotspot_available(void* ctx) {
+    (void)ctx;
+    return false; /* Handled by host LocalOnlyHotspot / tether panel */
+}
+
+static bool android_hotspot_is_active(void* ctx) {
+    (void)ctx;
+    return g_android_hal.hotspot_active;
+}
+
+static bool android_hotspot_set_enabled(void* ctx, bool enabled, const char* ssid, const char* password, const char* security) {
+    (void)ctx; (void)password; (void)security;
+    g_android_hal.hotspot_active = enabled;
+    if (enabled && ssid && ssid[0] != '\0') {
+        strncpy(g_android_hal.hotspot_ssid, ssid, sizeof(g_android_hal.hotspot_ssid) - 1u);
+        g_android_hal.hotspot_ssid[sizeof(g_android_hal.hotspot_ssid) - 1u] = '\0';
+    }
+    return true;
+}
+
+static int32_t android_hotspot_get_client_count(void* ctx) {
+    (void)ctx;
+    return g_android_hal.hotspot_clients;
+}
+
+static bool android_hotspot_get_ip_address(void* ctx, char* out_ip, size_t max_len) {
+    (void)ctx;
+    if (!out_ip || max_len == 0u || !g_android_hal.hotspot_active) return false;
+    strncpy(out_ip, g_android_hal.hotspot_ip, max_len - 1u);
+    out_ip[max_len - 1u] = '\0';
+    return true;
+}
+
 NokiaHalDevice nokia_hal_create_platform_device(void) {
     NokiaHalDevice dev;
     memset(&dev, 0, sizeof(dev));
@@ -466,5 +653,37 @@ NokiaHalDevice nokia_hal_create_platform_device(void) {
     dev.radio.seek = android_radio_seek;
     dev.radio.get_signal_rssi = android_radio_signal;
     dev.radio.set_muted = android_radio_set_muted;
+
+    dev.bluetooth.is_available = android_bt_available;
+    dev.bluetooth.is_enabled = android_bt_is_enabled;
+    dev.bluetooth.set_enabled = android_bt_set_enabled;
+    dev.bluetooth.set_discoverable = android_bt_set_discoverable;
+    dev.bluetooth.set_name = android_bt_set_name;
+    dev.bluetooth.start_scan = android_bt_start_scan;
+    dev.bluetooth.stop_scan = android_bt_stop_scan;
+    dev.bluetooth.is_scanning = android_bt_is_scanning;
+    dev.bluetooth.get_devices = android_bt_get_devices;
+    dev.bluetooth.pair_device = android_bt_pair;
+    dev.bluetooth.unpair_device = android_bt_unpair;
+    dev.bluetooth.connect_device = android_bt_connect;
+    dev.bluetooth.disconnect_device = android_bt_disconnect;
+    dev.bluetooth.send_file = android_bt_send_file;
+
+    dev.wifi.is_available = android_wifi_available;
+    dev.wifi.is_enabled = android_wifi_is_enabled;
+    dev.wifi.set_enabled = android_wifi_set_enabled;
+    dev.wifi.start_scan = android_wifi_start_scan;
+    dev.wifi.is_scanning = android_wifi_is_scanning;
+    dev.wifi.get_networks = android_wifi_get_networks;
+    dev.wifi.get_connected_ssid = android_wifi_get_connected_ssid;
+    dev.wifi.connect_network = android_wifi_connect_network;
+    dev.wifi.disconnect = android_wifi_disconnect;
+    dev.wifi.forget_network = android_wifi_forget_network;
+
+    dev.hotspot.is_available = android_hotspot_available;
+    dev.hotspot.is_active = android_hotspot_is_active;
+    dev.hotspot.set_enabled = android_hotspot_set_enabled;
+    dev.hotspot.get_client_count = android_hotspot_get_client_count;
+    dev.hotspot.get_ip_address = android_hotspot_get_ip_address;
     return dev;
 }

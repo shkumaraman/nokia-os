@@ -394,6 +394,71 @@ public:
     [[nodiscard]] static std::string connCycleHotspotSecurity(const std::string& current);
     [[nodiscard]] static std::string connNormalizeUsbMode(const std::string& rawMode);
 
+    // Bluetooth scan, pair, connect, OBEX file send & HAL delegation
+    [[nodiscard]] static bool btIsValidAddress(const std::string& raw) noexcept;
+    [[nodiscard]] static std::string btNormalizeAddress(const std::string& raw);
+    void btSetScanning(bool scanning, const std::string& error = "");
+    [[nodiscard]] bool btIsScanning() const;
+    [[nodiscard]] std::string btLastError() const;
+    bool btUpsertDevice(const NokiaBtDeviceInfo& dev);
+    void btReplaceDevices(const std::vector<NokiaBtDeviceInfo>& devices);
+    bool btRemoveDevice(const std::string& rawAddress);
+    void btClearScanResults();
+    [[nodiscard]] std::vector<NokiaBtDeviceInfo> btPairedDevices() const;
+    [[nodiscard]] std::vector<NokiaBtDeviceInfo> btDiscoveredDevices() const;
+    [[nodiscard]] std::vector<NokiaBtDeviceInfo> btAllDevices() const;
+    [[nodiscard]] bool btFindDevice(const std::string& rawAddress, NokiaBtDeviceInfo& out) const;
+    bool btMarkPaired(const std::string& rawAddress, bool paired);
+    bool btMarkConnected(const std::string& rawAddress, bool connected);
+    [[nodiscard]] bool btHwAvailable() const;
+    [[nodiscard]] bool btHwEnabled() const;
+    bool btHwSetEnabled(bool enabled);
+    bool btHwSetDiscoverable(bool discoverable, uint32_t timeoutSec = 120u);
+    bool btHwSetName(const std::string& name);
+    bool btHwStartScan();
+    void btHwStopScan();
+    [[nodiscard]] bool btHwIsScanning() const;
+    int32_t btHwSyncDevicesFromHal();
+    bool btHwPair(const std::string& rawAddress);
+    bool btHwUnpair(const std::string& rawAddress);
+    bool btHwConnect(const std::string& rawAddress);
+    void btHwDisconnect(const std::string& rawAddress);
+    bool btHwSendFile(const std::string& rawAddress, const std::string& filePath);
+
+    // Wi-Fi (WLAN) & Hotspot OS Service + HAL delegation
+    [[nodiscard]] static bool wifiIsValidSsid(const std::string& raw);
+    [[nodiscard]] static std::string wifiNormalizeSsid(const std::string& raw);
+    [[nodiscard]] static std::string wifiSecurityLabel(NokiaWifiSecType sec);
+    void wifiSetScanning(bool scanning, const std::string& error = "");
+    [[nodiscard]] bool wifiIsScanning() const;
+    [[nodiscard]] std::string wifiLastError() const;
+    bool wifiUpsertNetwork(const NokiaWifiNetworkInfo& net);
+    void wifiReplaceNetworks(const std::vector<NokiaWifiNetworkInfo>& networks);
+    void wifiClearScanResults();
+    [[nodiscard]] std::vector<NokiaWifiNetworkInfo> wifiAllNetworks() const;
+    [[nodiscard]] bool wifiFindNetwork(const std::string& rawSsid, NokiaWifiNetworkInfo& out) const;
+    bool wifiMarkConnected(const std::string& rawSsid, bool connected);
+    bool wifiForgetNetwork(const std::string& rawSsid);
+    [[nodiscard]] std::string wifiConnectedSsid() const;
+    [[nodiscard]] bool wifiHwAvailable() const;
+    [[nodiscard]] bool wifiHwEnabled() const;
+    bool wifiHwSetEnabled(bool enabled);
+    bool wifiHwStartScan();
+    [[nodiscard]] bool wifiHwIsScanning() const;
+    int32_t wifiHwSyncNetworksFromHal();
+    bool wifiHwConnect(const std::string& ssid, const std::string& password, NokiaWifiSecType security);
+    void wifiHwDisconnect();
+    bool wifiHwForget(const std::string& ssid);
+
+    void hotspotSyncTelemetry(int32_t clientCount, const std::string& gatewayIp, const std::string& error = "");
+    [[nodiscard]] int32_t hotspotClientCount() const;
+    [[nodiscard]] std::string hotspotGatewayIp() const;
+    [[nodiscard]] std::string hotspotLastError() const;
+    [[nodiscard]] bool hotspotHwAvailable() const;
+    [[nodiscard]] bool hotspotHwActive() const;
+    bool hotspotHwSetEnabled(bool enabled, const std::string& ssid, const std::string& password, const std::string& security);
+    void hotspotHwSyncFromHal();
+
     // Settings OS Service delegation (Language, 12h/24h Time, APN, Dual SIM)
     void settingsSyncState(const NokiaSettingsState& state);
     [[nodiscard]] NokiaSettingsState settingsState() const;

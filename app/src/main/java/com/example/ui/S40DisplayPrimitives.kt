@@ -2497,6 +2497,17 @@ fun S40ShareSheetOverlay(
                                 com.example.platform.ShareTarget.COPY -> Icons.Filled.ContentCopy
                                 com.example.platform.ShareTarget.BLUETOOTH -> Icons.Filled.Bluetooth
                             }
+                            val dynamicSubtitle = when (target) {
+                                com.example.platform.ShareTarget.MESSAGE_SMS ->
+                                    if (request.filePath.isNotBlank()) "Send file via MMS" else target.subtitle
+                                com.example.platform.ShareTarget.COPY -> when {
+                                    request.url.isNotBlank() -> "Copy link to clipboard"
+                                    request.text.isNotBlank() -> "Copy text to clipboard"
+                                    request.isFileShare -> "Copy file path / name"
+                                    else -> target.subtitle
+                                }
+                                else -> target.subtitle
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2524,7 +2535,7 @@ fun S40ShareSheetOverlay(
                                         maxLines = 1
                                     )
                                     Text(
-                                        text = target.subtitle,
+                                        text = dynamicSubtitle,
                                         fontSize = 10.sp,
                                         color = if (selected) Color.White.copy(alpha = 0.84f) else theme.textSecondary,
                                         maxLines = 1

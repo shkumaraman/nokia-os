@@ -2226,6 +2226,318 @@ Java_com_example_nativeos_NokiaNativeBridge_nativeConnNormalizeUsbMode(
     return toJString(env, out);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtIsValidAddress(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address
+) {
+    return nokia::NokiaOsCore::btIsValidAddress(fromJString(env, address)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtNormalizeAddress(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address
+) {
+    return toJString(env, nokia::NokiaOsCore::btNormalizeAddress(fromJString(env, address)));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtSetScanning(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jboolean scanning,
+    jstring errorText
+) {
+    osCore().btSetScanning(scanning == JNI_TRUE, fromJString(env, errorText));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtIsScanning(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().btIsScanning() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtLastError(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().btLastError());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtUpsertDevice(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address,
+    jstring name,
+    jint rssi,
+    jint devClass,
+    jboolean paired,
+    jboolean connected
+) {
+    nokia::NokiaBtDeviceInfo dev{};
+    dev.address = fromJString(env, address);
+    dev.name = fromJString(env, name);
+    dev.rssi = static_cast<int32_t>(rssi);
+    dev.deviceClass = static_cast<nokia::NokiaBtDevClass>(devClass);
+    dev.paired = paired == JNI_TRUE;
+    dev.connected = connected == JNI_TRUE;
+    return osCore().btUpsertDevice(dev) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtRemoveDevice(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address
+) {
+    return osCore().btRemoveDevice(fromJString(env, address)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtClearScanResults(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().btClearScanResults();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtMarkPaired(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address,
+    jboolean paired
+) {
+    return osCore().btMarkPaired(fromJString(env, address), paired == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtMarkConnected(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring address,
+    jboolean connected
+) {
+    return osCore().btMarkConnected(fromJString(env, address), connected == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeBtGetDevicesPacked(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint filterMode
+) {
+    std::vector<nokia::NokiaBtDeviceInfo> list;
+    if (filterMode == 1) {
+        list = osCore().btPairedDevices();
+    } else if (filterMode == 2) {
+        list = osCore().btDiscoveredDevices();
+    } else {
+        list = osCore().btAllDevices();
+    }
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            std::string cleanName = list[i].name;
+            for (char& c : cleanName) {
+                if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+            }
+            const std::string packed =
+                list[i].address + "\t" +
+                cleanName + "\t" +
+                std::to_string(list[i].rssi) + "\t" +
+                std::to_string(static_cast<int32_t>(list[i].deviceClass)) + "\t" +
+                (list[i].paired ? "1" : "0") + "\t" +
+                (list[i].connected ? "1" : "0");
+            jstring s = toJString(env, packed);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiIsValidSsid(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring ssid
+) {
+    return nokia::NokiaOsCore::wifiIsValidSsid(fromJString(env, ssid)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiNormalizeSsid(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring ssid
+) {
+    return toJString(env, nokia::NokiaOsCore::wifiNormalizeSsid(fromJString(env, ssid)));
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiSetScanning(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jboolean scanning,
+    jstring errorText
+) {
+    osCore().wifiSetScanning(scanning == JNI_TRUE, fromJString(env, errorText));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiIsScanning(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return osCore().wifiIsScanning() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiLastError(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().wifiLastError());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiUpsertNetwork(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring ssid,
+    jstring bssid,
+    jint rssi,
+    jint freqMhz,
+    jint security,
+    jboolean saved,
+    jboolean connected
+) {
+    nokia::NokiaWifiNetworkInfo net{};
+    net.ssid = fromJString(env, ssid);
+    net.bssid = fromJString(env, bssid);
+    net.rssi = static_cast<int32_t>(rssi);
+    net.freqMhz = static_cast<int32_t>(freqMhz);
+    net.security = static_cast<nokia::NokiaWifiSecType>(security);
+    net.saved = saved == JNI_TRUE;
+    net.connected = connected == JNI_TRUE;
+    return osCore().wifiUpsertNetwork(net) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiClearScanResults(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    osCore().wifiClearScanResults();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiMarkConnected(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring ssid,
+    jboolean connected
+) {
+    return osCore().wifiMarkConnected(fromJString(env, ssid), connected == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiForgetNetwork(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring ssid
+) {
+    return osCore().wifiForgetNetwork(fromJString(env, ssid)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiConnectedSsid(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().wifiConnectedSsid());
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeWifiGetNetworksPacked(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto list = osCore().wifiAllNetworks();
+    jclass strCls = env->FindClass("java/lang/String");
+    if (strCls == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(list.size()), strCls, nullptr);
+    if (arr != nullptr) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            std::string cleanSsid = list[i].ssid;
+            for (char& c : cleanSsid) {
+                if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+            }
+            const std::string packed =
+                cleanSsid + "\t" +
+                list[i].bssid + "\t" +
+                std::to_string(list[i].rssi) + "\t" +
+                std::to_string(list[i].freqMhz) + "\t" +
+                std::to_string(static_cast<int32_t>(list[i].security)) + "\t" +
+                (list[i].saved ? "1" : "0") + "\t" +
+                (list[i].connected ? "1" : "0");
+            jstring s = toJString(env, packed);
+            env->SetObjectArrayElement(arr, static_cast<jsize>(i), s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHotspotSyncTelemetry(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jint clientCount,
+    jstring gatewayIp,
+    jstring errorText
+) {
+    osCore().hotspotSyncTelemetry(
+        static_cast<int32_t>(clientCount),
+        fromJString(env, gatewayIp),
+        fromJString(env, errorText)
+    );
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHotspotClientCount(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    return static_cast<jint>(osCore().hotspotClientCount());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHotspotGatewayIp(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().hotspotGatewayIp());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativeos_NokiaNativeBridge_nativeHotspotLastError(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    return toJString(env, osCore().hotspotLastError());
+}
+
 // ============================================================================
 // Pure C++20 Nokia S40 OS Settings Service JNI Bridge
 // ============================================================================

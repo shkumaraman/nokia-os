@@ -11,9 +11,9 @@ constexpr const char* kStandbyRoute = "standby";
 constexpr const char* kMainMenuRoute = "main_menu";
 constexpr const char* kSettingsHomeRoute = "settings_home";
 
-// Matches StandbyAndMenuScreens.kt buildMainMenuItems() order (18 base + optional SIM services)
-constexpr int32_t kDefaultMainMenuVisibleCount = 18;
-constexpr const char* kMainMenuRoutes[19] = {
+// Matches StandbyAndMenuScreens.kt buildMainMenuItems() order (19 base + optional SIM services)
+constexpr int32_t kDefaultMainMenuVisibleCount = 19;
+constexpr const char* kMainMenuRoutes[20] = {
     "messaging_home",
     "mail_home",
     "contacts_list",
@@ -32,6 +32,7 @@ constexpr const char* kMainMenuRoutes[19] = {
     "music_player",
     "fm_radio",
     "voice_recorder",
+    "notes_list",
     "sim_services"
 };
 
@@ -848,7 +849,11 @@ NokiaUiScreenId NokiaUiEngine::classifyRoute(const std::string& routeKey) {
     if (routeKey == "sim_services") return NokiaUiScreenId::SIM_SERVICES;
     if (routeKey == "tone_picker") return NokiaUiScreenId::TONE_PICKER;
     if (routeKey == "bluetooth_manager") return NokiaUiScreenId::BLUETOOTH_MANAGER;
+    if (routeKey == "bluetooth_paired") return NokiaUiScreenId::BLUETOOTH_PAIRED;
+    if (routeKey == "bluetooth_search") return NokiaUiScreenId::BLUETOOTH_SEARCH;
     if (routeKey == "wifi_hotspot") return NokiaUiScreenId::WIFI_HOTSPOT;
+    if (routeKey == "wifi_manager") return NokiaUiScreenId::WIFI_MANAGER;
+    if (routeKey == "wifi_networks") return NokiaUiScreenId::WIFI_NETWORKS;
     if (routeKey == "call_divert_settings") return NokiaUiScreenId::CALL_DIVERT_SETTINGS;
     if (routeKey == "call_barring_settings") return NokiaUiScreenId::CALL_BARRING_SETTINGS;
     if (routeKey == "access_codes_settings") return NokiaUiScreenId::ACCESS_CODES_SETTINGS;
@@ -1074,6 +1079,10 @@ NokiaUiSoftkeys NokiaUiEngine::defaultSoftkeysFor(NokiaUiScreenId screenId) {
             return {"Select", "Change", "Back"};
         case NokiaUiScreenId::WIFI_HOTSPOT:
             return {"Options", "Open", "Back"};
+        case NokiaUiScreenId::WIFI_MANAGER:
+            return {"Options", "Select", "Back"};
+        case NokiaUiScreenId::WIFI_NETWORKS:
+            return {"Options", "Connect", "Back"};
         default:
             return {"Select", "Select", "Back"};
     }

@@ -19,9 +19,15 @@
 #include "../core/NokiaGpos.hpp"
 #include "../hal/nokia_platform_services.h"
 
+#include <algorithm>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -45,6 +51,12 @@ struct VirtualDisplayState {
     bool camFlash = false;
     int32_t camPhotos = 0;
     int32_t camVideos = 0;
+    bool btEnabled = false;
+    bool btScanning = false;
+    bool btDiscoverable = false;
+    std::string btName = "Nokia 112FE";
+    std::string btLastSentPath;
+    std::vector<NokiaHalBtDevice> btDevices;
 };
 
 int vdispInit(void* ctx, int32_t* outW, int32_t* outH, int32_t* outDpi) {
@@ -121,7 +133,93 @@ void vcamWb(void* ctx, NokiaCameraWhiteBalance wb) { static_cast<VirtualDisplayS
 void vcamNight(void* ctx, bool n) { static_cast<VirtualDisplayState*>(ctx)->camNight = n; }
 void vcamFlash(void* ctx, bool f) { static_cast<VirtualDisplayState*>(ctx)->camFlash = f; }
 
-NokiaHalDevice makeVirtualHal(VirtualDisplayState& state, bool withCamera = false) {
+bool vbtAvail(void*) { return true; }
+bool vbtEnabled(void* ctx) { return static_cast<VirtualDisplayState*>(ctx)->btEnabled; }
+bool vbtSetEnabled(void* ctx, bool en) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    st->btEnabled = en;
+    if (!en) {
+        st->btScanning = false;
+        for (auto& d : st->btDevices) d.connected = false;
+    }
+    return true;
+}
+bool vbtDiscoverable(void* ctx, bool disc, uint32_t) {
+    static_cast<VirtualDisplayState*>(ctx)->btDiscoverable = disc;
+    return true;
+}
+bool vbtSetName(void* ctx, const char* name) {
+    if (!name || !name[0]) return false;
+    static_cast<VirtualDisplayState*>(ctx)->btName = name;
+    return true;
+}
+bool vbtStartScan(void* ctx) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!st->btEnabled) return false;
+    st->btScanning = true;
+    return true;
+}
+void vbtStopScan(void* ctx) { static_cast<VirtualDisplayState*>(ctx)->btScanning = false; }
+bool vbtIsScanning(void* ctx) { return static_cast<VirtualDisplayState*>(ctx)->btScanning; }
+int32_t vbtGetDevices(void* ctx, NokiaHalBtDevice* outDevices, int32_t maxCount) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!outDevices || maxCount <= 0) return 0;
+    int32_t n = 0;
+    for (const auto& d : st->btDevices) {
+        if (n >= maxCount) break;
+        outDevices[n++] = d;
+    }
+    return n;
+}
+bool vbtPair(void* ctx, const char* addr) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!addr) return false;
+    for (auto& d : st->btDevices) {
+        if (std::strcmp(d.addr, addr) == 0) {
+            d.paired = true;
+            return true;
+        }
+    }
+    return false;
+}
+bool vbtUnpair(void* ctx, const char* addr) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!addr) return false;
+    for (auto& d : st->btDevices) {
+        if (std::strcmp(d.addr, addr) == 0) {
+            d.paired = false;
+            d.connected = false;
+            return true;
+        }
+    }
+    return false;
+}
+bool vbtConnect(void* ctx, const char* addr) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!addr || !st->btEnabled) return false;
+    for (auto& d : st->btDevices) {
+        if (std::strcmp(d.addr, addr) == 0 && d.paired) {
+            d.connected = true;
+            return true;
+        }
+    }
+    return false;
+}
+void vbtDisconnect(void* ctx, const char* addr) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!addr) return;
+    for (auto& d : st->btDevices) {
+        if (std::strcmp(d.addr, addr) == 0) d.connected = false;
+    }
+}
+bool vbtSendFile(void* ctx, const char* addr, const char* path) {
+    auto* st = static_cast<VirtualDisplayState*>(ctx);
+    if (!addr || !path || !path[0] || !st->btEnabled) return false;
+    st->btLastSentPath = path;
+    return true;
+}
+
+NokiaHalDevice makeVirtualHal(VirtualDisplayState& state, bool withCamera = false, bool withBluetooth = false) {
     NokiaHalDevice dev{};
     dev.backend_name = "Virtual-Linux-Test-HAL";
     dev.user_ctx = &state;
@@ -143,6 +241,22 @@ NokiaHalDevice makeVirtualHal(VirtualDisplayState& state, bool withCamera = fals
         dev.camera.set_white_balance = vcamWb;
         dev.camera.set_night_mode = vcamNight;
         dev.camera.set_flash = vcamFlash;
+    }
+    if (withBluetooth) {
+        dev.bluetooth.is_available = vbtAvail;
+        dev.bluetooth.is_enabled = vbtEnabled;
+        dev.bluetooth.set_enabled = vbtSetEnabled;
+        dev.bluetooth.set_discoverable = vbtDiscoverable;
+        dev.bluetooth.set_name = vbtSetName;
+        dev.bluetooth.start_scan = vbtStartScan;
+        dev.bluetooth.stop_scan = vbtStopScan;
+        dev.bluetooth.is_scanning = vbtIsScanning;
+        dev.bluetooth.get_devices = vbtGetDevices;
+        dev.bluetooth.pair_device = vbtPair;
+        dev.bluetooth.unpair_device = vbtUnpair;
+        dev.bluetooth.connect_device = vbtConnect;
+        dev.bluetooth.disconnect_device = vbtDisconnect;
+        dev.bluetooth.send_file = vbtSendFile;
     }
     return dev;
 }
@@ -1527,6 +1641,184 @@ int main() {
         std::vector<uint32_t> fbSmall(static_cast<size_t>(240 * 320), 0xFF000000u);
         assert(core.uiRenderFramebuffer(fbSmall.data(), 240, 240, 320, radioSt));
         assert(core.uiRenderFramebuffer(fbSmall.data(), 240, 240, 320, musicSt));
+    }
+
+    // 12. Bluetooth HAL, MAC validation, registry eviction & Flight-mode reset
+    {
+        assert(nokia::NokiaOsCore::btIsValidAddress("aa:bb:cc:11:22:33"));
+        assert(!nokia::NokiaOsCore::btIsValidAddress("AA:BB:CC:11:22"));
+        assert(!nokia::NokiaOsCore::btIsValidAddress("GG:BB:CC:11:22:33"));
+        assert(nokia::NokiaOsCore::btNormalizeAddress("  aa:bb:cc:11:22:33 ") == "AA:BB:CC:11:22:33");
+
+        VirtualDisplayState btState;
+        NokiaHalBtDevice headset{};
+        std::snprintf(headset.addr, sizeof(headset.addr), "AA:BB:CC:00:00:01");
+        std::snprintf(headset.name, sizeof(headset.name), "Nokia BH-105");
+        headset.rssi = -52;
+        headset.dev_class = NOKIA_BT_DEV_AUDIO;
+        headset.paired = false;
+        headset.connected = false;
+        btState.btDevices.push_back(headset);
+
+        NokiaHalBtDevice phone{};
+        std::snprintf(phone.addr, sizeof(phone.addr), "AA:BB:CC:00:00:02");
+        std::snprintf(phone.name, sizeof(phone.name), "Redmi Phone");
+        phone.rssi = -78;
+        phone.dev_class = NOKIA_BT_DEV_PHONE;
+        phone.paired = false;
+        phone.connected = false;
+        btState.btDevices.push_back(phone);
+
+        nokia::NokiaOsCore btCore(makeVirtualHal(btState, false, true));
+        btCore.initialize(240, 320, 160);
+        assert(btCore.btHwAvailable());
+        assert(!btCore.btHwEnabled());
+        assert(!btCore.btHwStartScan()); // Cannot scan when BT disabled
+
+        assert(btCore.btHwSetEnabled(true));
+        assert(btCore.btHwEnabled());
+        assert(btCore.btHwSetName("Nokia 112FE Lab"));
+        assert(btState.btName == "Nokia 112FE Lab");
+        assert(btCore.btHwSetDiscoverable(true, 120u));
+        assert(btState.btDiscoverable);
+
+        assert(btCore.btHwStartScan());
+        assert(btCore.btHwIsScanning());
+        assert(btCore.btIsScanning());
+        const int32_t synced = btCore.btHwSyncDevicesFromHal();
+        assert(synced == 2);
+        assert(btCore.btDiscoveredDevices().size() == 2u);
+        assert(btCore.btDiscoveredDevices()[0].address == "AA:BB:CC:00:00:01"); // Stronger RSSI first
+
+        assert(btCore.btHwPair("aa:bb:cc:00:00:01"));
+        assert(btCore.btPairedDevices().size() == 1u);
+        assert(btCore.btDiscoveredDevices().size() == 1u);
+        assert(!btCore.btHwIsScanning()); // Pairing stops inquiry scan
+
+        assert(btCore.btHwConnect("AA:BB:CC:00:00:01"));
+        nokia::NokiaBtDeviceInfo foundDev;
+        assert(btCore.btFindDevice("AA:BB:CC:00:00:01", foundDev));
+        assert(foundDev.paired && foundDev.connected);
+
+        assert(btCore.btHwSendFile("AA:BB:CC:00:00:02", "/tmp/nokia_clip.jpg"));
+        assert(btState.btLastSentPath == "/tmp/nokia_clip.jpg");
+
+        // Flight mode clears scanning + connected while keeping paired list
+        nokia::NokiaConnectivityState cs = btCore.connState();
+        cs.bluetoothOn = true;
+        cs.flightMode = true;
+        btCore.connSyncState(cs);
+        assert(!btCore.btIsScanning());
+        assert(btCore.btFindDevice("AA:BB:CC:00:00:01", foundDev));
+        assert(foundDev.paired && !foundDev.connected);
+
+        // Unpair removes paired status cleanly
+        assert(btCore.btHwUnpair("AA:BB:CC:00:00:01"));
+        assert(btCore.btPairedDevices().empty());
+
+        // 64-entry registry cap evicts unpaired device before hitting cap
+        btCore.btClearScanResults();
+        nokia::NokiaBtDeviceInfo pinned{};
+        pinned.address = "11:22:33:44:55:00";
+        pinned.name = "Pinned Headset";
+        pinned.paired = true;
+        assert(btCore.btUpsertDevice(pinned));
+        for (int i = 1; i <= 70; ++i) {
+            nokia::NokiaBtDeviceInfo d{};
+            char buf[24];
+            std::snprintf(buf, sizeof(buf), "00:11:22:33:%02X:%02X", (i >> 8) & 0xFF, i & 0xFF);
+            d.address = buf;
+            d.name = "Scan Dev";
+            d.rssi = -90 + (i % 40);
+            d.paired = false;
+            assert(btCore.btUpsertDevice(d));
+        }
+        assert(btCore.btAllDevices().size() == 64u);
+        assert(btCore.btPairedDevices().size() == 1u);
+        btCore.shutdownCleanly();
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. Wi-Fi (WLAN) & Hotspot Service Validation, Sorting, Eviction & Policy
+    // -------------------------------------------------------------------------
+    {
+        nokia::NokiaOsCore wifiCore;
+        wifiCore.initialize(240, 320, 160);
+
+        // SSID validation & normalization
+        assert(!nokia::NokiaOsCore::wifiIsValidSsid(""));
+        assert(!nokia::NokiaOsCore::wifiIsValidSsid("   "));
+        assert(!nokia::NokiaOsCore::wifiIsValidSsid(std::string(33, 'W')));
+        assert(nokia::NokiaOsCore::wifiIsValidSsid("Nokia-5G"));
+        assert(nokia::NokiaOsCore::wifiNormalizeSsid("  Nokia-5G  ") == "Nokia-5G");
+
+        // Sorting: connected -> saved -> stronger RSSI -> alphabetical SSID
+        nokia::NokiaWifiNetworkInfo openWeak{};
+        openWeak.ssid = "CafeWifi";
+        openWeak.rssi = -78;
+        openWeak.security = nokia::NokiaWifiSecType::OPEN;
+        assert(wifiCore.wifiUpsertNetwork(openWeak));
+
+        nokia::NokiaWifiNetworkInfo savedMid{};
+        savedMid.ssid = "Office-WLAN";
+        savedMid.rssi = -65;
+        savedMid.security = nokia::NokiaWifiSecType::WPA2_PSK;
+        savedMid.saved = true;
+        assert(wifiCore.wifiUpsertNetwork(savedMid));
+
+        nokia::NokiaWifiNetworkInfo openStrong{};
+        openStrong.ssid = "GuestWifi";
+        openStrong.rssi = -45;
+        openStrong.security = nokia::NokiaWifiSecType::WPA3_SAE;
+        assert(wifiCore.wifiUpsertNetwork(openStrong));
+
+        auto nets = wifiCore.wifiAllNetworks();
+        assert(nets.size() == 3u);
+        assert(nets[0].ssid == "Office-WLAN");
+        assert(nets[1].ssid == "GuestWifi");
+        assert(nets[2].ssid == "CafeWifi");
+
+        // Mark connected moves network to index 0 and sets wifiConnected
+        assert(wifiCore.wifiMarkConnected("CafeWifi", true));
+        assert(wifiCore.wifiConnectedSsid() == "CafeWifi");
+        nets = wifiCore.wifiAllNetworks();
+        assert(nets[0].ssid == "CafeWifi" && nets[0].connected && nets[0].saved);
+        assert(wifiCore.connState().wifiConnected);
+
+        // Hotspot telemetry sync
+        wifiCore.hotspotSyncTelemetry(2, "192.168.43.1", "");
+        assert(wifiCore.hotspotClientCount() == 2);
+        assert(wifiCore.hotspotGatewayIp() == "192.168.43.1");
+
+        // Flight mode automatically clears active Wi-Fi association, scan results, & hotspot telemetry
+        nokia::NokiaConnectivityState st = wifiCore.connState();
+        st.flightMode = true;
+        st.wifiEnabled = true;
+        st.hotspotOn = true;
+        wifiCore.connSyncState(st);
+        assert(!wifiCore.connState().wifiEnabled);
+        assert(!wifiCore.connState().wifiConnected);
+        assert(!wifiCore.connState().hotspotOn);
+        assert(wifiCore.wifiConnectedSsid().empty());
+        assert(wifiCore.hotspotClientCount() == 0);
+        assert(wifiCore.hotspotGatewayIp().empty());
+
+        // Clear transient scan results preserves saved network, respects 64-entry cap
+        st.flightMode = false;
+        st.wifiEnabled = true;
+        wifiCore.connSyncState(st);
+        wifiCore.wifiClearScanResults();
+        for (int i = 1; i <= 70; ++i) {
+            nokia::NokiaWifiNetworkInfo w{};
+            w.ssid = "WLAN_" + std::to_string(i);
+            w.rssi = -85 + (i % 35);
+            w.security = nokia::NokiaWifiSecType::WPA2_PSK;
+            assert(wifiCore.wifiUpsertNetwork(w));
+        }
+        assert(wifiCore.wifiAllNetworks().size() == 64u);
+        assert(wifiCore.wifiForgetNetwork("CafeWifi"));
+
+        wifiCore.shutdownCleanly();
     }
 
     core.shutdownCleanly();

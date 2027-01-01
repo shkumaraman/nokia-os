@@ -4,6 +4,9 @@
 #include "../browser/include/NokiaBrowserFocus.hpp"
 #include "../browser/include/NokiaBrowserInput.hpp"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <iostream>
 #include <memory>

@@ -405,6 +405,61 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     )
     val radioState: StateFlow<com.example.engine.DeviceRadioState> = _radioState.asStateFlow()
 
+    enum class BtUiActionKind {
+        REQUEST_PERMISSIONS,
+        REQUEST_ENABLE,
+        REQUEST_DISCOVERABLE,
+        OPEN_SYSTEM_SETTINGS
+    }
+
+    data class BtUiAction(
+        val id: Long,
+        val kind: BtUiActionKind,
+        val durationSec: Int = 120
+    )
+
+    private val _btDevices = MutableStateFlow<List<NokiaNativeBridge.BtDeviceRecord>>(emptyList())
+    val btDevices: StateFlow<List<NokiaNativeBridge.BtDeviceRecord>> = _btDevices.asStateFlow()
+
+    private val _btScanning = MutableStateFlow(false)
+    val btScanning: StateFlow<Boolean> = _btScanning.asStateFlow()
+
+    private val _pendingBluetoothShare = MutableStateFlow<com.example.platform.ShareRequest?>(null)
+    val pendingBluetoothShare: StateFlow<com.example.platform.ShareRequest?> = _pendingBluetoothShare.asStateFlow()
+
+    private val _btUiAction = MutableStateFlow<BtUiAction?>(null)
+    val btUiAction: StateFlow<BtUiAction?> = _btUiAction.asStateFlow()
+
+    private var pendingBtActionAfterPermission: String? = null
+    private var btActionSeq: Long = 1L
+
+    enum class WifiUiActionKind {
+        REQUEST_PERMISSIONS,
+        OPEN_SYSTEM_PANEL,
+        OPEN_HOTSPOT_SETTINGS
+    }
+
+    data class WifiUiAction(
+        val id: Long,
+        val kind: WifiUiActionKind
+    )
+
+    private val _wifiNetworks = MutableStateFlow<List<NokiaNativeBridge.WifiNetworkRecord>>(emptyList())
+    val wifiNetworks: StateFlow<List<NokiaNativeBridge.WifiNetworkRecord>> = _wifiNetworks.asStateFlow()
+
+    private val _wifiScanning = MutableStateFlow(false)
+    val wifiScanning: StateFlow<Boolean> = _wifiScanning.asStateFlow()
+
+    private val _wifiUiAction = MutableStateFlow<WifiUiAction?>(null)
+    val wifiUiAction: StateFlow<WifiUiAction?> = _wifiUiAction.asStateFlow()
+
+    private val _hotspotLiveInfo = MutableStateFlow(com.example.platform.HotspotLiveInfo())
+    val hotspotLiveInfo: StateFlow<com.example.platform.HotspotLiveInfo> = _hotspotLiveInfo.asStateFlow()
+
+    private var pendingWifiActionAfterPermission: String? = null
+    private var wifiActionSeq: Long = 1L
+    private var hotspotOperationSeq: Long = 0L
+
     private val _stkPath = MutableStateFlow<List<String>>(emptyList())
     val stkPath: StateFlow<List<String>> = _stkPath.asStateFlow()
 
@@ -654,6 +709,8 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         }
         viewModelScope.launch { repository.cleanupLegacyBuiltInApps() }
         registerUsbReceiver()
+        registerBluetoothController()
+        registerWifiController()
         startClockAndTimers()
         startBootSequence(directOpen = false)
     }
@@ -2000,6 +2057,12 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             NokiaNativeBridge.uiSetSelectedIndex(0)
             return
         }
+        if (cur is S40Screen.BluetoothSearch) {
+            stopBluetoothScan()
+        }
+        if (cur is S40Screen.BluetoothPaired) {
+            _pendingBluetoothShare.value = null
+        }
         if (cur is S40Screen.ProfileEdit) {
             _profileDraft.value = null
         }
@@ -2136,6 +2199,10 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         S40Screen.ActiveCall -> "active_call"
         is S40Screen.TonePicker -> "tone_picker"
         S40Screen.BluetoothManager -> "bluetooth_manager"
+        S40Screen.BluetoothPaired -> "bluetooth_paired"
+        S40Screen.BluetoothSearch -> "bluetooth_search"
+        S40Screen.WifiManager -> "wifi_manager"
+        S40Screen.WifiNetworks -> "wifi_networks"
         S40Screen.WifiHotspot -> "wifi_hotspot"
         S40Screen.CallDivertSettings -> "call_divert_settings"
         S40Screen.CallBarringSettings -> "call_barring_settings"
@@ -2452,18 +2519,29 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             }
             com.example.platform.ShareTarget.COPY -> {
                 closeShareSheet()
-                val toCopy = payload.ifBlank { req.title }
+                val toCopy = payload.ifBlank { req.filePath.ifBlank { req.fileName.ifBlank { req.title } } }
                 val res = NokiaClipboard.copyText(toCopy, label = req.title.ifBlank { "Share" })
                 showToast(if (res.isSuccess) "Copied" else res.message, 1000L)
             }
             com.example.platform.ShareTarget.BLUETOOTH -> {
                 closeShareSheet()
-                if (!settings.value.bluetoothOn) {
-                    showToast("Turn on Bluetooth to send")
+                _pendingBluetoothShare.value = req
+                refreshBluetoothDevices()
+                val ctx = getApplication<Application>()
+                val btAvailable = com.example.platform.NokiaBluetoothController.isAvailable(ctx)
+                val btOnNow = if (btAvailable) {
+                    com.example.platform.NokiaBluetoothController.isEnabled(ctx)
                 } else {
-                    showToast("Ready to send: ${req.title.ifBlank { req.fileName.ifBlank { "Item" } }}")
+                    settings.value.bluetoothOn
                 }
-                navigateTo(S40Screen.BluetoothManager)
+                if (!btOnNow) {
+                    showToast("Turn on Bluetooth to send")
+                    navigateTo(S40Screen.BluetoothManager)
+                } else {
+                    val itemLabel = req.title.ifBlank { req.fileName.ifBlank { "Item" } }
+                    showToast("Select device or Send: $itemLabel")
+                    navigateTo(S40Screen.BluetoothPaired)
+                }
             }
         }
     }
@@ -6142,15 +6220,25 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     private fun syncConnectivityToOs(st: S40Settings = settings.value) {
         val ctx = getApplication<Application>()
         val realBt = com.example.engine.S40SystemActions.isDeviceBluetoothOn(ctx)
-        val realWifi = com.example.engine.S40SystemActions.isDeviceWifiEnabled(ctx)
+        val wifiAvailable = com.example.platform.NokiaWifiController.isAvailable(ctx)
+        val realWifi = if (wifiAvailable) {
+            com.example.platform.NokiaWifiController.isEnabled(ctx)
+        } else {
+            com.example.engine.S40SystemActions.isDeviceWifiEnabled(ctx)
+        }
         val radio = _radioState.value
+        val connectedSsid = if (wifiAvailable) {
+            com.example.platform.NokiaWifiController.currentConnectedSsid(ctx)
+        } else {
+            ""
+        }
         NokiaNativeBridge.connSyncState(
             bluetoothOn = realBt ?: st.bluetoothOn,
             bluetoothVisible = st.bluetoothVisible,
             bluetoothName = st.bluetoothName,
             wifiEnabled = realWifi ?: radio.hasWifi,
-            wifiConnected = radio.hasWifi,
-            hotspotOn = st.wifiHotspotOn,
+            wifiConnected = connectedSsid.isNotEmpty() || radio.hasWifi,
+            hotspotOn = st.wifiHotspotOn || _hotspotLiveInfo.value.active,
             hotspotSsid = st.wifiHotspotSsid,
             hotspotSecurity = st.wifiHotspotSecurity,
             mobileDataEnabled = st.mobileDataEnabled,
@@ -6160,21 +6248,526 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         )
     }
 
+    private fun registerBluetoothController() {
+        val ctx = getApplication<Application>()
+        com.example.platform.NokiaBluetoothController.registerReceiver(ctx) {
+            refreshBluetoothDevices()
+        }
+        refreshBluetoothDevices()
+    }
+
+    private fun postBtUiAction(kind: BtUiActionKind, durationSec: Int = 120) {
+        btActionSeq += 1L
+        _btUiAction.value = BtUiAction(id = btActionSeq, kind = kind, durationSec = durationSec)
+    }
+
+    fun consumeBtUiAction(id: Long) {
+        if (_btUiAction.value?.id == id) {
+            _btUiAction.value = null
+        }
+    }
+
+    fun refreshBluetoothDevices() {
+        val ctx = getApplication<Application>()
+        com.example.platform.NokiaBluetoothController.refreshDevices(ctx)
+        val available = com.example.platform.NokiaBluetoothController.isAvailable(ctx)
+        val realBt = com.example.platform.NokiaBluetoothController.isEnabled(ctx)
+        if (available && settings.value.bluetoothOn != realBt) {
+            setSetting("bluetooth_on", realBt.toString())
+        }
+        _btScanning.value = NokiaNativeBridge.btIsScanning()
+        _btDevices.value = NokiaNativeBridge.btAllDevices()
+    }
+
+    fun onBluetoothPermissionsResult(allGranted: Boolean) {
+        val action = pendingBtActionAfterPermission
+        pendingBtActionAfterPermission = null
+        refreshBluetoothDevices()
+        if (!allGranted) {
+            showToast("Bluetooth permission required")
+            return
+        }
+        when (action) {
+            "scan" -> startBluetoothScan()
+            "toggle" -> toggleBluetooth()
+            "visible" -> {
+                if (settings.value.bluetoothVisible) {
+                    postBtUiAction(BtUiActionKind.REQUEST_DISCOVERABLE, 120)
+                }
+            }
+        }
+    }
+
+    fun onBluetoothEnableActivityResult(enabledNow: Boolean) {
+        refreshBluetoothDevices()
+        val pending = pendingBtActionAfterPermission
+        pendingBtActionAfterPermission = null
+        val ctx = getApplication<Application>()
+        val isOn = if (com.example.platform.NokiaBluetoothController.isAvailable(ctx)) {
+            com.example.platform.NokiaBluetoothController.isEnabled(ctx)
+        } else {
+            enabledNow
+        }
+        setSetting("bluetooth_on", isOn.toString())
+        syncConnectivityToOs(settings.value.copy(bluetoothOn = isOn))
+        if (isOn) {
+            showToast("Bluetooth switched on")
+            if (pending == "scan") startBluetoothScan()
+        }
+    }
+
     fun toggleBluetooth() {
         val st = settings.value
         val ctx = getApplication<Application>()
         val flightOn = st.flightMode || _radioState.value.isAirplaneMode
-        val realBt = com.example.engine.S40SystemActions.isDeviceBluetoothOn(ctx)
-        val curOn = realBt ?: st.bluetoothOn
-        if (!curOn && NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.BLUETOOTH, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
+        val btAvailable = com.example.platform.NokiaBluetoothController.isAvailable(ctx)
+        val curOn = if (btAvailable) {
+            com.example.platform.NokiaBluetoothController.isEnabled(ctx)
+        } else {
+            st.bluetoothOn
+        }
+        val next = !curOn
+        if (next && NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.BLUETOOTH, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
             showToast("Turn off Flight mode first")
             return
         }
-        val opened = com.example.engine.S40SystemActions.openBluetoothSettings(ctx)
+        if (!btAvailable) {
+            setSetting("bluetooth_on", next.toString())
+            syncConnectivityToOs(st.copy(bluetoothOn = next))
+            if (!next) _btScanning.value = false
+            _btDevices.value = NokiaNativeBridge.btAllDevices()
+            showToast(if (next) "Bluetooth switched on" else "Bluetooth switched off")
+            return
+        }
+        if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+            pendingBtActionAfterPermission = "toggle"
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        when (com.example.platform.NokiaBluetoothController.setEnabled(ctx, next)) {
+            com.example.platform.BtEnableOutcome.ENABLED -> {
+                setSetting("bluetooth_on", "true")
+                syncConnectivityToOs(st.copy(bluetoothOn = true))
+                refreshBluetoothDevices()
+                showToast("Bluetooth switched on")
+            }
+            com.example.platform.BtEnableOutcome.DISABLED -> {
+                setSetting("bluetooth_on", "false")
+                syncConnectivityToOs(st.copy(bluetoothOn = false))
+                refreshBluetoothDevices()
+                showToast("Bluetooth switched off")
+            }
+            com.example.platform.BtEnableOutcome.NEEDS_ENABLE_INTENT -> {
+                postBtUiAction(BtUiActionKind.REQUEST_ENABLE)
+            }
+            com.example.platform.BtEnableOutcome.NEEDS_SYSTEM_SETTINGS -> {
+                postBtUiAction(BtUiActionKind.OPEN_SYSTEM_SETTINGS)
+                showToast("Switch Bluetooth off in settings")
+            }
+            com.example.platform.BtEnableOutcome.PERMISSION_REQUIRED -> {
+                pendingBtActionAfterPermission = "toggle"
+                postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            }
+            com.example.platform.BtEnableOutcome.UNAVAILABLE -> {
+                setSetting("bluetooth_on", next.toString())
+                syncConnectivityToOs(st.copy(bluetoothOn = next))
+                showToast("Bluetooth unavailable")
+            }
+        }
+    }
+
+    fun startBluetoothScan() {
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (flightOn) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        if (!com.example.platform.NokiaBluetoothController.isAvailable(ctx)) {
+            if (!st.bluetoothOn) {
+                showToast("Turn on Bluetooth first")
+                return
+            }
+            if (currentScreen.value !is S40Screen.BluetoothSearch) {
+                navigateTo(S40Screen.BluetoothSearch)
+            }
+            showToast("No Bluetooth hardware on device")
+            return
+        }
+        if (!com.example.platform.NokiaBluetoothController.isEnabled(ctx)) {
+            pendingBtActionAfterPermission = "scan"
+            if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+                postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            } else {
+                postBtUiAction(BtUiActionKind.REQUEST_ENABLE)
+                showToast("Turn on Bluetooth first")
+            }
+            return
+        }
+        if (!com.example.platform.NokiaBluetoothController.hasScanPermission(ctx) ||
+            !com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)
+        ) {
+            pendingBtActionAfterPermission = "scan"
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        if (currentScreen.value !is S40Screen.BluetoothSearch) {
+            navigateTo(S40Screen.BluetoothSearch)
+        }
+        when (com.example.platform.NokiaBluetoothController.startScan(ctx)) {
+            com.example.platform.BtScanOutcome.STARTED -> {
+                refreshBluetoothDevices()
+                showToast("Searching for devices...")
+            }
+            com.example.platform.BtScanOutcome.PERMISSION_REQUIRED -> {
+                pendingBtActionAfterPermission = "scan"
+                postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            }
+            com.example.platform.BtScanOutcome.DISABLED -> {
+                pendingBtActionAfterPermission = "scan"
+                postBtUiAction(BtUiActionKind.REQUEST_ENABLE)
+            }
+            com.example.platform.BtScanOutcome.UNAVAILABLE -> {
+                showToast("Bluetooth unavailable")
+            }
+            com.example.platform.BtScanOutcome.FAILED -> {
+                refreshBluetoothDevices()
+                showToast("Could not start Bluetooth scan")
+            }
+        }
+    }
+
+    fun stopBluetoothScan() {
+        com.example.platform.NokiaBluetoothController.stopScan(getApplication())
+        refreshBluetoothDevices()
+    }
+
+    fun openBluetoothPairedDevices() {
+        refreshBluetoothDevices()
+        val ctx = getApplication<Application>()
+        if (com.example.platform.NokiaBluetoothController.isAvailable(ctx) &&
+            !com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)
+        ) {
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+        }
+        if (currentScreen.value !is S40Screen.BluetoothPaired) {
+            navigateTo(S40Screen.BluetoothPaired)
+        }
+    }
+
+    fun pairBluetoothDevice(address: String) {
+        val ctx = getApplication<Application>()
+        if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        val ok = com.example.platform.NokiaBluetoothController.pairDevice(ctx, address)
+        refreshBluetoothDevices()
+        if (ok) {
+            showToast("Pairing requested...")
+        } else {
+            showToast("Unable to pair device")
+        }
+    }
+
+    fun unpairBluetoothDevice(address: String) {
+        val ctx = getApplication<Application>()
+        if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        val ok = com.example.platform.NokiaBluetoothController.unpairDevice(ctx, address)
+        refreshBluetoothDevices()
+        if (ok) {
+            showToast("Device unpaired")
+        } else {
+            postBtUiAction(BtUiActionKind.OPEN_SYSTEM_SETTINGS)
+            showToast("Remove pairing in Bluetooth settings")
+        }
+    }
+
+    fun connectBluetoothDevice(address: String) {
+        val ctx = getApplication<Application>()
+        if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        val ok = com.example.platform.NokiaBluetoothController.connectDevice(ctx, address)
+        refreshBluetoothDevices()
+        if (ok) {
+            showToast("Connecting...")
+        } else {
+            postBtUiAction(BtUiActionKind.OPEN_SYSTEM_SETTINGS)
+            showToast("Connect device in Bluetooth settings")
+        }
+    }
+
+    fun disconnectBluetoothDevice(address: String) {
+        val ctx = getApplication<Application>()
+        if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+            postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        val ok = com.example.platform.NokiaBluetoothController.disconnectDevice(ctx, address)
+        refreshBluetoothDevices()
+        if (ok) {
+            showToast("Disconnected")
+        } else {
+            postBtUiAction(BtUiActionKind.OPEN_SYSTEM_SETTINGS)
+            showToast("Disconnect in Bluetooth settings")
+        }
+    }
+
+    fun setBluetoothDeviceName(newName: String) {
+        val clean = newName.trim().ifBlank { settings.value.modelProfile.displayName }.take(32)
+        setSetting("bluetooth_name", clean)
+        val ctx = getApplication<Application>()
+        com.example.platform.NokiaBluetoothController.setAdapterName(ctx, clean)
+        syncConnectivityToOs(settings.value.copy(bluetoothName = clean))
+        showToast("Phone name: $clean")
+    }
+
+    fun sendShareViaBluetooth(targetName: String = "") {
+        val req = _pendingBluetoothShare.value ?: return
+        val ok = com.example.platform.NokiaBluetoothController.sendViaBluetooth(getApplication(), req, targetName)
+        if (ok) {
+            _pendingBluetoothShare.value = null
+            showToast("Sending via Bluetooth...")
+        } else {
+            showToast("Bluetooth transfer unavailable")
+        }
+    }
+
+    fun clearPendingBluetoothShare() {
+        _pendingBluetoothShare.value = null
+    }
+
+    private fun registerWifiController() {
+        val ctx = getApplication<Application>()
+        com.example.platform.NokiaWifiController.registerReceiver(
+            context = ctx,
+            onStateChanged = { refreshWifiNetworks() },
+            onHotspotChanged = { info ->
+                _hotspotLiveInfo.value = info
+                if (settings.value.wifiHotspotOn != info.active && !info.active) {
+                    setSetting("wifi_hotspot_on", "false")
+                }
+                syncConnectivityToOs(settings.value.copy(wifiHotspotOn = info.active))
+            }
+        )
+        refreshWifiNetworks()
+    }
+
+    private fun postWifiUiAction(kind: WifiUiActionKind) {
+        wifiActionSeq += 1L
+        _wifiUiAction.value = WifiUiAction(id = wifiActionSeq, kind = kind)
+    }
+
+    fun consumeWifiUiAction(id: Long) {
+        if (_wifiUiAction.value?.id == id) {
+            _wifiUiAction.value = null
+        }
+    }
+
+    fun refreshWifiNetworks() {
+        val ctx = getApplication<Application>()
+        com.example.platform.NokiaWifiController.refreshNetworks(ctx)
+        _wifiScanning.value = NokiaNativeBridge.wifiIsScanning()
+        _wifiNetworks.value = NokiaNativeBridge.wifiAllNetworks()
+        syncConnectivityToOs()
+    }
+
+    fun onWifiPermissionsResult(allGranted: Boolean) {
+        val action = pendingWifiActionAfterPermission
+        pendingWifiActionAfterPermission = null
+        refreshWifiNetworks()
+        if (!allGranted) {
+            showToast("Wi-Fi permission required")
+            return
+        }
+        when (action) {
+            "scan" -> startWifiScan()
+            "hotspot" -> toggleWifiHotspot()
+            "networks" -> openWifiNetworks()
+        }
+    }
+
+    fun onWifiSystemPanelResult() {
+        refreshWifiNetworks()
+    }
+
+    fun openWifiManager() {
+        refreshWifiNetworks()
+        if (currentScreen.value !is S40Screen.WifiManager) {
+            navigateTo(S40Screen.WifiManager)
+        }
+    }
+
+    fun openWifiNetworks() {
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (flightOn && !com.example.platform.NokiaWifiController.isEnabled(ctx)) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        refreshWifiNetworks()
+        if (currentScreen.value !is S40Screen.WifiNetworks) {
+            navigateTo(S40Screen.WifiNetworks)
+        }
+        if (com.example.platform.NokiaWifiController.isEnabled(ctx) &&
+            com.example.platform.NokiaWifiController.hasWifiPermission(ctx) &&
+            _wifiNetworks.value.isEmpty()
+        ) {
+            startWifiScan()
+        }
+    }
+
+    fun toggleWifi() {
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        val available = com.example.platform.NokiaWifiController.isAvailable(ctx)
+        if (!available) {
+            showToast("Wi-Fi hardware unavailable")
+            return
+        }
+        val curOn = com.example.platform.NokiaWifiController.isEnabled(ctx)
         val next = !curOn
-        setSetting("bluetooth_on", next.toString())
-        syncConnectivityToOs(st.copy(bluetoothOn = next))
-        showToast(if (opened) "Bluetooth settings opened" else if (next) "Bluetooth switched on" else "Bluetooth switched off")
+        if (next && NokiaNativeBridge.connCanEnableRadio(NokiaNativeBridge.ConnectivityRadioKind.WIFI, flightOn) != NokiaNativeBridge.ConnectivityPolicyResult.ALLOW) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        when (com.example.platform.NokiaWifiController.setEnabled(ctx, next)) {
+            com.example.platform.WifiEnableOutcome.ENABLED -> {
+                refreshWifiNetworks()
+                showToast("Wi-Fi switched on")
+            }
+            com.example.platform.WifiEnableOutcome.DISABLED -> {
+                refreshWifiNetworks()
+                showToast("Wi-Fi switched off")
+            }
+            com.example.platform.WifiEnableOutcome.NEEDS_SYSTEM_PANEL -> {
+                postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+                showToast("Switch Wi-Fi in panel")
+            }
+            com.example.platform.WifiEnableOutcome.UNAVAILABLE -> {
+                showToast("Wi-Fi unavailable")
+            }
+        }
+    }
+
+    fun startWifiScan() {
+        val st = settings.value
+        val ctx = getApplication<Application>()
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (flightOn && !com.example.platform.NokiaWifiController.isEnabled(ctx)) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        if (!com.example.platform.NokiaWifiController.isAvailable(ctx)) {
+            showToast("Wi-Fi hardware unavailable")
+            return
+        }
+        if (!com.example.platform.NokiaWifiController.isEnabled(ctx)) {
+            postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+            showToast("Turn on Wi-Fi first")
+            return
+        }
+        if (!com.example.platform.NokiaWifiController.hasWifiPermission(ctx)) {
+            pendingWifiActionAfterPermission = "scan"
+            postWifiUiAction(WifiUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        if (currentScreen.value !is S40Screen.WifiNetworks) {
+            navigateTo(S40Screen.WifiNetworks)
+        }
+        when (com.example.platform.NokiaWifiController.startScan(ctx)) {
+            com.example.platform.WifiScanOutcome.STARTED -> {
+                refreshWifiNetworks()
+                showToast("Scanning WLAN...")
+            }
+            com.example.platform.WifiScanOutcome.PERMISSION_REQUIRED -> {
+                pendingWifiActionAfterPermission = "scan"
+                postWifiUiAction(WifiUiActionKind.REQUEST_PERMISSIONS)
+            }
+            com.example.platform.WifiScanOutcome.DISABLED -> {
+                postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+                showToast("Turn on Wi-Fi first")
+            }
+            com.example.platform.WifiScanOutcome.UNAVAILABLE -> {
+                showToast("Wi-Fi unavailable")
+            }
+            com.example.platform.WifiScanOutcome.FAILED -> {
+                refreshWifiNetworks()
+                showToast("Showing cached networks")
+            }
+        }
+    }
+
+    fun connectWifiNetwork(
+        ssid: String,
+        password: String,
+        security: NokiaNativeBridge.WifiSecurity
+    ) {
+        val ctx = getApplication<Application>()
+        val st = settings.value
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (flightOn && !com.example.platform.NokiaWifiController.isEnabled(ctx)) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        if (!com.example.platform.NokiaWifiController.isEnabled(ctx)) {
+            postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+            showToast("Turn on Wi-Fi first")
+            return
+        }
+        when (com.example.platform.NokiaWifiController.connectToNetwork(ctx, ssid, password, security)) {
+            com.example.platform.WifiConnectOutcome.CONNECTED_OR_REQUESTED -> {
+                NokiaNativeBridge.wifiUpsertNetwork(
+                    ssid = ssid,
+                    security = security,
+                    saved = true,
+                    connected = false
+                )
+                refreshWifiNetworks()
+                showToast("Connecting to $ssid...")
+            }
+            com.example.platform.WifiConnectOutcome.SUGGESTED -> {
+                refreshWifiNetworks()
+                showToast("Network suggested")
+            }
+            com.example.platform.WifiConnectOutcome.NEEDS_SYSTEM_PANEL -> {
+                postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+                showToast("Connect in Wi-Fi panel")
+            }
+            com.example.platform.WifiConnectOutcome.INVALID_INPUT -> {
+                showToast("Password min. 8 chars")
+            }
+            com.example.platform.WifiConnectOutcome.UNAVAILABLE -> {
+                showToast("Wi-Fi unavailable")
+            }
+        }
+    }
+
+    fun disconnectWifi() {
+        val ctx = getApplication<Application>()
+        val ok = com.example.platform.NokiaWifiController.disconnect(ctx)
+        refreshWifiNetworks()
+        if (ok) {
+            showToast("Wi-Fi disconnected")
+        } else {
+            postWifiUiAction(WifiUiActionKind.OPEN_SYSTEM_PANEL)
+            showToast("Manage connection in Wi-Fi panel")
+        }
+    }
+
+    fun forgetWifiNetwork(ssid: String) {
+        val ctx = getApplication<Application>()
+        val ok = com.example.platform.NokiaWifiController.forgetNetwork(ctx, ssid)
+        refreshWifiNetworks()
+        showToast(if (ok) "Network forgotten" else "Could not forget network")
     }
 
     fun openWifiControlPanel() {
@@ -6185,7 +6778,7 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
             showToast("Turn off Flight mode first")
             return
         }
-        val opened = com.example.engine.S40SystemActions.openWifiSettings(ctx)
+        val opened = com.example.platform.NokiaWifiController.openSystemWifiPanel(ctx)
         showToast(if (opened) "Wi-Fi panel opened" else "Wi-Fi unavailable")
     }
 
@@ -6206,6 +6799,15 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
     fun toggleBluetoothVisibility() {
         val next = !settings.value.bluetoothVisible
         setSetting("bluetooth_visible", next.toString())
+        val ctx = getApplication<Application>()
+        if (next && com.example.platform.NokiaBluetoothController.isEnabled(ctx)) {
+            if (!com.example.platform.NokiaBluetoothController.hasConnectPermission(ctx)) {
+                pendingBtActionAfterPermission = "visible"
+                postBtUiAction(BtUiActionKind.REQUEST_PERMISSIONS)
+            } else {
+                postBtUiAction(BtUiActionKind.REQUEST_DISCOVERABLE, 120)
+            }
+        }
         showToast(if (next) "Phone visible to all" else "Phone visibility hidden")
     }
 
@@ -6213,28 +6815,71 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         val st = settings.value
         val ctx = getApplication<Application>()
         val flightOn = st.flightMode || _radioState.value.isAirplaneMode
-        if (!st.wifiHotspotOn) {
-            when (NokiaNativeBridge.connCanEnableHotspot(flightOn, st.wifiHotspotSsid, st.wifiHotspotPassword, st.wifiHotspotSecurity)) {
-                NokiaNativeBridge.ConnectivityPolicyResult.ERR_FLIGHT_MODE -> {
-                    showToast("Turn off Flight mode first")
-                    return
-                }
-                NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_SSID -> {
-                    showToast("Enter valid hotspot name")
-                    return
-                }
-                NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_PASSWORD -> {
-                    showToast("Password min. 8 chars")
-                    return
-                }
-                else -> {}
-            }
+        val currentlyActive = _hotspotLiveInfo.value.active || st.wifiHotspotOn
+        if (currentlyActive) {
+            hotspotOperationSeq += 1L
+            com.example.platform.NokiaWifiController.stopLocalHotspot()
+            _hotspotLiveInfo.value = com.example.platform.HotspotLiveInfo(active = false)
+            setSetting("wifi_hotspot_on", "false")
+            syncConnectivityToOs(st.copy(wifiHotspotOn = false))
+            showToast("Wi-Fi hotspot off")
+            return
         }
-        val opened = com.example.engine.S40SystemActions.openTetherOrHotspotSettings(ctx)
-        val next = !st.wifiHotspotOn
-        setSetting("wifi_hotspot_on", next.toString())
-        syncConnectivityToOs(st.copy(wifiHotspotOn = next))
-        showToast(if (opened) "Hotspot settings opened" else if (next) "Wi-Fi hotspot active" else "Wi-Fi hotspot off")
+        when (NokiaNativeBridge.connCanEnableHotspot(flightOn, st.wifiHotspotSsid, st.wifiHotspotPassword, st.wifiHotspotSecurity)) {
+            NokiaNativeBridge.ConnectivityPolicyResult.ERR_FLIGHT_MODE -> {
+                showToast("Turn off Flight mode first")
+                return
+            }
+            NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_SSID -> {
+                showToast("Enter valid hotspot name")
+                return
+            }
+            NokiaNativeBridge.ConnectivityPolicyResult.ERR_INVALID_PASSWORD -> {
+                showToast("Password min. 8 chars")
+                return
+            }
+            else -> {}
+        }
+        if (com.example.platform.NokiaWifiController.isAvailable(ctx) &&
+            !com.example.platform.NokiaWifiController.hasWifiPermission(ctx)
+        ) {
+            pendingWifiActionAfterPermission = "hotspot"
+            postWifiUiAction(WifiUiActionKind.REQUEST_PERMISSIONS)
+            return
+        }
+        if (com.example.platform.NokiaWifiController.isAvailable(ctx)) {
+            val opSeq = ++hotspotOperationSeq
+            showToast("Starting hotspot...")
+            com.example.platform.NokiaWifiController.startLocalHotspot(ctx) { ok, info, errMsg ->
+                if (opSeq != hotspotOperationSeq) return@startLocalHotspot
+                if (ok) {
+                    _hotspotLiveInfo.value = info
+                    setSetting("wifi_hotspot_on", "true")
+                    syncConnectivityToOs(settings.value.copy(wifiHotspotOn = true))
+                    showToast("Hotspot active: ${info.liveSsid}")
+                } else {
+                    _hotspotLiveInfo.value = com.example.platform.HotspotLiveInfo(active = false)
+                    postWifiUiAction(WifiUiActionKind.OPEN_HOTSPOT_SETTINGS)
+                    showToast(errMsg.ifBlank { "Open Hotspot settings" })
+                }
+            }
+        } else {
+            val opened = com.example.engine.S40SystemActions.openTetherOrHotspotSettings(ctx)
+            setSetting("wifi_hotspot_on", "true")
+            syncConnectivityToOs(st.copy(wifiHotspotOn = true))
+            showToast(if (opened) "Hotspot settings opened" else "Wi-Fi hotspot active")
+        }
+    }
+
+    fun openSystemHotspotSettings() {
+        val st = settings.value
+        val flightOn = st.flightMode || _radioState.value.isAirplaneMode
+        if (flightOn) {
+            showToast("Turn off Flight mode first")
+            return
+        }
+        val opened = com.example.engine.S40SystemActions.openTetherOrHotspotSettings(getApplication())
+        showToast(if (opened) "Hotspot settings opened" else "Hotspot settings unavailable")
     }
 
     fun toggleMobileData() {
@@ -7348,13 +7993,35 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
         } else {
             ""
         }
+        val textContent = file.contentText.trim().ifBlank {
+            val isTextLike = file.mimeType.startsWith("text/", ignoreCase = true) ||
+                file.name.endsWith(".txt", ignoreCase = true) ||
+                file.name.endsWith(".vcf", ignoreCase = true) ||
+                file.name.endsWith(".jad", ignoreCase = true) ||
+                file.name.endsWith(".csv", ignoreCase = true) ||
+                file.name.endsWith(".json", ignoreCase = true) ||
+                file.name.endsWith(".xml", ignoreCase = true) ||
+                file.name.endsWith(".log", ignoreCase = true) ||
+                file.name.endsWith(".html", ignoreCase = true) ||
+                file.name.endsWith(".htm", ignoreCase = true)
+            if (isTextLike && diskPath.isNotBlank()) {
+                runCatching {
+                    val ioFile = java.io.File(diskPath)
+                    if (ioFile.exists() && ioFile.isFile && ioFile.length() > 0L) {
+                        val bytes = ByteArray(minOf(ioFile.length(), 4096L).toInt())
+                        ioFile.inputStream().use { it.read(bytes) }
+                        String(bytes, Charsets.UTF_8).trim()
+                    } else ""
+                }.getOrDefault("")
+            } else ""
+        }
         val res = NokiaShare.shareFile(
             filePath = diskPath,
             fileName = file.name,
             mimeType = file.mimeType,
             fileSizeKb = file.sizeKb,
             title = file.name,
-            fallbackText = file.contentText.ifBlank { file.name }
+            fallbackText = textContent
         )
         if (!res.isSuccess) showToast(res.message)
     }
@@ -10303,6 +10970,9 @@ class S40ViewModel(application: Application) : AndroidViewModel(application), J2
 
     override fun onCleared() {
         super.onCleared()
+        com.example.platform.NokiaBluetoothController.stopScan(getApplication())
+        com.example.platform.NokiaBluetoothController.unregisterReceiver(getApplication())
+        com.example.platform.NokiaWifiController.unregisterReceiver(getApplication())
         if (usbReceiverRegistered) {
             runCatching { getApplication<Application>().unregisterReceiver(usbEventReceiver) }
             usbReceiverRegistered = false

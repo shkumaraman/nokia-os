@@ -118,4 +118,54 @@ class SymbianShareSheetTest {
             composeRule.onNodeWithText(target.label).assertIsDisplayed()
         }
     }
+
+    @Test
+    fun fileManagerShareReadsTextFileAndRoutesThroughNativeSheet() {
+        val vm = S40ViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        vm.skipBoot()
+
+        val tempFile = java.io.File.createTempFile("nokia_note_", ".txt", app.cacheDir)
+        val tempPhoto = java.io.File.createTempFile("nokia_photo_", ".jpg", app.cacheDir)
+        try {
+            tempFile.writeText("Nokia OS File Manager share content", Charsets.UTF_8)
+            val entity = com.example.data.FileItemEntity(
+                name = tempFile.name,
+                folder = "Others",
+                mimeType = "text/plain",
+                resourceKey = tempFile.absolutePath,
+                contentText = ""
+            )
+            vm.shareFile(entity)
+            val req = vm.shareSheetRequest.value
+            assertEquals(tempFile.name, req?.title)
+            assertEquals(tempFile.absolutePath, req?.filePath)
+            assertEquals("Nokia OS File Manager share content", req?.text)
+
+            vm.executeShareTarget(ShareTarget.NOTES)
+            awaitCondition { vm.notes.value.any { it.body == "Nokia OS File Manager share content" } }
+
+            // Non-text binary file copies display file name cleanly and opens MMS attachment in Message
+            tempPhoto.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))
+            val photoEntity = com.example.data.FileItemEntity(
+                name = tempPhoto.name,
+                folder = "Images",
+                mimeType = "image/jpeg",
+                resourceKey = tempPhoto.absolutePath,
+                contentText = ""
+            )
+            vm.shareFile(photoEntity)
+            vm.executeShareTarget(ShareTarget.COPY)
+            assertEquals(tempPhoto.name, com.example.platform.NokiaClipboard.readText().text)
+
+            vm.shareFile(photoEntity)
+            vm.executeShareTarget(ShareTarget.MESSAGE_SMS)
+            val mmsCompose = vm.currentScreen.value as S40Screen.MessageCompose
+            assertEquals("MMS", mmsCompose.type)
+            assertEquals(tempPhoto.absolutePath, mmsCompose.initialAttachmentPath)
+        } finally {
+            tempFile.delete()
+            tempPhoto.delete()
+        }
+    }
 }

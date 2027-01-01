@@ -219,7 +219,13 @@ fun buildCppFbPayload(
     contactSearch: String = "",
     profileDraft: Pair<S40ProfileId, ProfileConfig>? = null,
     btOn: Boolean = settings.bluetoothOn,
+    btDevices: List<com.example.nativeos.NokiaNativeBridge.BtDeviceRecord> = emptyList(),
+    btScanning: Boolean = false,
+    wifiOn: Boolean = false,
+    wifiNetworks: List<com.example.nativeos.NokiaNativeBridge.WifiNetworkRecord> = emptyList(),
+    wifiScanning: Boolean = false,
     wifiLabel: String = "Off",
+    hotspotLiveInfo: com.example.platform.HotspotLiveInfo = com.example.platform.HotspotLiveInfo(),
     engineDiag: String = "Nokia Chromium",
     standbySoftLeft: String = "Go to",
     standbySoftCenter: String = "Menu",
@@ -370,23 +376,164 @@ fun buildCppFbPayload(
                 "USB mode" to settings.usbMode
             )
         )
-        is S40Screen.BluetoothManager -> list(
-            title = "Bluetooth",
-            rows = listOf(
-                "Bluetooth" to onOff(btOn),
-                "Visibility" to (if (settings.bluetoothVisible) "Shown" else "Hidden"),
-                "Device label" to settings.bluetoothName
+        is S40Screen.BluetoothManager -> {
+            val pairedCount = btDevices.count { it.paired }
+            list(
+                title = "Bluetooth",
+                badge = if (btScanning) "SCAN" else if (btOn) "ON" else "",
+                rows = listOf(
+                    "Bluetooth" to onOff(btOn),
+                    "Search for devices" to (if (btScanning) "Scanning..." else ""),
+                    "Paired devices" to (if (pairedCount > 0) "$pairedCount" else "None"),
+                    "Visibility" to (if (settings.bluetoothVisible) "Shown" else "Hidden"),
+                    "Device label" to sanitizeNokiaAscii(settings.bluetoothName)
+                )
             )
-        )
-        is S40Screen.WifiHotspot -> list(
-            title = "Hotspot & USB",
-            rows = listOf(
-                "Wi-Fi hotspot" to onOff(settings.wifiHotspotOn),
-                "Network name" to settings.wifiHotspotSsid,
-                "Password" to if (settings.wifiHotspotPassword.isBlank()) "Unset" else "********",
-                "Security" to settings.wifiHotspotSecurity
+        }
+        is S40Screen.BluetoothPaired -> {
+            val paired = btDevices.filter { it.paired }
+            if (paired.isEmpty()) {
+                doc(
+                    title = "Paired devices",
+                    body = "No paired Bluetooth devices.\n\nPress Search to find a nearby phone, headset, or speaker.",
+                    left = "Options",
+                    center = "Search",
+                    right = "Back"
+                )
+            } else {
+                val activeRow = selectedIndex.coerceIn(0, paired.lastIndex)
+                val focused = paired.getOrNull(activeRow)
+                list(
+                    title = "Paired devices",
+                    badge = "${paired.size}",
+                    rows = paired.map { dev ->
+                        val status = when {
+                            dev.connected -> "Connected"
+                            dev.deviceClass != com.example.nativeos.NokiaNativeBridge.BtDeviceClass.UNKNOWN -> dev.deviceClass.label
+                            else -> "Paired"
+                        }
+                        sanitizeNokiaAscii(dev.name.ifBlank { dev.address }) to status
+                    },
+                    left = "Options",
+                    center = if (focused?.connected == true) "Disc." else "Connect",
+                    right = "Back"
+                )
+            }
+        }
+        is S40Screen.BluetoothSearch -> {
+            val found = btDevices.filter { !it.paired }
+            if (found.isEmpty()) {
+                doc(
+                    title = "Found devices",
+                    body = if (btScanning) {
+                        "Searching for nearby Bluetooth devices...\n\nMake sure the other device has Bluetooth on and visibility enabled."
+                    } else {
+                        "No new Bluetooth devices found.\n\nPress Search to scan for nearby devices."
+                    },
+                    left = "Options",
+                    center = if (btScanning) "Stop" else "Search",
+                    right = "Back"
+                )
+            } else {
+                list(
+                    title = "Found devices",
+                    badge = if (btScanning) "SCAN" else "${found.size}",
+                    rows = found.map { dev ->
+                        val rssiTag = "${dev.rssi}dBm"
+                        val tag = if (dev.deviceClass != com.example.nativeos.NokiaNativeBridge.BtDeviceClass.UNKNOWN) {
+                            "${dev.deviceClass.label} $rssiTag"
+                        } else {
+                            rssiTag
+                        }
+                        sanitizeNokiaAscii(dev.name.ifBlank { dev.address }) to tag
+                    },
+                    left = "Options",
+                    center = "Pair",
+                    right = "Back"
+                )
+            }
+        }
+        is S40Screen.WifiManager -> {
+            val connectedNet = wifiNetworks.firstOrNull { it.connected }
+            val statusVal = when {
+                connectedNet != null -> sanitizeNokiaAscii(connectedNet.ssid)
+                wifiOn -> "Not connected"
+                else -> "Off"
+            }
+            list(
+                title = "Wi-Fi",
+                badge = if (wifiScanning) "SCAN" else if (wifiOn) "ON" else "",
+                rows = listOf(
+                    "Wi-Fi" to onOff(wifiOn),
+                    "Search WLAN" to (if (wifiScanning) "Scanning..." else "${wifiNetworks.size} found"),
+                    "Connected" to statusVal,
+                    "System panel" to "Open"
+                )
             )
-        )
+        }
+        is S40Screen.WifiNetworks -> {
+            if (wifiNetworks.isEmpty()) {
+                doc(
+                    title = "WLAN networks",
+                    body = if (wifiScanning) {
+                        "Scanning for nearby WLAN networks...\n\nMake sure Wi-Fi is switched on."
+                    } else if (!wifiOn) {
+                        "Wi-Fi is turned off.\n\nSwitch on Wi-Fi first to scan nearby networks."
+                    } else {
+                        "No WLAN networks found.\n\nPress Search to scan for nearby access points."
+                    },
+                    left = "Options",
+                    center = if (wifiScanning) "Refresh" else "Search",
+                    right = "Back"
+                )
+            } else {
+                val activeRow = selectedIndex.coerceIn(0, wifiNetworks.lastIndex)
+                val focused = wifiNetworks.getOrNull(activeRow)
+                list(
+                    title = "WLAN networks",
+                    badge = if (wifiScanning) "SCAN" else "${wifiNetworks.size}",
+                    rows = wifiNetworks.map { net ->
+                        val secTag = if (net.security == com.example.nativeos.NokiaNativeBridge.WifiSecurity.OPEN) "Open" else net.security.label
+                        val status = when {
+                            net.connected -> "Connected"
+                            net.saved -> "Saved $secTag"
+                            else -> "$secTag ${net.rssi}dBm"
+                        }
+                        sanitizeNokiaAscii(net.ssid) to status
+                    },
+                    left = "Options",
+                    center = if (focused?.connected == true) "Disc." else "Connect",
+                    right = "Back"
+                )
+            }
+        }
+        is S40Screen.WifiHotspot -> {
+            val activeHotspot = settings.wifiHotspotOn || hotspotLiveInfo.active
+            val displaySsid = hotspotLiveInfo.liveSsid.ifBlank { settings.wifiHotspotSsid }
+            val displayPw = hotspotLiveInfo.livePassword.ifBlank { settings.wifiHotspotPassword }
+            val statusText = when {
+                hotspotLiveInfo.active && hotspotLiveInfo.gatewayIp.isNotBlank() ->
+                    "Live (${hotspotLiveInfo.clientCount} clients)"
+                activeHotspot -> "On"
+                else -> "Off"
+            }
+            val gatewayText = if (hotspotLiveInfo.active && hotspotLiveInfo.gatewayIp.isNotBlank()) {
+                "${hotspotLiveInfo.gatewayIp} | ${hotspotLiveInfo.clientCount} clients"
+            } else {
+                "System tethering"
+            }
+            list(
+                title = "Hotspot & USB",
+                badge = if (activeHotspot) "AP" else "",
+                rows = listOf(
+                    "Wi-Fi hotspot" to statusText,
+                    "Network name" to sanitizeNokiaAscii(displaySsid),
+                    "Password" to if (displayPw.isBlank()) "Unset" else "********",
+                    "Security" to settings.wifiHotspotSecurity,
+                    "Gateway / USB" to sanitizeNokiaAscii(gatewayText)
+                )
+            )
+        }
         is S40Screen.LocationSettings -> list(
             title = "Location",
             rows = listOf(

@@ -453,6 +453,47 @@ object NokiaNativeBridge {
     private external fun nativeConnIsValidHotspotPassword(password: String, security: String): Boolean
     private external fun nativeConnCycleHotspotSecurity(current: String): String
     private external fun nativeConnNormalizeUsbMode(rawMode: String): String
+    private external fun nativeBtIsValidAddress(address: String): Boolean
+    private external fun nativeBtNormalizeAddress(address: String): String
+    private external fun nativeBtSetScanning(scanning: Boolean, errorText: String)
+    private external fun nativeBtIsScanning(): Boolean
+    private external fun nativeBtLastError(): String
+    private external fun nativeBtUpsertDevice(
+        address: String,
+        name: String,
+        rssi: Int,
+        devClass: Int,
+        paired: Boolean,
+        connected: Boolean
+    ): Boolean
+    private external fun nativeBtRemoveDevice(address: String): Boolean
+    private external fun nativeBtClearScanResults()
+    private external fun nativeBtMarkPaired(address: String, paired: Boolean): Boolean
+    private external fun nativeBtMarkConnected(address: String, connected: Boolean): Boolean
+    private external fun nativeBtGetDevicesPacked(filterMode: Int): Array<String>
+    private external fun nativeWifiIsValidSsid(ssid: String): Boolean
+    private external fun nativeWifiNormalizeSsid(ssid: String): String
+    private external fun nativeWifiSetScanning(scanning: Boolean, errorText: String)
+    private external fun nativeWifiIsScanning(): Boolean
+    private external fun nativeWifiLastError(): String
+    private external fun nativeWifiUpsertNetwork(
+        ssid: String,
+        bssid: String,
+        rssi: Int,
+        freqMhz: Int,
+        security: Int,
+        saved: Boolean,
+        connected: Boolean
+    ): Boolean
+    private external fun nativeWifiClearScanResults()
+    private external fun nativeWifiMarkConnected(ssid: String, connected: Boolean): Boolean
+    private external fun nativeWifiForgetNetwork(ssid: String): Boolean
+    private external fun nativeWifiConnectedSsid(): String
+    private external fun nativeWifiGetNetworksPacked(): Array<String>
+    private external fun nativeHotspotSyncTelemetry(clientCount: Int, gatewayIp: String, errorText: String)
+    private external fun nativeHotspotClientCount(): Int
+    private external fun nativeHotspotGatewayIp(): String
+    private external fun nativeHotspotLastError(): String
 
     // Pure C++20 Settings OS Service (Language, 12h/24h Time, APN, Dual SIM)
     private external fun nativeSettingsSyncState(
@@ -3228,6 +3269,356 @@ object NokiaNativeBridge {
         }
     }
 
+    enum class BtDeviceClass(val id: Int, val label: String) {
+        UNKNOWN(0, "Device"),
+        PHONE(1, "Phone"),
+        AUDIO(2, "Audio"),
+        COMPUTER(3, "PC"),
+        PERIPHERAL(4, "Accessory");
+
+        companion object {
+            fun fromId(id: Int): BtDeviceClass = entries.firstOrNull { it.id == id } ?: UNKNOWN
+        }
+    }
+
+    data class BtDeviceRecord(
+        val address: String,
+        val name: String,
+        val rssi: Int = -70,
+        val deviceClass: BtDeviceClass = BtDeviceClass.UNKNOWN,
+        val paired: Boolean = false,
+        val connected: Boolean = false
+    )
+
+    private var jvmBtScanning: Boolean = false
+    private var jvmBtLastError: String = ""
+    private val jvmBtDevices = mutableListOf<BtDeviceRecord>()
+
+    fun btIsValidAddress(raw: String): Boolean {
+        if (nativeLoaded) return nativeBtIsValidAddress(raw)
+        return raw.matches(Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"))
+    }
+
+    fun btNormalizeAddress(raw: String): String {
+        if (nativeLoaded) return nativeBtNormalizeAddress(raw)
+        val t = raw.trim()
+        return if (btIsValidAddress(t)) t.uppercase(java.util.Locale.US) else ""
+    }
+
+    fun btSetScanning(scanning: Boolean, error: String = "") {
+        if (nativeLoaded) {
+            nativeBtSetScanning(scanning, error)
+            return
+        }
+        jvmBtScanning = scanning
+        jvmBtLastError = error.trim()
+    }
+
+    fun btIsScanning(): Boolean = if (nativeLoaded) nativeBtIsScanning() else jvmBtScanning
+
+    fun btLastError(): String = if (nativeLoaded) nativeBtLastError() else jvmBtLastError
+
+    fun btUpsertDevice(
+        address: String,
+        name: String,
+        rssi: Int = -70,
+        deviceClass: BtDeviceClass = BtDeviceClass.UNKNOWN,
+        paired: Boolean = false,
+        connected: Boolean = false
+    ): Boolean {
+        if (nativeLoaded) {
+            return nativeBtUpsertDevice(address, name, rssi, deviceClass.id, paired, connected)
+        }
+        val norm = btNormalizeAddress(address)
+        if (norm.isEmpty()) return false
+        val cleanName = name.trim().ifEmpty { norm }.take(32)
+        val cleanRssi = rssi.coerceIn(-127, 20)
+        val effConnected = paired && connected
+        val idx = jvmBtDevices.indexOfFirst { it.address == norm }
+        if (idx >= 0) {
+            val prev = jvmBtDevices[idx]
+            jvmBtDevices[idx] = prev.copy(
+                name = if (cleanName == norm && prev.name != norm) prev.name else cleanName,
+                rssi = cleanRssi,
+                deviceClass = if (deviceClass != BtDeviceClass.UNKNOWN) deviceClass else prev.deviceClass,
+                paired = paired,
+                connected = effConnected
+            )
+            return true
+        }
+        if (jvmBtDevices.size >= 64) {
+            val evict = jvmBtDevices.indexOfFirst { !it.paired && !it.connected }
+            if (evict >= 0) jvmBtDevices.removeAt(evict) else return false
+        }
+        jvmBtDevices.add(BtDeviceRecord(norm, cleanName, cleanRssi, deviceClass, paired, effConnected))
+        return true
+    }
+
+    fun btRemoveDevice(address: String): Boolean {
+        if (nativeLoaded) return nativeBtRemoveDevice(address)
+        val norm = btNormalizeAddress(address)
+        if (norm.isEmpty()) return false
+        return jvmBtDevices.removeAll { it.address == norm }
+    }
+
+    fun btClearScanResults() {
+        if (nativeLoaded) {
+            nativeBtClearScanResults()
+            return
+        }
+        jvmBtDevices.removeAll { !it.paired }
+    }
+
+    fun btMarkPaired(address: String, paired: Boolean): Boolean {
+        if (nativeLoaded) return nativeBtMarkPaired(address, paired)
+        val norm = btNormalizeAddress(address)
+        val idx = jvmBtDevices.indexOfFirst { it.address == norm }
+        if (idx < 0) return false
+        val prev = jvmBtDevices[idx]
+        jvmBtDevices[idx] = prev.copy(paired = paired, connected = if (!paired) false else prev.connected)
+        return true
+    }
+
+    fun btMarkConnected(address: String, connected: Boolean): Boolean {
+        if (nativeLoaded) return nativeBtMarkConnected(address, connected)
+        val norm = btNormalizeAddress(address)
+        val idx = jvmBtDevices.indexOfFirst { it.address == norm }
+        if (idx < 0) return false
+        val prev = jvmBtDevices[idx]
+        jvmBtDevices[idx] = prev.copy(paired = prev.paired || connected, connected = connected)
+        return true
+    }
+
+    private fun parsePackedBt(packed: String): BtDeviceRecord? {
+        val parts = packed.split('\t')
+        if (parts.size < 6) return null
+        return BtDeviceRecord(
+            address = parts[0],
+            name = parts[1],
+            rssi = parts[2].toIntOrNull() ?: -70,
+            deviceClass = BtDeviceClass.fromId(parts[3].toIntOrNull() ?: 0),
+            paired = parts[4] == "1",
+            connected = parts[5] == "1"
+        )
+    }
+
+    fun btPairedDevices(): List<BtDeviceRecord> {
+        if (nativeLoaded) return nativeBtGetDevicesPacked(1).mapNotNull(::parsePackedBt)
+        return jvmBtDevices.filter { it.paired }
+            .sortedWith(compareByDescending<BtDeviceRecord> { it.connected }.thenBy { it.name })
+    }
+
+    fun btDiscoveredDevices(): List<BtDeviceRecord> {
+        if (nativeLoaded) return nativeBtGetDevicesPacked(2).mapNotNull(::parsePackedBt)
+        return jvmBtDevices.filter { !it.paired }
+            .sortedWith(compareByDescending<BtDeviceRecord> { it.rssi }.thenBy { it.name })
+    }
+
+    fun btAllDevices(): List<BtDeviceRecord> {
+        if (nativeLoaded) return nativeBtGetDevicesPacked(0).mapNotNull(::parsePackedBt)
+        return jvmBtDevices.sortedWith(
+            compareByDescending<BtDeviceRecord> { it.connected }
+                .thenByDescending { it.paired }
+                .thenByDescending { it.rssi }
+                .thenBy { it.name }
+        )
+    }
+
+    enum class WifiSecurity(val id: Int, val label: String) {
+        OPEN(0, "Open"),
+        WEP(1, "WEP"),
+        WPA_PSK(2, "WPA"),
+        WPA2_PSK(3, "WPA2"),
+        WPA3_SAE(4, "WPA3"),
+        EAP(5, "802.1X");
+
+        val requiresPassword: Boolean
+            get() = this != OPEN
+
+        companion object {
+            fun fromId(id: Int): WifiSecurity = entries.firstOrNull { it.id == id } ?: OPEN
+        }
+    }
+
+    data class WifiNetworkRecord(
+        val ssid: String,
+        val bssid: String = "",
+        val rssi: Int = -70,
+        val freqMhz: Int = 2412,
+        val security: WifiSecurity = WifiSecurity.OPEN,
+        val saved: Boolean = false,
+        val connected: Boolean = false
+    ) {
+        val bandLabel: String
+            get() = if (freqMhz >= 4900) "5 GHz" else "2.4 GHz"
+    }
+
+    private var jvmWifiScanning: Boolean = false
+    private var jvmWifiLastError: String = ""
+    private var jvmWifiConnectedSsid: String = ""
+    private val jvmWifiNetworks = mutableListOf<WifiNetworkRecord>()
+    private var jvmHotspotClientCount: Int = 0
+    private var jvmHotspotGatewayIp: String = ""
+    private var jvmHotspotLastError: String = ""
+
+    fun wifiIsValidSsid(raw: String): Boolean {
+        if (nativeLoaded) return nativeWifiIsValidSsid(raw)
+        return wifiNormalizeSsid(raw).isNotEmpty()
+    }
+
+    fun wifiNormalizeSsid(raw: String): String {
+        if (nativeLoaded) return nativeWifiNormalizeSsid(raw)
+        val t = raw.trim()
+        if (t.isEmpty() || t.length > 32) return ""
+        if (t.any { it.code < 0x20 || it.code == 0x7F }) return ""
+        return t
+    }
+
+    fun wifiSetScanning(scanning: Boolean, error: String = "") {
+        if (nativeLoaded) {
+            nativeWifiSetScanning(scanning, error)
+            return
+        }
+        jvmWifiScanning = scanning
+        jvmWifiLastError = error.trim()
+    }
+
+    fun wifiIsScanning(): Boolean = if (nativeLoaded) nativeWifiIsScanning() else jvmWifiScanning
+
+    fun wifiLastError(): String = if (nativeLoaded) nativeWifiLastError() else jvmWifiLastError
+
+    fun wifiUpsertNetwork(
+        ssid: String,
+        bssid: String = "",
+        rssi: Int = -70,
+        freqMhz: Int = 2412,
+        security: WifiSecurity = WifiSecurity.OPEN,
+        saved: Boolean = false,
+        connected: Boolean = false
+    ): Boolean {
+        if (nativeLoaded) {
+            return nativeWifiUpsertNetwork(ssid, bssid, rssi, freqMhz, security.id, saved, connected)
+        }
+        val cleanSsid = wifiNormalizeSsid(ssid)
+        if (cleanSsid.isEmpty()) return false
+        val normBssid = btNormalizeAddress(bssid)
+        val cleanRssi = rssi.coerceIn(-120, 0)
+        val cleanFreq = if (freqMhz > 0) freqMhz else 2412
+        val effSaved = saved || connected
+        if (connected) {
+            for (i in jvmWifiNetworks.indices) {
+                jvmWifiNetworks[i] = jvmWifiNetworks[i].copy(connected = false)
+            }
+            jvmWifiConnectedSsid = cleanSsid
+        }
+        val idx = jvmWifiNetworks.indexOfFirst { it.ssid == cleanSsid }
+        if (idx >= 0) {
+            val prev = jvmWifiNetworks[idx]
+            jvmWifiNetworks[idx] = prev.copy(
+                bssid = normBssid.ifEmpty { prev.bssid },
+                rssi = cleanRssi,
+                freqMhz = cleanFreq,
+                security = security,
+                saved = prev.saved || effSaved,
+                connected = connected
+            )
+            return true
+        }
+        if (jvmWifiNetworks.size >= 64) {
+            val evict = jvmWifiNetworks.indexOfFirst { !it.saved && !it.connected }
+            if (evict >= 0) jvmWifiNetworks.removeAt(evict) else return false
+        }
+        jvmWifiNetworks.add(WifiNetworkRecord(cleanSsid, normBssid, cleanRssi, cleanFreq, security, effSaved, connected))
+        return true
+    }
+
+    fun wifiClearScanResults() {
+        if (nativeLoaded) {
+            nativeWifiClearScanResults()
+            return
+        }
+        jvmWifiNetworks.removeAll { !it.saved && !it.connected }
+    }
+
+    fun wifiMarkConnected(ssid: String, connected: Boolean): Boolean {
+        if (nativeLoaded) return nativeWifiMarkConnected(ssid, connected)
+        val cleanSsid = wifiNormalizeSsid(ssid)
+        if (cleanSsid.isEmpty()) return false
+        var found = false
+        for (i in jvmWifiNetworks.indices) {
+            val cur = jvmWifiNetworks[i]
+            if (cur.ssid == cleanSsid) {
+                found = true
+                jvmWifiNetworks[i] = cur.copy(connected = connected, saved = cur.saved || connected)
+            } else if (connected) {
+                jvmWifiNetworks[i] = cur.copy(connected = false)
+            }
+        }
+        if (!found && connected) {
+            return wifiUpsertNetwork(cleanSsid, rssi = -55, saved = true, connected = true)
+        }
+        if (connected) {
+            jvmWifiConnectedSsid = cleanSsid
+        } else if (jvmWifiConnectedSsid == cleanSsid) {
+            jvmWifiConnectedSsid = ""
+        }
+        return found
+    }
+
+    fun wifiForgetNetwork(ssid: String): Boolean {
+        if (nativeLoaded) return nativeWifiForgetNetwork(ssid)
+        val cleanSsid = wifiNormalizeSsid(ssid)
+        if (cleanSsid.isEmpty()) return false
+        if (jvmWifiConnectedSsid == cleanSsid) jvmWifiConnectedSsid = ""
+        return jvmWifiNetworks.removeAll { it.ssid == cleanSsid }
+    }
+
+    fun wifiConnectedSsid(): String =
+        if (nativeLoaded) nativeWifiConnectedSsid() else jvmWifiConnectedSsid
+
+    private fun parsePackedWifi(packed: String): WifiNetworkRecord? {
+        val parts = packed.split('\t')
+        if (parts.size < 7) return null
+        return WifiNetworkRecord(
+            ssid = parts[0],
+            bssid = parts[1],
+            rssi = parts[2].toIntOrNull() ?: -70,
+            freqMhz = parts[3].toIntOrNull() ?: 2412,
+            security = WifiSecurity.fromId(parts[4].toIntOrNull() ?: 0),
+            saved = parts[5] == "1",
+            connected = parts[6] == "1"
+        )
+    }
+
+    fun wifiAllNetworks(): List<WifiNetworkRecord> {
+        if (nativeLoaded) return nativeWifiGetNetworksPacked().mapNotNull(::parsePackedWifi)
+        return jvmWifiNetworks.sortedWith(
+            compareByDescending<WifiNetworkRecord> { it.connected }
+                .thenByDescending { it.saved }
+                .thenByDescending { it.rssi }
+                .thenBy { it.ssid }
+        )
+    }
+
+    fun hotspotSyncTelemetry(clientCount: Int, gatewayIp: String, error: String = "") {
+        if (nativeLoaded) {
+            nativeHotspotSyncTelemetry(clientCount, gatewayIp, error)
+            return
+        }
+        jvmHotspotClientCount = clientCount.coerceAtLeast(0)
+        jvmHotspotGatewayIp = gatewayIp.trim()
+        jvmHotspotLastError = error.trim()
+    }
+
+    fun hotspotClientCount(): Int =
+        if (nativeLoaded) nativeHotspotClientCount() else jvmHotspotClientCount
+
+    fun hotspotGatewayIp(): String =
+        if (nativeLoaded) nativeHotspotGatewayIp() else jvmHotspotGatewayIp
+
+    fun hotspotLastError(): String =
+        if (nativeLoaded) nativeHotspotLastError() else jvmHotspotLastError
+
     // =========================================================================
     // Pure C++20 Nokia S40 OS Settings Service wrappers
     // (Language, 12h/24h Time, APN/Config, Dual SIM Resolution)
@@ -3959,6 +4350,8 @@ object NokiaNativeBridge {
         "call_divert_settings", "call_barring_settings", "access_codes_settings", "boot_settings" ->
             UiSoftkeys("Select", "Change", "Back")
         "wifi_hotspot" -> UiSoftkeys("Options", "Open", "Back")
+        "wifi_manager" -> UiSoftkeys("Options", "Select", "Back")
+        "wifi_networks" -> UiSoftkeys("Options", "Connect", "Back")
         else -> UiSoftkeys("Select", "Select", "Back")
     }
 

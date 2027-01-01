@@ -4,9 +4,12 @@
 
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -17,7 +20,79 @@ void onSignal(int) {
     g_running = 0;
 }
 
+void syncLinuxFbState(
+    const NokiaHalDevice& hal,
+    const nokia::NokiaOsCore& core,
+    nokia::NokiaFbRenderState& fbState
+) {
+    if (hal.power.get_battery_percent != nullptr) {
+        fbState.batteryPercent = static_cast<int32_t>(hal.power.get_battery_percent(hal.user_ctx));
+    }
+    if (hal.power.is_charging != nullptr) {
+        fbState.charging = hal.power.is_charging(hal.user_ctx);
+    }
+    fbState.torchOn = core.isTorchOn();
+
+    const std::time_t nowSec = std::time(nullptr);
+    std::tm tmLocal{};
+    if (localtime_r(&nowSec, &tmLocal) != nullptr) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%02d:%02d", tmLocal.tm_hour, tmLocal.tm_min);
+        fbState.clockText = buf;
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "%02d.%02d.%04d",
+            tmLocal.tm_mday,
+            tmLocal.tm_mon + 1,
+            tmLocal.tm_year + 1900
+        );
+        fbState.dateText = buf;
+    }
 }
+
+void dispatchUiAction(
+    nokia::NokiaOsCore& core,
+    int32_t halKeyCode,
+    const nokia::NokiaUiActionResult& act
+) {
+    using nokia::NokiaUiActionType;
+    using nokia::NokiaUiEngine;
+    switch (act.type) {
+        case NokiaUiActionType::OPEN_MAIN_MENU:
+            core.uiPushScreen("main_menu", "Menu", "Options", "Select", "Back", 18, 0);
+            break;
+        case NokiaUiActionType::ACTIVATE:
+            if (core.uiCurrentRoute() == "standby" && halKeyCode == NOKIA_KEY_SOFT_LEFT) {
+                core.uiPushScreen("go_to_shortcuts", "Go to", "Select", "Open", "Back",
+                                  NokiaUiEngine::shortcutsItemCount(), 0);
+            } else if (core.uiCurrentRoute() == "standby" && halKeyCode == NOKIA_KEY_SOFT_RIGHT) {
+                core.uiPushScreen("contacts_list", "Contacts", "Options", "View", "Back", 0, 0);
+            } else if (!act.targetRoute.empty()) {
+                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
+            }
+            break;
+        case NokiaUiActionType::NAVIGATE_SETTINGS_ITEM:
+        case NokiaUiActionType::NAVIGATE_MESSAGING_ITEM:
+        case NokiaUiActionType::NAVIGATE_CALL_REGISTER_ITEM:
+        case NokiaUiActionType::NAVIGATE_MEDIA_ITEM:
+        case NokiaUiActionType::NAVIGATE_ORGANISER_ITEM:
+        case NokiaUiActionType::NAVIGATE_WEB_ITEM:
+            if (!act.targetRoute.empty()) {
+                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
+            }
+            break;
+        case NokiaUiActionType::ACTIVATE_SHORTCUT:
+            if (!act.targetRoute.empty()) {
+                core.uiPushScreen(act.targetRoute, "", "Options", "Open", "Back", 0, 0);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     bool headlessCheck = false;
@@ -33,7 +108,7 @@ int main(int argc, char** argv) {
     NokiaHalDevice hal = nokia_hal_create_platform_device();
     nokia::NokiaOsCore core(hal);
     core.beginBoot(nokia::NokiaBootMode::NORMAL);
-    core.initialize(0, 0, 160);
+    core.initialize(0, 0, 240);
 
     const char* envFontDir = std::getenv("NOKIA_FONT_DIR");
     const char* fontDir = (envFontDir != nullptr && envFontDir[0] != '\0')
@@ -42,8 +117,8 @@ int main(int argc, char** argv) {
     nokia::NokiaFontEngine::instance().loadFontsFromDirectory(fontDir);
 
     const auto vp = core.currentViewport();
-    const int32_t width = vp.physicalW > 0 ? vp.physicalW : 240;
-    const int32_t height = vp.physicalH > 0 ? vp.physicalH : 320;
+    const int32_t width = vp.physicalW > 0 ? vp.physicalW : 480;
+    const int32_t height = vp.physicalH > 0 ? vp.physicalH : 600;
     std::vector<uint32_t> framebuffer(
         static_cast<size_t>(width) * static_cast<size_t>(height),
         0xFF000000u
@@ -52,10 +127,8 @@ int main(int argc, char** argv) {
     core.markBootHealthy();
 
     nokia::NokiaFbRenderState fbState{};
-    fbState.mode = 0;
-    fbState.softLeft = "Go to";
-    fbState.softCenter = "Menu";
-    fbState.softRight = "Names";
+    fbState.mode = 0; // Keep softkeys empty so NokiaUiEngine::currentSoftkeys() controls every screen
+    syncLinuxFbState(hal, core, fbState);
 
     if (headlessCheck) {
         const bool rendered = core.uiRenderFramebuffer(
@@ -74,9 +147,15 @@ int main(int argc, char** argv) {
         NokiaHalKeyEvent ev{};
         while (core.pollKey(ev)) {
             if (ev.pressed) {
-                (void)core.uiHandleKey(static_cast<int32_t>(ev.code), 0);
+                if (core.uiCurrentRoute() == "standby" && ev.code == NOKIA_KEY_UP) {
+                    (void)core.handleStandbyKey(NOKIA_KEY_UP, true);
+                } else {
+                    const auto act = core.uiHandleKey(static_cast<int32_t>(ev.code), core.uiCurrentItemCount());
+                    dispatchUiAction(core, static_cast<int32_t>(ev.code), act);
+                }
             }
         }
+        syncLinuxFbState(hal, core, fbState);
         if (core.uiRenderFramebuffer(framebuffer.data(), width, width, height, fbState)) {
             if (hal.display.present_rgba != nullptr) {
                 hal.display.present_rgba(hal.user_ctx, framebuffer.data(), width, height);

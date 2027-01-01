@@ -480,9 +480,10 @@ public:
                 referer.c_str()
             );
         }
-        if (!destPath.empty()) {
-            callback->Continue(destPath, false);
+        if (destPath.empty()) {
+            return false;
         }
+        callback->Continue(destPath, false);
         return true;
     }
 
