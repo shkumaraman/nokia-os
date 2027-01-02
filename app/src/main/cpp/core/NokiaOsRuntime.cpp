@@ -1699,7 +1699,7 @@ void NokiaOsRuntime::handleScreenKey(NokiaKeyCode code, bool isLongPress, uint64
             return;
         }
         if (code == NOKIA_KEY_LEFT) {
-            navigateToRoute("message_compose");
+            navigateToRoute("message_compose_sms");
             return;
         }
         if (code == NOKIA_KEY_RIGHT) {

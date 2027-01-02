@@ -293,60 +293,74 @@ void NokiaBrowserController::enforceLowRamTabPolicy(int32_t activeId) {
 }
 
 bool NokiaBrowserController::navigate(const std::string& rawUrlOrQuery) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const std::string safeUrl = normalizeAddressOrSearch(rawUrlOrQuery);
-    if (!isSchemeAllowed(safeUrl)) return false;
+    int32_t tabId = 0;
+    std::string safeUrl;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        safeUrl = normalizeAddressOrSearch(rawUrlOrQuery);
+        if (!isSchemeAllowed(safeUrl)) return false;
 
-    focus_.clear();
-    resetPointerUnlocked();
-    if (auto* tab = findTabMutable(activeTabId_)) {
-        tab->url = safeUrl;
-        tab->loadState = BrowserLoadState::LOADING;
-        tab->hasLiveRenderer = true;
+        focus_.clear();
+        resetPointerUnlocked();
+        if (auto* tab = findTabMutable(activeTabId_)) {
+            tab->url = safeUrl;
+            tab->loadState = BrowserLoadState::LOADING;
+            tab->hasLiveRenderer = true;
+        }
+
+        activePageInfo_.url = safeUrl;
+        activePageInfo_.origin = extractOrigin(safeUrl);
+        activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
+        activePageInfo_.tlsVerified = false;
+        activePageInfo_.loadState = BrowserLoadState::LOADING;
+        activePageInfo_.loadProgress = 5;
+        activePageInfo_.lastError.clear();
+
+        enforceLowRamTabPolicy(activeTabId_);
+        tabId = activeTabId_;
+        engine = engine_.get();
     }
-
-    activePageInfo_.url = safeUrl;
-    activePageInfo_.origin = extractOrigin(safeUrl);
-    activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
-    activePageInfo_.tlsVerified = false;
-    activePageInfo_.loadState = BrowserLoadState::LOADING;
-    activePageInfo_.loadProgress = 5;
-    activePageInfo_.lastError.clear();
-
-    enforceLowRamTabPolicy(activeTabId_);
-    return engine_ ? engine_->loadUrl(activeTabId_, safeUrl) : true;
+    return engine ? engine->loadUrl(tabId, safeUrl) : true;
 }
 
 bool NokiaBrowserController::openMailApp(const std::string& gmailUrl) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    appProfile_ = BrowserAppProfile::GMAIL_MAIL_APP;
-    if (engine_) {
-        engine_->setAppProfile(appProfile_);
+    int32_t tabId = 0;
+    std::string safeUrl;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        appProfile_ = BrowserAppProfile::GMAIL_MAIL_APP;
+        if (engine_) {
+            engine_->setAppProfile(appProfile_);
+        }
+        const std::string raw = gmailUrl.empty() ? "https://mail.google.com/" : gmailUrl;
+        safeUrl = normalizeAddressOrSearch(raw);
+        if (!isSchemeAllowed(safeUrl)) return false;
+
+        focus_.clear();
+        resetPointerUnlocked();
+        if (auto* tab = findTabMutable(activeTabId_)) {
+            tab->url = safeUrl;
+            tab->title = "Gmail";
+            tab->loadState = BrowserLoadState::LOADING;
+            tab->hasLiveRenderer = true;
+        }
+
+        activePageInfo_.url = safeUrl;
+        activePageInfo_.title = "Gmail";
+        activePageInfo_.origin = extractOrigin(safeUrl);
+        activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
+        activePageInfo_.tlsVerified = false;
+        activePageInfo_.loadState = BrowserLoadState::LOADING;
+        activePageInfo_.loadProgress = 5;
+        activePageInfo_.lastError.clear();
+
+        enforceLowRamTabPolicy(activeTabId_);
+        tabId = activeTabId_;
+        engine = engine_.get();
     }
-    const std::string raw = gmailUrl.empty() ? "https://mail.google.com/" : gmailUrl;
-    const std::string safeUrl = normalizeAddressOrSearch(raw);
-    if (!isSchemeAllowed(safeUrl)) return false;
-
-    focus_.clear();
-    resetPointerUnlocked();
-    if (auto* tab = findTabMutable(activeTabId_)) {
-        tab->url = safeUrl;
-        tab->title = "Gmail";
-        tab->loadState = BrowserLoadState::LOADING;
-        tab->hasLiveRenderer = true;
-    }
-
-    activePageInfo_.url = safeUrl;
-    activePageInfo_.title = "Gmail";
-    activePageInfo_.origin = extractOrigin(safeUrl);
-    activePageInfo_.isHttps = toLowerAscii(safeUrl).starts_with("https://");
-    activePageInfo_.tlsVerified = false;
-    activePageInfo_.loadState = BrowserLoadState::LOADING;
-    activePageInfo_.loadProgress = 5;
-    activePageInfo_.lastError.clear();
-
-    enforceLowRamTabPolicy(activeTabId_);
-    return engine_ ? engine_->loadUrl(activeTabId_, safeUrl) : true;
+    return engine ? engine->loadUrl(tabId, safeUrl) : true;
 }
 
 BrowserCursorKind NokiaBrowserController::resolveCursorKind(
@@ -361,97 +375,135 @@ BrowserCursorKind NokiaBrowserController::resolveCursorKind(
 }
 
 void NokiaBrowserController::stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (engine_) engine_->stopLoading(activeTabId_);
-    activePageInfo_.loadState = BrowserLoadState::LOADED;
-    activePageInfo_.loadProgress = 100;
+    int32_t tabId = 0;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        tabId = activeTabId_;
+        engine = engine_.get();
+        activePageInfo_.loadState = BrowserLoadState::LOADED;
+        activePageInfo_.loadProgress = 100;
+    }
+    if (engine) engine->stopLoading(tabId);
 }
 
 void NokiaBrowserController::reload() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    focus_.clear();
-    resetPointerUnlocked();
-    activePageInfo_.loadState = BrowserLoadState::LOADING;
-    activePageInfo_.loadProgress = 5;
-    if (engine_) engine_->reload(activeTabId_);
+    int32_t tabId = 0;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        focus_.clear();
+        resetPointerUnlocked();
+        activePageInfo_.loadState = BrowserLoadState::LOADING;
+        activePageInfo_.loadProgress = 5;
+        tabId = activeTabId_;
+        engine = engine_.get();
+    }
+    if (engine) engine->reload(tabId);
 }
 
 bool NokiaBrowserController::back() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    focus_.clear();
-    resetPointerUnlocked();
-    return engine_ ? engine_->goBack(activeTabId_) : false;
+    int32_t tabId = 0;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        focus_.clear();
+        resetPointerUnlocked();
+        tabId = activeTabId_;
+        engine = engine_.get();
+    }
+    return engine ? engine->goBack(tabId) : false;
 }
 
 bool NokiaBrowserController::forward() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    focus_.clear();
-    resetPointerUnlocked();
-    return engine_ ? engine_->goForward(activeTabId_) : false;
+    int32_t tabId = 0;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        focus_.clear();
+        resetPointerUnlocked();
+        tabId = activeTabId_;
+        engine = engine_.get();
+    }
+    return engine ? engine->goForward(tabId) : false;
 }
 
 int32_t NokiaBrowserController::openNewTab(const std::string& urlOrEmpty) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const int32_t maxTabs = std::clamp(memoryPolicy_.maxCachedTabs + 2, 1, 3);
-    if (static_cast<int32_t>(tabs_.size()) >= maxTabs) {
-        // Evict oldest inactive tab to protect 512 MB RAM
-        auto it = std::find_if(tabs_.begin(), tabs_.end(), [this](const BrowserTabSummary& t) {
-            return t.tabId != activeTabId_;
-        });
-        if (it != tabs_.end()) {
-            if (engine_) engine_->closeTab(it->tabId);
-            tabs_.erase(it);
+    int32_t newId = 0;
+    std::string targetUrl;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const int32_t maxTabs = std::clamp(memoryPolicy_.maxCachedTabs + 2, 1, 3);
+        if (static_cast<int32_t>(tabs_.size()) >= maxTabs) {
+            // Evict oldest inactive tab to protect 512 MB RAM
+            auto it = std::find_if(tabs_.begin(), tabs_.end(), [this](const BrowserTabSummary& t) {
+                return t.tabId != activeTabId_;
+            });
+            if (it != tabs_.end()) {
+                if (engine_) engine_->closeTab(it->tabId);
+                tabs_.erase(it);
+            }
         }
-    }
 
-    const int32_t newId = nextTabId_++;
-    const std::string targetUrl = urlOrEmpty.empty() ? settings_.homeUrl : normalizeAddressOrSearch(urlOrEmpty);
-    for (auto& t : tabs_) t.isActive = false;
-    tabs_.push_back(BrowserTabSummary{
-        .tabId = newId,
-        .url = targetUrl,
-        .title = "Loading...",
-        .isActive = true,
-        .hasLiveRenderer = true,
-        .loadState = BrowserLoadState::LOADING
-    });
-    activeTabId_ = newId;
-    focus_.clear();
-    resetPointerUnlocked();
+        newId = nextTabId_++;
+        targetUrl = urlOrEmpty.empty() ? settings_.homeUrl : normalizeAddressOrSearch(urlOrEmpty);
+        for (auto& t : tabs_) t.isActive = false;
+        tabs_.push_back(BrowserTabSummary{
+            .tabId = newId,
+            .url = targetUrl,
+            .title = "Loading...",
+            .isActive = true,
+            .hasLiveRenderer = true,
+            .loadState = BrowserLoadState::LOADING
+        });
+        activeTabId_ = newId;
+        focus_.clear();
+        resetPointerUnlocked();
 
-    if (engine_) {
-        engine_->createTab(newId);
-        engine_->activateTab(newId);
-        enforceLowRamTabPolicy(newId);
-        engine_->loadUrl(newId, targetUrl);
+        if (engine_) {
+            engine_->createTab(newId);
+            engine_->activateTab(newId);
+            enforceLowRamTabPolicy(newId);
+        }
+        engine = engine_.get();
     }
+    if (engine) engine->loadUrl(newId, targetUrl);
     return newId;
 }
 
 bool NokiaBrowserController::switchToTab(int32_t tabId) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto* target = findTabMutable(tabId);
-    if (!target) return false;
+    std::string reloadUrl;
+    IBrowserEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto* target = findTabMutable(tabId);
+        if (!target) return false;
 
-    for (auto& t : tabs_) t.isActive = (t.tabId == tabId);
-    activeTabId_ = tabId;
-    focus_.clear();
-    resetPointerUnlocked();
+        for (auto& t : tabs_) t.isActive = (t.tabId == tabId);
+        activeTabId_ = tabId;
+        focus_.clear();
+        resetPointerUnlocked();
 
-    activePageInfo_.url = target->url;
-    activePageInfo_.title = target->title;
-    activePageInfo_.origin = extractOrigin(target->url);
-    activePageInfo_.isHttps = toLowerAscii(target->url).starts_with("https://");
-    activePageInfo_.loadState = target->loadState;
+        activePageInfo_.url = target->url;
+        activePageInfo_.title = target->title;
+        activePageInfo_.origin = extractOrigin(target->url);
+        activePageInfo_.isHttps = toLowerAscii(target->url).starts_with("https://");
+        activePageInfo_.loadState = target->loadState;
 
-    if (engine_) {
-        engine_->activateTab(tabId);
-        enforceLowRamTabPolicy(tabId);
-        if (!target->hasLiveRenderer && !target->url.empty()) {
-            engine_->loadUrl(tabId, target->url);
+        if (engine_) {
+            engine_->activateTab(tabId);
+            enforceLowRamTabPolicy(tabId);
+            if (!target->hasLiveRenderer && !target->url.empty()) {
+                reloadUrl = target->url;
+            }
         }
+        target->hasLiveRenderer = true;
+        engine = engine_.get();
     }
-    target->hasLiveRenderer = true;
+    if (engine && !reloadUrl.empty()) {
+        engine->loadUrl(tabId, reloadUrl);
+    }
     return true;
 }
 
@@ -483,46 +535,55 @@ BrowserNavigationCommand NokiaBrowserController::handleKey(
     bool isLongPress,
     int32_t repeatTicks
 ) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    BrowserNavigationCommand cmd = NokiaBrowserInput::mapPageKey(code, isLongPress, repeatTicks);
+    BrowserNavigationCommand cmd;
+    int32_t goBackTabId = 0;
+    IBrowserEngine* goBackEngine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cmd = NokiaBrowserInput::mapPageKey(code, isLongPress, repeatTicks);
 
-    if (cmd.type == BrowserNavigationCommand::Type::FOCUS_NEXT) {
-        cmd = focus_.step(cmd.direction, isLongPress, repeatTicks);
-        if (engine_ && (cmd.scrollDx != 0 || cmd.scrollDy != 0)) {
-            engine_->scrollBy(activeTabId_, cmd.scrollDx, cmd.scrollDy);
-        }
-        return cmd;
-    }
-
-    if (cmd.type == BrowserNavigationCommand::Type::ACTIVATE_FOCUSED) {
-        const auto* focused = focus_.currentFocus();
-        if (focused) {
-            cmd.targetNodeId = focused->nodeId;
-            if (engine_) {
-                engine_->activateNode(activeTabId_, focused->nodeId, focused->rect.centerX(), focused->rect.centerY());
+        if (cmd.type == BrowserNavigationCommand::Type::FOCUS_NEXT) {
+            cmd = focus_.step(cmd.direction, isLongPress, repeatTicks);
+            if (engine_ && (cmd.scrollDx != 0 || cmd.scrollDy != 0)) {
+                engine_->scrollBy(activeTabId_, cmd.scrollDx, cmd.scrollDy);
             }
+            return cmd;
         }
-        return cmd;
+
+        if (cmd.type == BrowserNavigationCommand::Type::ACTIVATE_FOCUSED) {
+            const auto* focused = focus_.currentFocus();
+            if (focused) {
+                cmd.targetNodeId = focused->nodeId;
+                if (engine_) {
+                    engine_->activateNode(activeTabId_, focused->nodeId, focused->rect.centerX(), focused->rect.centerY());
+                }
+            }
+            return cmd;
+        }
+
+        if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BY) {
+            if (engine_ && (cmd.scrollDx != 0 || cmd.scrollDy != 0)) {
+                engine_->scrollBy(activeTabId_, cmd.scrollDx, cmd.scrollDy);
+            }
+        } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_TOP && engine_) {
+            engine_->scrollToEdge(activeTabId_, false);
+        } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BOTTOM && engine_) {
+            engine_->scrollToEdge(activeTabId_, true);
+        } else if (cmd.type == BrowserNavigationCommand::Type::ZOOM_IN) {
+            settings_.zoomPercent = std::clamp(settings_.zoomPercent + 15, 70, 200);
+            if (engine_) engine_->setZoomPercent(activeTabId_, settings_.zoomPercent, settings_.textScalePercent);
+        } else if (cmd.type == BrowserNavigationCommand::Type::ZOOM_OUT) {
+            settings_.zoomPercent = std::clamp(settings_.zoomPercent - 15, 70, 200);
+            if (engine_) engine_->setZoomPercent(activeTabId_, settings_.zoomPercent, settings_.textScalePercent);
+        } else if (cmd.type == BrowserNavigationCommand::Type::GO_BACK && engine_) {
+            goBackTabId = activeTabId_;
+            goBackEngine = engine_.get();
+        }
     }
 
-    if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BY) {
-        if (engine_ && (cmd.scrollDx != 0 || cmd.scrollDy != 0)) {
-            engine_->scrollBy(activeTabId_, cmd.scrollDx, cmd.scrollDy);
-        }
-    } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_TOP && engine_) {
-        engine_->scrollToEdge(activeTabId_, false);
-    } else if (cmd.type == BrowserNavigationCommand::Type::SCROLL_BOTTOM && engine_) {
-        engine_->scrollToEdge(activeTabId_, true);
-    } else if (cmd.type == BrowserNavigationCommand::Type::ZOOM_IN) {
-        settings_.zoomPercent = std::clamp(settings_.zoomPercent + 15, 70, 200);
-        if (engine_) engine_->setZoomPercent(activeTabId_, settings_.zoomPercent, settings_.textScalePercent);
-    } else if (cmd.type == BrowserNavigationCommand::Type::ZOOM_OUT) {
-        settings_.zoomPercent = std::clamp(settings_.zoomPercent - 15, 70, 200);
-        if (engine_) engine_->setZoomPercent(activeTabId_, settings_.zoomPercent, settings_.textScalePercent);
-    } else if (cmd.type == BrowserNavigationCommand::Type::GO_BACK && engine_) {
-        engine_->goBack(activeTabId_);
+    if (goBackEngine) {
+        goBackEngine->goBack(goBackTabId);
     }
-
     return cmd;
 }
 

@@ -500,7 +500,8 @@ bool apiInitialize(void* ctx, const NokiaWpeConfigV1* config) {
         s->mainLoop = g_main_loop_new(s->mainCtx, FALSE);
         std::promise<bool> ready;
         auto fut = ready.get_future();
-        s->loopThread = std::thread([s, &ready]() {
+        const bool initialCookiesEnabled = config->cookies_enabled;
+        s->loopThread = std::thread([s, &ready, initialCookiesEnabled]() {
             g_main_context_push_thread_default(s->mainCtx);
             s->webCtx = webkit_web_context_new();
             webkit_web_context_set_cache_model(s->webCtx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
@@ -509,7 +510,7 @@ bool apiInitialize(void* ctx, const NokiaWpeConfigV1* config) {
             g_signal_connect(s->netSession, "download-started", G_CALLBACK(onDownloadStarted), s);
             WebKitCookieManager* cm = webkit_network_session_get_cookie_manager(s->netSession);
             if (cm) {
-                webkit_cookie_manager_set_accept_policy(cm, s->cookiesEnabled ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY : WEBKIT_COOKIE_POLICY_ACCEPT_NEVER);
+                webkit_cookie_manager_set_accept_policy(cm, initialCookiesEnabled ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY : WEBKIT_COOKIE_POLICY_ACCEPT_NEVER);
             }
             ready.set_value(true);
             if (!s->stopping.load()) {

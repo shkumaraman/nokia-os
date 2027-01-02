@@ -297,7 +297,10 @@ uint64_t NokiaMediaPlayerService::seekAudioBy(const NokiaHalDevice& hal, int64_t
                            (now - lastMusicSeekAtMs_) < kRapidSeekWindowMs);
     uint64_t base = music_.positionMs;
     if (!useAccum && activeKind_ == NOKIA_MEDIA_AUDIO && hal.media.get_position_ms) {
-        base = hal.media.get_position_ms(hal.user_ctx);
+        const uint64_t halPos = hal.media.get_position_ms(hal.user_ctx);
+        if (halPos > 0ULL || base == 0ULL) {
+            base = halPos;
+        }
     }
     const uint64_t dur = (music_.durationMs > 0ULL)
         ? music_.durationMs
@@ -616,7 +619,10 @@ uint64_t NokiaMediaPlayerService::seekVideoBy(const NokiaHalDevice& hal, int64_t
                            (now - lastVideoSeekAtMs_) < kRapidSeekWindowMs);
     uint64_t base = video_.positionMs;
     if (!useAccum && activeKind_ == NOKIA_MEDIA_VIDEO && hal.media.get_position_ms) {
-        base = hal.media.get_position_ms(hal.user_ctx);
+        const uint64_t halPos = hal.media.get_position_ms(hal.user_ctx);
+        if (halPos > 0ULL || base == 0ULL) {
+            base = halPos;
+        }
     }
     const uint64_t dur = (video_.durationMs > 0ULL)
         ? video_.durationMs

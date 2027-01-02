@@ -120,9 +120,15 @@ bool NokiaOsRuntime::handleContactsMsgRoute(const std::string& route) {
 
     // Messaging routes
     if (route == "message_compose" || route == "message_compose_sms") {
-        if (route == "message_compose_sms") cm_.editingDraftId = 0;
-        cm_.composeType = "SMS";
-        core_.uiEngine_.pushScreen("message_compose", "Write message", "Options", "Edit", "Back", 3, 0);
+        if (route == "message_compose_sms") {
+            cm_.editingDraftId = 0;
+            cm_.composeType = "SMS";
+        } else if (cm_.composeType.empty()) {
+            cm_.composeType = "SMS";
+        }
+        const bool hasExtraRow = (cm_.composeType == "EMAIL" || cm_.composeType == "MMS" || cm_.composeType == "AUDIO");
+        const char* title = (cm_.composeType == "EMAIL") ? "Write email" : "Write message";
+        core_.uiEngine_.pushScreen("message_compose", title, "Options", "Edit", "Back", hasExtraRow ? 4 : 3, 0);
         return true;
     }
     if (route == "message_compose_mms") {
