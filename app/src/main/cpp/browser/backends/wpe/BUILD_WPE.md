@@ -16,7 +16,8 @@ Or manually (Debian Trixie/Sid):
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   cmake ninja-build g++ pkg-config \
-  libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev
+  libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev libwayland-dev libglib2.0-dev \
+  libegl-dev libgles-dev
 
 cmake -S app/src/main/cpp -B build-linux-wpe -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \

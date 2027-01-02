@@ -52,7 +52,7 @@ std::string formatMmSsOrg(uint64_t ms) {
     const uint64_t sec = ms / 1000ULL;
     const uint64_t m = sec / 60ULL;
     const uint64_t s = sec % 60ULL;
-    char buf[16]{};
+    char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%02llu:%02llu",
                   static_cast<unsigned long long>(m),
                   static_cast<unsigned long long>(s));

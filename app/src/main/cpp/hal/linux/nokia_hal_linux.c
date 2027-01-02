@@ -904,7 +904,7 @@ static bool linux_media_play(void* ctx) {
             }
         }
     } else if (linux_bt_has_tool("mpv")) {
-        char mpv_vol[24];
+        char mpv_vol[32];
         snprintf(mpv_vol, sizeof(mpv_vol), "--volume=%s", vol_str);
         if (g_hw.media_kind == NOKIA_MEDIA_AUDIO) {
             const char* argv[] = {"mpv", "--no-video", mpv_vol, g_hw.media_path, NULL};
@@ -1394,14 +1394,17 @@ static bool linux_mail_send_smtp(
             memcpy(raw + 2u + ulen, password, plen);
             char b64[768];
             if (linux_mail_b64_encode(raw, 2u + ulen + plen, b64, sizeof(b64))) {
-                pos += snprintf(script + pos, sizeof(script) - (size_t)pos, "AUTH PLAIN %s\r\n", b64);
+                int w = snprintf(script + pos, sizeof(script) - (size_t)pos, "AUTH PLAIN %s\r\n", b64);
+                if (w <= 0 || (size_t)w >= sizeof(script) - (size_t)pos) return false;
+                pos += w;
             }
         }
     }
-    pos += snprintf(script + pos, sizeof(script) - (size_t)pos,
-                    "MAIL FROM:<%s>\r\nRCPT TO:<%s>\r\nDATA\r\n%s\r\n.\r\nQUIT\r\n",
-                    cfrom, cto, rfc5322_body);
-    if (pos <= 0 || (size_t)pos >= sizeof(script)) return false;
+    int tail = snprintf(script + pos, sizeof(script) - (size_t)pos,
+                        "MAIL FROM:<%s>\r\nRCPT TO:<%s>\r\nDATA\r\n%s\r\n.\r\nQUIT\r\n",
+                        cfrom, cto, rfc5322_body);
+    if (tail <= 0 || (size_t)tail >= sizeof(script) - (size_t)pos) return false;
+    pos += tail;
 
     char rx[4096] = {0};
     bool ok = linux_mail_exec_tls_session(chost, port > 0 ? port : 587, security == 0, script, (size_t)pos, rx, sizeof(rx));
@@ -1503,11 +1506,11 @@ static bool linux_mail_sync_imap(
                 }
                 if (jpos + 16u >= max_len) break;
                 int w = snprintf(out_json + jpos, max_len - jpos, "{\"subject\":\"");
-                if (w <= 0) break;
+                if (w <= 0 || (size_t)w >= max_len - jpos) break;
                 jpos += (size_t)w;
                 if (!linux_json_append_escaped(out_json, max_len, &jpos, cur_subj, 120u)) break;
                 w = snprintf(out_json + jpos, max_len - jpos, "\",\"from\":\"");
-                if (w <= 0) break;
+                if (w <= 0 || (size_t)w >= max_len - jpos) break;
                 jpos += (size_t)w;
                 if (!linux_json_append_escaped(out_json, max_len, &jpos, cur_from, 80u)) break;
                 if (jpos + 3u >= max_len) break;
@@ -1714,7 +1717,7 @@ static bool linux_radio_play_stream(void* ctx, const char* url) {
             pid = linux_spawn_bg(argv);
         }
     } else if (linux_bt_has_tool("mpv")) {
-        char mpv_vol[24];
+        char mpv_vol[32];
         snprintf(mpv_vol, sizeof(mpv_vol), "--volume=%s", vol_str);
         const char* argv[] = {"mpv", "--no-video", mpv_vol, url, NULL};
         pid = linux_spawn_bg(argv);

@@ -6,7 +6,7 @@
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 #include <wpe/fdo.h>
-#include <wpe/unstable/initialize-shm.h>
+#include <wpe/unstable/fdo-shm.h>
 #include <wpe/webkit.h>
 #include <wpe/wpe.h>
 
@@ -167,67 +167,65 @@ void emitNavigation(WpeWrapperState* s, WpeTabState* tab, int32_t loadState, int
 }
 
 void onShmExported(void* data, struct wpe_fdo_shm_exported_buffer* buffer) {
-    auto* s = static_cast<WpeWrapperState*>(data);
-    if (!s || !buffer) return;
-    WpeTabState* active = nullptr;
-    const int32_t curActive = s->activeTabId.load();
-    {
-        auto it = s->tabs.find(curActive);
-        if (it != s->tabs.end()) active = it->second.get();
-    }
-    struct wl_resource* res = wpe_fdo_shm_exported_buffer_get_resource(buffer);
-    struct wl_shm_buffer* shm = res ? wl_shm_buffer_get(res) : nullptr;
+    auto* pair = static_cast<std::pair<WpeWrapperState*, WpeTabState*>*>(data);
+    if (!pair || !pair->first || !pair->second || !buffer) return;
+    auto* s = pair->first;
+    auto* tab = pair->second;
+    const bool isActive = (tab->tabId == s->activeTabId.load());
     int32_t outW = 0;
     int32_t outH = 0;
-    if (shm) {
-        wl_shm_buffer_begin_access(shm);
-        const int32_t w = wl_shm_buffer_get_width(shm);
-        const int32_t h = wl_shm_buffer_get_height(shm);
-        const int32_t stride = wl_shm_buffer_get_stride(shm);
-        const uint32_t fmt = wl_shm_buffer_get_format(shm);
-        const auto* src = static_cast<const uint8_t*>(wl_shm_buffer_get_data(shm));
-        if (src && w > 0 && h > 0 && stride >= w * 4) {
-            std::lock_guard<std::mutex> lock(s->mu);
-            s->rgbaFrame.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
-            s->frameW = w;
-            s->frameH = h;
-            const bool isArgbOrXrgb = (fmt == WL_SHM_FORMAT_ARGB8888 || fmt == WL_SHM_FORMAT_XRGB8888);
-            const bool opaque = (fmt == WL_SHM_FORMAT_XRGB8888 || fmt == WL_SHM_FORMAT_XBGR8888);
-            for (int32_t y = 0; y < h; ++y) {
-                const uint8_t* srcRow = src + static_cast<size_t>(y) * static_cast<size_t>(stride);
-                uint8_t* dstRow = s->rgbaFrame.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
-                for (int32_t x = 0; x < w; ++x) {
-                    if (isArgbOrXrgb) {
-                        dstRow[x * 4 + 0] = srcRow[x * 4 + 2];
-                        dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
-                        dstRow[x * 4 + 2] = srcRow[x * 4 + 0];
-                        dstRow[x * 4 + 3] = opaque ? 0xFFu : srcRow[x * 4 + 3];
-                    } else {
-                        dstRow[x * 4 + 0] = srcRow[x * 4 + 0];
-                        dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
-                        dstRow[x * 4 + 2] = srcRow[x * 4 + 2];
-                        dstRow[x * 4 + 3] = opaque ? 0xFFu : srcRow[x * 4 + 3];
+    if (isActive) {
+        struct wl_resource* res = wpe_fdo_shm_exported_buffer_get_resource(buffer);
+        struct wl_shm_buffer* shm = res ? wl_shm_buffer_get(res) : nullptr;
+        if (shm) {
+            wl_shm_buffer_begin_access(shm);
+            const int32_t w = wl_shm_buffer_get_width(shm);
+            const int32_t h = wl_shm_buffer_get_height(shm);
+            const int32_t stride = wl_shm_buffer_get_stride(shm);
+            const uint32_t fmt = wl_shm_buffer_get_format(shm);
+            const auto* src = static_cast<const uint8_t*>(wl_shm_buffer_get_data(shm));
+            if (src && w > 0 && h > 0 && stride >= w * 4) {
+                std::lock_guard<std::mutex> lock(s->mu);
+                s->rgbaFrame.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+                s->frameW = w;
+                s->frameH = h;
+                const bool isArgbOrXrgb = (fmt == WL_SHM_FORMAT_ARGB8888 || fmt == WL_SHM_FORMAT_XRGB8888);
+                const bool opaque = (fmt == WL_SHM_FORMAT_XRGB8888 || fmt == WL_SHM_FORMAT_XBGR8888);
+                for (int32_t y = 0; y < h; ++y) {
+                    const uint8_t* srcRow = src + static_cast<size_t>(y) * static_cast<size_t>(stride);
+                    uint8_t* dstRow = s->rgbaFrame.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+                    for (int32_t x = 0; x < w; ++x) {
+                        if (isArgbOrXrgb) {
+                            dstRow[x * 4 + 0] = srcRow[x * 4 + 2];
+                            dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+                            dstRow[x * 4 + 2] = srcRow[x * 4 + 0];
+                            dstRow[x * 4 + 3] = opaque ? 0xFFu : srcRow[x * 4 + 3];
+                        } else {
+                            dstRow[x * 4 + 0] = srcRow[x * 4 + 0];
+                            dstRow[x * 4 + 1] = srcRow[x * 4 + 1];
+                            dstRow[x * 4 + 2] = srcRow[x * 4 + 2];
+                            dstRow[x * 4 + 3] = opaque ? 0xFFu : srcRow[x * 4 + 3];
+                        }
                     }
                 }
+                outW = w;
+                outH = h;
             }
-            outW = w;
-            outH = h;
+            wl_shm_buffer_end_access(shm);
         }
-        wl_shm_buffer_end_access(shm);
     }
-    if (active && active->exportable) {
-        wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(active->exportable, buffer);
-        wpe_view_backend_exportable_fdo_dispatch_frame_complete(active->exportable);
+    if (tab->exportable) {
+        wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(tab->exportable, buffer);
+        wpe_view_backend_exportable_fdo_dispatch_frame_complete(tab->exportable);
     }
-    if (outW > 0 && outH > 0) {
+    if (isActive && outW > 0 && outH > 0) {
         NokiaWpeHostCallbacksV1 cb{};
-        int32_t tabId = s->activeTabId.load();
         {
             std::lock_guard<std::mutex> lock(s->mu);
             cb = s->callbacks;
         }
         if (cb.on_frame_ready) {
-            cb.on_frame_ready(cb.user_data, tabId, outW, outH);
+            cb.on_frame_ready(cb.user_data, tab->tabId, outW, outH);
         }
     }
 }
@@ -295,12 +293,23 @@ void applySettingsToView(WpeWrapperState* s, WebKitWebView* view) {
     if (!s || !view) return;
     WebKitSettings* st = webkit_web_view_get_settings(view);
     if (!st) return;
-    webkit_settings_set_enable_javascript(st, s->jsEnabled ? TRUE : FALSE);
-    webkit_settings_set_auto_load_images(st, s->imagesEnabled ? TRUE : FALSE);
+    bool jsEnabled = true;
+    bool imagesEnabled = true;
+    std::string userAgent;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        jsEnabled = s->jsEnabled;
+        imagesEnabled = s->imagesEnabled;
+        userAgent = s->userAgent;
+    }
+    webkit_settings_set_enable_javascript(st, jsEnabled ? TRUE : FALSE);
+    webkit_settings_set_auto_load_images(st, imagesEnabled ? TRUE : FALSE);
     webkit_settings_set_enable_page_cache(st, FALSE);
+#if !WEBKIT_CHECK_VERSION(2, 40, 0)
     webkit_settings_set_enable_dns_prefetching(st, FALSE);
-    if (!s->userAgent.empty()) {
-        webkit_settings_set_user_agent(st, s->userAgent.c_str());
+#endif
+    if (!userAgent.empty()) {
+        webkit_settings_set_user_agent(st, userAgent.c_str());
     }
     const double zoom = std::clamp(static_cast<double>(s->zoomPercent.load()) / 100.0, 0.5, 2.5);
     webkit_web_view_set_zoom_level(view, zoom);
@@ -376,9 +385,11 @@ void ensureTabOnLoop(WpeWrapperState* s, int32_t tabId) {
         return c;
     }();
 
+    tab->callbackCtx = std::make_unique<std::pair<WpeWrapperState*, WpeTabState*>>(s, tab.get());
+    auto* pair = tab->callbackCtx.get();
     tab->exportable = wpe_view_backend_exportable_fdo_create(
         &kFdoClient,
-        s,
+        pair,
         static_cast<uint32_t>(std::max<int32_t>(1, s->width.load())),
         static_cast<uint32_t>(std::max<int32_t>(1, s->height.load()))
     );
@@ -397,8 +408,6 @@ void ensureTabOnLoop(WpeWrapperState* s, int32_t tabId) {
         return;
     }
 
-    tab->callbackCtx = std::make_unique<std::pair<WpeWrapperState*, WpeTabState*>>(s, tab.get());
-    auto* pair = tab->callbackCtx.get();
     g_signal_connect(tab->webView, "load-changed", G_CALLBACK(onLoadChanged), pair);
     g_signal_connect(tab->webView, "load-failed", G_CALLBACK(onLoadFailed), pair);
     g_signal_connect(tab->webView, "load-failed-with-tls-errors", G_CALLBACK(onTlsFailed), pair);

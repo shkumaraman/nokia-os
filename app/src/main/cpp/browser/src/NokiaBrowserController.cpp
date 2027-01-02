@@ -263,7 +263,8 @@ std::string NokiaBrowserController::normalizeAddressOrSearch(const std::string& 
         return "https://" + trimmed.substr(7);
     }
     if (lower.find("://") != std::string::npos || lower.starts_with("javascript:") ||
-        lower.starts_with("data:") || lower.starts_with("content:") || lower.starts_with("file:")) {
+        lower.starts_with("vbscript:") || lower.starts_with("data:") ||
+        lower.starts_with("content:") || lower.starts_with("file:")) {
         return settings_.homeUrl;
     }
 
