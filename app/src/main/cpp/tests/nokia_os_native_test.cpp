@@ -1772,6 +1772,11 @@ int main() {
     {
         nokia::NokiaOsCore wifiCore;
         wifiCore.initialize(240, 320, 160);
+        {
+            nokia::NokiaConnectivityState initWifi = wifiCore.connState();
+            initWifi.wifiEnabled = true;
+            wifiCore.connSyncState(initWifi);
+        }
 
         // SSID validation & normalization
         assert(!nokia::NokiaOsCore::wifiIsValidSsid(""));
