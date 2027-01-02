@@ -417,6 +417,7 @@ private:
     std::string surfaceArg_;
     bool surfaceFrontLens_ = false;
     bool surfaceLandscape_ = false;
+    bool bootVideoActive_ = false;
 
     // Screen-specific transient & persisted settings
     std::string activeProfileId_ = "general";

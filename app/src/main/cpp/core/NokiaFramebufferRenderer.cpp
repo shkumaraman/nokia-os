@@ -4742,6 +4742,27 @@ bool NokiaFramebufferRenderer::render(
         drawSoftkeyBar(cv, softY, softH, th, sk);
     }
     drawOverlays(cv, softY, engine, state, sk);
+    if (!state.toastMessage.empty() && !isBottomSheet && state.mode != 6) {
+        const int32_t marginX = hi ? 20 : 8;
+        const int32_t padX = hi ? 22 : 10;
+        const int32_t tSc = hi ? cv.subTextS : 1;
+        const int32_t maxPillW = std::max(48, width - marginX * 2);
+        const int32_t maxTextW = std::max(24, maxPillW - padX * 2);
+        const std::string label = cv.clipText(state.toastMessage, maxTextW, tSc);
+        const int32_t textW = cv.textWidth(label, tSc);
+        const int32_t glyphH = NokiaFontEngine::instance().hasAnyFontLoaded() ? Canvas::ttfPixelHeight(tSc) : (7 * tSc);
+        const int32_t pillW = std::clamp(textW + padX * 2, hi ? 84 : 44, maxPillW);
+        const int32_t pillH = glyphH + (hi ? 20 : 8);
+        const int32_t pillX = (width - pillW) / 2;
+        const int32_t pillY = std::max(hi ? 12 : 6, softY - pillH - (hi ? 14 : 6));
+        const float pillRad = static_cast<float>(pillH) * 0.5f;
+        const uint32_t pillFill = th.dark ? adjustArgb(th.sheetBg, 22) : th.focusBg;
+        const uint32_t pillFg = th.dark ? th.textPrimary : th.focusText;
+        cv.fillRoundRect(pillX, pillY + (hi ? 3 : 1), pillW, pillH, pillRad, 0xFF000000u, th.dark ? 110u : 45u);
+        cv.fillRoundRect(pillX, pillY, pillW, pillH, pillRad, pillFill, 245u);
+        cv.drawRoundBorder(pillX, pillY, pillW, pillH, pillRad, th.accent, hi ? 1.8f : 1.0f);
+        cv.drawCenteredText(pillX + pillW / 2, pillY + (pillH - glyphH) / 2, label, pillFg, tSc, maxTextW);
+    }
     return true;
 }
 

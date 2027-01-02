@@ -63,6 +63,7 @@ add_library(nokia_os_core STATIC
     core/NokiaImageCodec.cpp
     core/NokiaCalculatorService.cpp
     core/NokiaThemeService.cpp
+    core/NokiaWallpaperArt.cpp
     core/NokiaProfileService.cpp
     core/NokiaInputService.cpp
     core/NokiaInputController.cpp

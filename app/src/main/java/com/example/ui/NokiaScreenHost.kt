@@ -160,7 +160,106 @@ fun NokiaScreenHost(
                 canvas.nativeCanvas.drawBitmap(framebuffer, null, dst, paint)
             }
         }
+
+        if (surfaceState.mode == NokiaNativeBridge.SURFACE_BOOT_VIDEO) {
+            BootVideoHardwareLayer(
+                hostAdapter = hostAdapter,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
+}
+
+@Composable
+private fun BootVideoHardwareLayer(
+    hostAdapter: NokiaHalHostAdapter,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var playerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var completed by remember { mutableStateOf(false) }
+
+    fun finishBootVideo() {
+        if (!completed) {
+            completed = true
+            NokiaNativeBridge.updateHostSurfaceStatus(
+                NokiaNativeBridge.MEDIA_STOPPED,
+                0L,
+                0L,
+                "boot_video_done"
+            )
+        }
+    }
+
+    LaunchedEffect(surfaceRef) {
+        val surf = surfaceRef ?: return@LaunchedEffect
+        val afd = hostAdapter.openBootHandshakeVideoFd()
+        val filePath = if (afd == null) hostAdapter.bootHandshakeVideoFilePath() else null
+        if (afd == null && filePath == null) {
+            finishBootVideo()
+            return@LaunchedEffect
+        }
+        var allocatedMp: MediaPlayer? = null
+        runCatching {
+            val mp = MediaPlayer()
+            allocatedMp = mp
+            mp.apply {
+                setSurface(surf)
+                if (afd != null) {
+                    afd.use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+                } else if (filePath != null) {
+                    setDataSource(filePath)
+                }
+                isLooping = false
+                setOnPreparedListener { ready ->
+                    ready.start()
+                }
+                setOnCompletionListener {
+                    finishBootVideo()
+                }
+                setOnErrorListener { _, _, _ ->
+                    finishBootVideo()
+                    true
+                }
+                prepareAsync()
+            }
+            playerRef = mp
+        }.onFailure {
+            runCatching { allocatedMp?.release() }
+            finishBootVideo()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { playerRef?.release() }
+            playerRef = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
+        }
+    }
+
+    AndroidView(
+        factory = {
+            TextureView(context).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        surfaceRef = Surface(st)
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        runCatching { playerRef?.setSurface(null) }
+                        runCatching { surfaceRef?.release() }
+                        surfaceRef = null
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        },
+        modifier = modifier.testTag("boot_handshake_video_view")
+    )
 }
 
 @Composable

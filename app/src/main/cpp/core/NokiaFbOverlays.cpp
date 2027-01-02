@@ -728,33 +728,21 @@ void renderBootSplashScreen(
     const NokiaFbOverlayRenderCtx& ctx,
     const NokiaFbRenderState& state
 ) {
+    (void)state;
     const OvlCanvas cv = makeCanvas(ctx);
     const bool hi = (ctx.w >= 400);
-    cv.fillGradientV(0, 0, ctx.w, ctx.h, adjustArgb(ctx.headerTopArgb, -18), 0xFF040D1Eu);
+    cv.fillRect(0, 0, ctx.w, ctx.h, 0xFF000000u);
 
-    const float cx = static_cast<float>(ctx.w) * 0.5f;
-    const float cy = static_cast<float>(ctx.h) * 0.40f;
-    const float ringR = hi ? 64.0f : 28.0f;
-    cv.drawCircleAA(cx, cy, ringR * 1.45f, ctx.accentArgb, 56u);
-    cv.drawArcThick(cx, cy, ringR, hi ? 6.0f : 3.0f, -180.0f, 180.0f, 0xFFFFFFFFu);
-
-    const int32_t logoSc = hi ? 7 : 3;
-    cv.drawCenteredText(ctx.w / 2, static_cast<int32_t>(cy - 7 * logoSc / 2), "NOKIA", 0xFFFFFFFFu, logoSc);
-
-    const int32_t subSc = hi ? 3 : 1;
-    cv.drawCenteredText(ctx.w / 2, static_cast<int32_t>(cy + ringR) + (hi ? 26 : 12), "Series 40 OS", 0xFFB8D4F8u, subSc);
-
-    // Boot progress bar
-    const int32_t barW = std::min(ctx.w - (hi ? 96 : 40), hi ? 280 : 140);
-    const int32_t barH = hi ? 10 : 4;
-    const int32_t barX = (ctx.w - barW) / 2;
-    const int32_t barY = ctx.h - (hi ? 110 : 48);
-    const int32_t pct = std::clamp(state.bootProgress, 0, 100);
-    cv.fillRoundRect(barX, barY, barW, barH, static_cast<float>(barH) * 0.5f, 0xFF1A2D4Cu);
-    const int32_t fw = (barW * pct) / 100;
-    if (fw > 0) {
-        cv.fillRoundRect(barX, barY, std::max(barH, fw), barH, static_cast<float>(barH) * 0.5f, 0xFFFFFFFFu);
-    }
+    const int32_t logoSc = hi ? 8 : 3;
+    const bool hasTtf = NokiaFontEngine::instance().hasAnyFontLoaded();
+    const int32_t textH = hasTtf ? OvlCanvas::ttfPxHeight(logoSc) : (7 * logoSc);
+    cv.drawCenteredText(
+        ctx.w / 2,
+        (ctx.h - textH) / 2,
+        "Nokia",
+        0xFFFFFFFFu,
+        logoSc
+    );
 }
 
 void renderTextInputStage(
@@ -769,59 +757,153 @@ void renderTextInputStage(
     const uint32_t bg = ctx.screenBgArgb;
     const uint32_t cardBg = dark ? adjustArgb(bg, 14) : 0xFFFFFFFFu;
     const uint32_t borderCol = state.inputHasSelection ? 0xFFF59E0Bu : ctx.accentArgb;
-    const uint32_t pillBg = dark ? adjustArgb(bg, 24) : lerpArgb(bg, ctx.accentArgb, 1, 10);
 
     cv.fillRect(0, topY, ctx.w, std::max(0, botY - topY), bg);
 
     const int32_t pad = hi ? 16 : 6;
-    const bool hasT9 = !state.t9Candidates.empty();
-    const int32_t t9BarH = hasT9 ? (hi ? 54 : 22) : 0;
-    const int32_t cardX = pad;
-    const int32_t cardY = topY + pad;
-    const int32_t cardW = std::max(32, ctx.w - pad * 2);
-    const int32_t cardH = std::max(hi ? 80 : 34, botY - topY - pad * 2 - t9BarH - (hasT9 ? (hi ? 10 : 4) : 0));
-
-    cv.fillRoundRect(cardX, cardY, cardW, cardH, hi ? 18.0f : 8.0f, cardBg);
-    cv.drawRoundBorder(cardX, cardY, cardW, cardH, hi ? 18.0f : 8.0f, borderCol, hi ? 2.2f : 1.1f);
-
     const int32_t textPad = hi ? 16 : 6;
-    const int32_t tx0 = cardX + textPad;
-    const int32_t ty0 = cardY + textPad;
-    const int32_t maxW = std::max(24, cardW - textPad * 2);
     const int32_t sc = hi ? 3 : 1;
     const bool hasTtf = NokiaFontEngine::instance().hasAnyFontLoaded();
     const int32_t lineH = (hasTtf ? OvlCanvas::ttfPxHeight(sc) : 7 * sc) + (hi ? 8 : 3);
+    const int32_t caretW = hi ? 3 : 2;
+    const int32_t caretH = std::max(8, lineH - (hi ? 4 : 1));
+    const float cardRadius = state.inputMultiline ? (hi ? 18.0f : 8.0f) : (hi ? 14.0f : 6.0f);
+
+    const int32_t cardX = pad;
+    const int32_t cardY = topY + (state.inputMultiline ? pad : (hi ? 20 : 8));
+    const int32_t cardW = std::max(32, ctx.w - pad * 2);
+    const int32_t cardH = state.inputMultiline
+        ? std::max(hi ? 120 : 48, botY - topY - pad * 2)
+        : (lineH + textPad * 2);
+
+    cv.fillRoundRect(cardX, cardY, cardW, cardH, cardRadius, cardBg);
+    cv.drawRoundBorder(cardX, cardY, cardW, cardH, cardRadius, borderCol, hi ? 2.2f : 1.1f);
+
+    const int32_t tx0 = cardX + textPad;
+    const int32_t ty0 = state.inputMultiline ? (cardY + textPad) : (cardY + (cardH - lineH) / 2);
+    const int32_t maxW = std::max(24, cardW - textPad * 2);
 
     if (state.inputText.empty()) {
         if (!state.inputHint.empty()) {
             cv.drawText(tx0, ty0, state.inputHint, ctx.textSecondaryArgb, sc);
         }
-        cv.fillRect(ctx.isRtl ? (tx0 + maxW - (hi ? 3 : 2)) : tx0, ty0, hi ? 3 : 2, lineH - (hi ? 4 : 1), ctx.accentArgb);
-    } else {
-        // Wrap grapheme clusters cleanly so multi-byte emoji never split and long notes scroll with the caret
-        const auto bounds = NokiaTextEditor::graphemeBoundaries(state.inputText);
-        const int32_t gCount = bounds.size() > 1u ? static_cast<int32_t>(bounds.size() - 1u) : 0;
-        const int32_t targetCaret = std::clamp<int32_t>(state.inputCaretGrapheme, 0, gCount);
+        cv.fillRect(ctx.isRtl ? (tx0 + maxW - caretW) : tx0, ty0, caretW, caretH, ctx.accentArgb);
+        return;
+    }
 
-        struct WrappedLine {
-            int32_t startG = 0;
-            int32_t endG = 0;
-        };
-        std::vector<WrappedLine> lines;
-        lines.reserve(16u);
+    const auto bounds = NokiaTextEditor::graphemeBoundaries(state.inputText);
+    const int32_t gCount = bounds.size() > 1u ? static_cast<int32_t>(bounds.size() - 1u) : 0;
+    const int32_t targetCaret = std::clamp<int32_t>(state.inputCaretGrapheme, 0, gCount);
 
-        int32_t caretLine = 0;
-        int32_t caretXOff = 0;
-        bool caretPlaced = (targetCaret == 0);
+    if (!state.inputMultiline) {
+        // Single-line input: flatten any stray newlines to spaces and horizontally scroll to keep caret visible
+        std::string flatText = state.inputText;
+        for (char& ch : flatText) {
+            if (ch == '\n' || ch == '\r') ch = ' ';
+        }
+        const int32_t caretBudget = std::max(12, maxW - caretW - (hi ? 4 : 2));
+        int32_t visStartG = 0;
+        while (visStartG < targetCaret) {
+            const std::string_view prefix(
+                flatText.data() + bounds[static_cast<size_t>(visStartG)],
+                bounds[static_cast<size_t>(targetCaret)] - bounds[static_cast<size_t>(visStartG)]
+            );
+            if (cv.textWidth(prefix, sc) <= caretBudget) break;
+            ++visStartG;
+        }
+        int32_t visEndG = visStartG;
+        while (visEndG < gCount) {
+            const std::string_view cand(
+                flatText.data() + bounds[static_cast<size_t>(visStartG)],
+                bounds[static_cast<size_t>(visEndG + 1)] - bounds[static_cast<size_t>(visStartG)]
+            );
+            if (cv.textWidth(cand, sc) > maxW && visEndG > visStartG) break;
+            ++visEndG;
+        }
+        if (visEndG > visStartG) {
+            const std::string_view visStr(
+                flatText.data() + bounds[static_cast<size_t>(visStartG)],
+                bounds[static_cast<size_t>(visEndG)] - bounds[static_cast<size_t>(visStartG)]
+            );
+            cv.drawText(tx0, ty0, visStr, ctx.textPrimaryArgb, sc);
+        }
+        const std::string_view beforeCaret(
+            flatText.data() + bounds[static_cast<size_t>(visStartG)],
+            bounds[static_cast<size_t>(targetCaret)] - bounds[static_cast<size_t>(visStartG)]
+        );
+        const int32_t caretX = std::min(tx0 + cv.textWidth(beforeCaret, sc) + (hi ? 2 : 1), cardX + cardW - textPad - caretW);
+        cv.fillRect(caretX, ty0, caretW, caretH, ctx.accentArgb);
+        return;
+    }
 
-        int32_t gIdx = 0;
-        while (gIdx < gCount) {
-            const std::string_view firstG(
+    // Multiline textarea: wrap grapheme clusters cleanly so multi-byte emoji never split and long notes scroll with the caret
+    struct WrappedLine {
+        int32_t startG = 0;
+        int32_t endG = 0;
+    };
+    std::vector<WrappedLine> lines;
+    lines.reserve(16u);
+
+    int32_t caretLine = 0;
+    int32_t caretXOff = 0;
+    bool caretPlaced = (targetCaret == 0);
+
+    int32_t gIdx = 0;
+    while (gIdx < gCount) {
+        const std::string_view firstG(
+            state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
+            bounds[static_cast<size_t>(gIdx + 1)] - bounds[static_cast<size_t>(gIdx)]
+        );
+        if (firstG == "\n") {
+            lines.push_back(WrappedLine{gIdx, gIdx});
+            ++gIdx;
+            if (!caretPlaced && targetCaret == gIdx) {
+                caretLine = static_cast<int32_t>(lines.size());
+                caretXOff = 0;
+                caretPlaced = true;
+            }
+            if (gIdx == gCount) {
+                lines.push_back(WrappedLine{gIdx, gIdx});
+            }
+            continue;
+        }
+        int32_t lineEndG = gIdx;
+        int32_t lastSpaceG = -1;
+        while (lineEndG < gCount) {
+            const std::string_view gSlice(
+                state.inputText.data() + bounds[static_cast<size_t>(lineEndG)],
+                bounds[static_cast<size_t>(lineEndG + 1)] - bounds[static_cast<size_t>(lineEndG)]
+            );
+            if (gSlice == "\n") break;
+            const std::string_view candLine(
+                state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
+                bounds[static_cast<size_t>(lineEndG + 1)] - bounds[static_cast<size_t>(gIdx)]
+            );
+            if (cv.textWidth(candLine, sc) > maxW && lineEndG > gIdx) {
+                if (lastSpaceG > gIdx) lineEndG = lastSpaceG + 1;
+                break;
+            }
+            if (gSlice == " ") lastSpaceG = lineEndG;
+            ++lineEndG;
+        }
+        const int32_t lineIdx = static_cast<int32_t>(lines.size());
+        lines.push_back(WrappedLine{gIdx, lineEndG});
+        if (!caretPlaced && targetCaret >= gIdx && targetCaret <= lineEndG) {
+            const std::string_view prefix(
+                state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
+                bounds[static_cast<size_t>(targetCaret)] - bounds[static_cast<size_t>(gIdx)]
+            );
+            caretLine = lineIdx;
+            caretXOff = cv.textWidth(prefix, sc) + (hi ? 2 : 1);
+            caretPlaced = true;
+        }
+        gIdx = lineEndG;
+        if (gIdx < gCount) {
+            const std::string_view nextG(
                 state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
                 bounds[static_cast<size_t>(gIdx + 1)] - bounds[static_cast<size_t>(gIdx)]
             );
-            if (firstG == "\n") {
-                lines.push_back(WrappedLine{gIdx, gIdx});
+            if (nextG == "\n") {
                 ++gIdx;
                 if (!caretPlaced && targetCaret == gIdx) {
                     caretLine = static_cast<int32_t>(lines.size());
@@ -831,119 +913,44 @@ void renderTextInputStage(
                 if (gIdx == gCount) {
                     lines.push_back(WrappedLine{gIdx, gIdx});
                 }
-                continue;
             }
-            int32_t lineEndG = gIdx;
-            int32_t lastSpaceG = -1;
-            while (lineEndG < gCount) {
-                const std::string_view gSlice(
-                    state.inputText.data() + bounds[static_cast<size_t>(lineEndG)],
-                    bounds[static_cast<size_t>(lineEndG + 1)] - bounds[static_cast<size_t>(lineEndG)]
-                );
-                if (gSlice == "\n") break;
-                const std::string_view candLine(
-                    state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
-                    bounds[static_cast<size_t>(lineEndG + 1)] - bounds[static_cast<size_t>(gIdx)]
-                );
-                if (cv.textWidth(candLine, sc) > maxW && lineEndG > gIdx) {
-                    if (lastSpaceG > gIdx) lineEndG = lastSpaceG + 1;
-                    break;
-                }
-                if (gSlice == " ") lastSpaceG = lineEndG;
-                ++lineEndG;
-            }
-            const int32_t lineIdx = static_cast<int32_t>(lines.size());
-            lines.push_back(WrappedLine{gIdx, lineEndG});
-            if (!caretPlaced && targetCaret >= gIdx && targetCaret <= lineEndG) {
-                const std::string_view prefix(
-                    state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
-                    bounds[static_cast<size_t>(targetCaret)] - bounds[static_cast<size_t>(gIdx)]
-                );
-                caretLine = lineIdx;
-                caretXOff = cv.textWidth(prefix, sc) + (hi ? 2 : 1);
-                caretPlaced = true;
-            }
-            gIdx = lineEndG;
-            if (gIdx < gCount) {
-                const std::string_view nextG(
-                    state.inputText.data() + bounds[static_cast<size_t>(gIdx)],
-                    bounds[static_cast<size_t>(gIdx + 1)] - bounds[static_cast<size_t>(gIdx)]
-                );
-                if (nextG == "\n") {
-                    ++gIdx;
-                    if (!caretPlaced && targetCaret == gIdx) {
-                        caretLine = static_cast<int32_t>(lines.size());
-                        caretXOff = 0;
-                        caretPlaced = true;
-                    }
-                    if (gIdx == gCount) {
-                        lines.push_back(WrappedLine{gIdx, gIdx});
-                    }
-                }
-            }
-        }
-        if (lines.empty()) {
-            lines.push_back(WrappedLine{0, 0});
-        }
-        if (!caretPlaced) {
-            caretLine = static_cast<int32_t>(lines.size()) - 1;
-            const auto& lastL = lines.back();
-            const std::string_view lastStr(
-                state.inputText.data() + bounds[static_cast<size_t>(lastL.startG)],
-                bounds[static_cast<size_t>(lastL.endG)] - bounds[static_cast<size_t>(lastL.startG)]
-            );
-            caretXOff = cv.textWidth(lastStr, sc) + (hi ? 2 : 1);
-        }
-
-        const int32_t availH = std::max(lineH, (cardY + cardH - textPad / 2) - ty0);
-        const int32_t maxVisLines = std::max(1, availH / lineH);
-        const int32_t totalLines = static_cast<int32_t>(lines.size());
-        const int32_t safeCaretLine = std::clamp<int32_t>(caretLine, 0, totalLines - 1);
-        int32_t firstLine = 0;
-        if (safeCaretLine >= maxVisLines) {
-            firstLine = safeCaretLine - maxVisLines + 1;
-        }
-        const int32_t endLine = std::min<int32_t>(totalLines, firstLine + maxVisLines);
-        for (int32_t li = firstLine; li < endLine; ++li) {
-            const auto& ln = lines[static_cast<size_t>(li)];
-            if (ln.endG > ln.startG) {
-                const std::string_view lineStr(
-                    state.inputText.data() + bounds[static_cast<size_t>(ln.startG)],
-                    bounds[static_cast<size_t>(ln.endG)] - bounds[static_cast<size_t>(ln.startG)]
-                );
-                cv.drawText(tx0, ty0 + (li - firstLine) * lineH, lineStr, ctx.textPrimaryArgb, sc);
-            }
-        }
-        const int32_t caretDrawX = std::min(tx0 + caretXOff, cardX + cardW - textPad);
-        const int32_t caretDrawY = ty0 + (safeCaretLine - firstLine) * lineH;
-        cv.fillRect(caretDrawX, caretDrawY, hi ? 3 : 2, lineH - (hi ? 4 : 1), ctx.accentArgb);
-    }
-
-    // T9 Candidate Strip right below input box
-    if (hasT9) {
-        const int32_t barY = cardY + cardH + (hi ? 8 : 3);
-        int32_t px = cardX;
-        const int32_t maxBarX = ctx.w - cardX;
-        const int32_t cSc = hi ? 2 : 1;
-        const int32_t cGlyphH = hasTtf ? OvlCanvas::ttfPxHeight(cSc) : (7 * cSc);
-        const int32_t count = static_cast<int32_t>(state.t9Candidates.size());
-        const int32_t sel = std::clamp<int32_t>(state.t9SelectedIndex, 0, count - 1);
-        for (int32_t i = 0; i < count && px < maxBarX - (hi ? 40 : 18); ++i) {
-            const std::string& word = state.t9Candidates[static_cast<size_t>(i)];
-            const int32_t pillW = cv.textWidth(word, cSc) + (hi ? 24 : 10);
-            if (px + pillW > maxBarX) break;
-            const bool active = (i == sel);
-            cv.fillRoundRect(px, barY, pillW, t9BarH - (hi ? 8 : 2), hi ? 12.0f : 5.0f, active ? ctx.accentArgb : pillBg);
-            cv.drawCenteredText(
-                px + pillW / 2,
-                barY + (t9BarH - (hi ? 8 : 2) - cGlyphH) / 2,
-                word,
-                active ? 0xFFFFFFFFu : ctx.textPrimaryArgb,
-                cSc
-            );
-            px += pillW + (hi ? 8 : 4);
         }
     }
+    if (lines.empty()) {
+        lines.push_back(WrappedLine{0, 0});
+    }
+    if (!caretPlaced) {
+        caretLine = static_cast<int32_t>(lines.size()) - 1;
+        const auto& lastL = lines.back();
+        const std::string_view lastStr(
+            state.inputText.data() + bounds[static_cast<size_t>(lastL.startG)],
+            bounds[static_cast<size_t>(lastL.endG)] - bounds[static_cast<size_t>(lastL.startG)]
+        );
+        caretXOff = cv.textWidth(lastStr, sc) + (hi ? 2 : 1);
+    }
+
+    const int32_t availH = std::max(lineH, (cardY + cardH - textPad / 2) - ty0);
+    const int32_t maxVisLines = std::max(1, availH / lineH);
+    const int32_t totalLines = static_cast<int32_t>(lines.size());
+    const int32_t safeCaretLine = std::clamp<int32_t>(caretLine, 0, totalLines - 1);
+    int32_t firstLine = 0;
+    if (safeCaretLine >= maxVisLines) {
+        firstLine = safeCaretLine - maxVisLines + 1;
+    }
+    const int32_t endLine = std::min<int32_t>(totalLines, firstLine + maxVisLines);
+    for (int32_t li = firstLine; li < endLine; ++li) {
+        const auto& ln = lines[static_cast<size_t>(li)];
+        if (ln.endG > ln.startG) {
+            const std::string_view lineStr(
+                state.inputText.data() + bounds[static_cast<size_t>(ln.startG)],
+                bounds[static_cast<size_t>(ln.endG)] - bounds[static_cast<size_t>(ln.startG)]
+            );
+            cv.drawText(tx0, ty0 + (li - firstLine) * lineH, lineStr, ctx.textPrimaryArgb, sc);
+        }
+    }
+    const int32_t caretDrawX = std::min(tx0 + caretXOff, cardX + cardW - textPad);
+    const int32_t caretDrawY = ty0 + (safeCaretLine - firstLine) * lineH;
+    cv.fillRect(caretDrawX, caretDrawY, caretW, caretH, ctx.accentArgb);
 }
 
 void renderCameraHudStage(

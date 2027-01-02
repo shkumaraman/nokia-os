@@ -103,14 +103,18 @@ struct NokiaFbRenderState {
     int32_t bootState = 0;         // 1=BOOTING, 4=RECOVERY, 5=CRASH_RECOVERY
     int32_t bootProgress = 0;      // 0..100
 
-    // Mode 10 (Pure C++ Multi-Tap / T9 Text Input Editor)
+    // Mode 10 (Pure C++ Multi-Tap Text Input Editor)
     std::string inputBadge = "Abc";
     std::string inputText;
     std::string inputHint;
     int32_t inputCaretGrapheme = 0;
     bool inputHasSelection = false;
+    bool inputMultiline = false;
     std::vector<std::string> t9Candidates;
     int32_t t9SelectedIndex = 0;
+
+    // Transient floating toast pill (rendered above the softkey bar, never in header bar)
+    std::string toastMessage;
 };
 
 /**

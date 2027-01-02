@@ -159,13 +159,9 @@ void NokiaInputController::commitPendingMultiTap() {
 }
 
 void NokiaInputController::refreshT9Candidates() {
+    t9Digits_.clear();
     t9Candidates_.clear();
     t9CandidateIndex_ = 0;
-    if (t9Digits_.empty()) return;
-    t9Candidates_ = NokiaInputService::t9Candidates(t9Digits_);
-    if (t9Candidates_.empty()) {
-        t9Candidates_.push_back(t9Digits_);
-    }
 }
 
 void NokiaInputController::commitT9Word(bool appendSpace) {
@@ -222,17 +218,7 @@ void NokiaInputController::cycleInputMode() {
         inputMode_ = NokiaInputService::kModeNumeric;
         return;
     }
-    if (cfg_.langCode == "en") {
-        switch (inputMode_) {
-            case NokiaInputService::kModeAbcTitle: inputMode_ = NokiaInputService::kModeAbcLower; break;
-            case NokiaInputService::kModeAbcLower: inputMode_ = NokiaInputService::kModeAbcUpper; break;
-            case NokiaInputService::kModeAbcUpper: inputMode_ = NokiaInputService::kModeT9Lower; break;
-            case NokiaInputService::kModeT9Lower: inputMode_ = NokiaInputService::kModeNumeric; break;
-            default: inputMode_ = NokiaInputService::kModeAbcTitle; break;
-        }
-    } else {
-        inputMode_ = NokiaInputService::nextMode(inputMode_);
-    }
+    inputMode_ = NokiaInputService::nextMode(inputMode_);
 }
 
 std::vector<std::string> NokiaInputController::optionLabels() const {
@@ -545,20 +531,6 @@ InputKeyOutcome NokiaInputController::handleKey(NokiaKeyCode key, bool isLongPre
             commitPendingMultiTap();
             commitT9Word(false);
             insertBounded(std::string(1, ch));
-            return InputKeyOutcome::HANDLED;
-        }
-
-        if (inputMode_ == NokiaInputService::kModeT9Lower) {
-            commitPendingMultiTap();
-            if (ch == '0') {
-                commitT9Word(true);
-            } else if (ch == '1') {
-                commitT9Word(false);
-                insertBounded(".");
-            } else if (t9Digits_.size() < 20u) {
-                t9Digits_.push_back(ch);
-                refreshT9Candidates();
-            }
             return InputKeyOutcome::HANDLED;
         }
 

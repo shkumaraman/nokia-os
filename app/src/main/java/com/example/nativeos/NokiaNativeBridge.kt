@@ -15,6 +15,7 @@ object NokiaNativeBridge {
     const val SURFACE_CAMERA_VIDEO = 2
     const val SURFACE_VIDEO_PLAYER = 3
     const val SURFACE_BROWSER_WEBVIEW = 4
+    const val SURFACE_BOOT_VIDEO = 5
 
     const val HOST_ACT_NONE = 0
     const val HOST_ACT_PICK_FILE = 1
@@ -30,6 +31,8 @@ object NokiaNativeBridge {
     const val HOST_ACT_SYNC_IMAP = 11
     const val HOST_ACT_CHECK_UPDATE = 12
     const val HOST_ACT_FETCH_RADIO_DIR = 13
+    const val HOST_ACT_PLAY_KEY_TONE = 14
+    const val HOST_ACT_HAS_BOOT_VIDEO = 15
 
     const val USB_MODE_NONE = 0
     const val USB_MODE_CHARGE_ONLY = 1

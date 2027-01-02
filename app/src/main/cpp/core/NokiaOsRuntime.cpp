@@ -11,6 +11,7 @@
 #include "NokiaProfileService.hpp"
 #include "NokiaTelephonyService.hpp"
 #include "NokiaThemeService.hpp"
+#include "NokiaWallpaperArt.hpp"
 
 namespace nokia {
 
@@ -66,9 +67,9 @@ NokiaOsRuntime::NokiaOsRuntime(NokiaOsCore& core) : core_(core) {}
 
 void NokiaOsRuntime::onCoreInitialized() {
     loadSettingsFromDb();
-    bootStartMs_ = core_.halMonotonicMs();
-    lastTickMs_ = bootStartMs_;
-    lastActivityMs_ = bootStartMs_;
+    bootStartMs_ = 0ULL;
+    lastTickMs_ = 0ULL;
+    lastActivityMs_ = 0ULL;
     if (oaw_.browserTabs.empty()) {
         oaw_.browserTabs.emplace_back("Home", oaw_.browserUrl);
     }
@@ -480,6 +481,18 @@ void NokiaOsRuntime::setSurfaceMode(NokiaHostSurfaceMode mode, const std::string
 }
 
 void NokiaOsRuntime::syncSurfaceModeForCurrentScreen() {
+    if (core_.lifecycleState() == OsLifecycleState::BOOTING) {
+        if (sc_.bootModePref != 1 && core_.hal_.host.request_action != nullptr &&
+            core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_HAS_BOOT_VIDEO, "", "")) {
+            bootVideoActive_ = true;
+            setSurfaceMode(NOKIA_HOST_SURFACE_BOOT_VIDEO, "", false, false);
+        } else {
+            bootVideoActive_ = false;
+            setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+        }
+        return;
+    }
+    bootVideoActive_ = false;
     if (core_.lifecycleState() != OsLifecycleState::READY || alarmRinging_ || phoneLocked_ || keypadLocked_ || input_.isOpen() || activeCallStatus_ != "ENDED") {
         setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
         return;
@@ -596,7 +609,7 @@ void NokiaOsRuntime::setPhoneLocked(bool locked) {
 
 void NokiaOsRuntime::showToast(const std::string& message, uint64_t nowMs) {
     toastText_ = message;
-    const uint64_t baseMs = (nowMs > 0) ? nowMs : core_.halMonotonicMs();
+    const uint64_t baseMs = (nowMs > 0) ? nowMs : (lastTickMs_ > 0 ? lastTickMs_ : core_.halMonotonicMs());
     toastUntilMs_ = baseMs + 2200ULL;
 }
 
@@ -671,6 +684,17 @@ void NokiaOsRuntime::submitPickedFile(const std::string& path, const std::string
 }
 
 void NokiaOsRuntime::updateHostSurfaceStatus(int32_t mediaState, uint64_t posMs, uint64_t durMs, const std::string& error) {
+    if (error == "boot_video_done" && core_.lifecycleState() == OsLifecycleState::BOOTING) {
+        bootVideoActive_ = false;
+        core_.markBootHealthy();
+        core_.uiEngine_.resetToStandby();
+        if (sc_.phoneLockEnabled) {
+            setPhoneLocked(true);
+        }
+        lastActivityMs_ = lastTickMs_;
+        syncSurfaceModeForCurrentScreen();
+        return;
+    }
     NokiaMediaState ms = NOKIA_MEDIA_IDLE;
     switch (mediaState) {
         case 1: ms = NOKIA_MEDIA_PLAYING; break;
@@ -751,7 +775,28 @@ void NokiaOsRuntime::emitFeedbackForKey(NokiaKeyCode code) {
         }
     }
     if (keypadLevel > 0) {
-        core_.playBeep(940u, static_cast<uint32_t>(12 + keypadLevel * 4));
+        const char ch = dialKeyChar(code, false);
+        const char* toneTag = "nav";
+        char singleBuf[2] = {0, 0};
+        if (ch >= '0' && ch <= '9') {
+            singleBuf[0] = ch;
+            toneTag = singleBuf;
+        } else if (ch == '*') {
+            toneTag = "*";
+        } else if (ch == '#') {
+            toneTag = "#";
+        }
+        const std::string lvlArg = std::to_string(keypadLevel);
+        const bool handled = (core_.hal_.host.request_action != nullptr) &&
+            core_.hal_.host.request_action(
+                core_.hal_.user_ctx,
+                NOKIA_HOST_ACT_PLAY_KEY_TONE,
+                toneTag,
+                lvlArg.c_str()
+            );
+        if (!handled) {
+            core_.playBeep(940u, static_cast<uint32_t>(12 + keypadLevel * 4));
+        }
     }
     if (vibratingAlert) {
         core_.vibrate(14u);
@@ -983,8 +1028,10 @@ void NokiaOsRuntime::tick(uint64_t nowMs) {
     lastTickMs_ = nowMs;
 
     if (core_.lifecycleState() == OsLifecycleState::BOOTING) {
-        if (bootStartMs_ == 0) bootStartMs_ = nowMs;
-        if (nowMs >= bootStartMs_ + bootDurationMs()) {
+        if (bootStartMs_ == 0 || nowMs < bootStartMs_) bootStartMs_ = nowMs;
+        const uint64_t waitMs = bootVideoActive_ ? 8000ULL : bootDurationMs();
+        if (nowMs >= bootStartMs_ + waitMs) {
+            bootVideoActive_ = false;
             core_.markBootHealthy();
             core_.uiEngine_.resetToStandby();
             if (sc_.phoneLockEnabled) {
@@ -1273,6 +1320,7 @@ void NokiaOsRuntime::handlePowerOptionsKey(NokiaKeyCode code, uint64_t nowMs) {
                 phoneLocked_ = sc_.phoneLockEnabled;
                 bootStartMs_ = nowMs;
                 core_.beginBoot(sc_.bootModePref == 1 ? NokiaBootMode::FAST_BOOT : NokiaBootMode::NORMAL);
+                syncSurfaceModeForCurrentScreen();
                 break;
             case 2:
                 activeProfileId_ = (activeProfileId_ == "silent") ? "general" : "silent";
@@ -2036,10 +2084,15 @@ void NokiaOsRuntime::ensureWallpaperPixels(int32_t width, int32_t height) const 
         }
     }
 
+    generatePresetWallpaperRgba(
+        activeId,
+        targetW,
+        targetH,
+        cachedWallpaperPixels_,
+        cachedWallpaperW_,
+        cachedWallpaperH_
+    );
     cachedWallpaperId_ = activeId;
-    cachedWallpaperW_ = targetW;
-    cachedWallpaperH_ = targetH;
-    cachedWallpaperPixels_.clear();
 }
 
 void NokiaOsRuntime::buildRenderState(NokiaFbRenderState& out, int32_t width, int32_t height) const {
@@ -2244,6 +2297,7 @@ void NokiaOsRuntime::buildRenderState(NokiaFbRenderState& out, int32_t width, in
         out.inputHint = input_.config().hint;
         out.inputCaretGrapheme = static_cast<int32_t>(input_.caretGraphemeIndex());
         out.inputHasSelection = input_.isSelectionMode() || input_.hasSelection();
+        out.inputMultiline = input_.config().multiline;
         out.t9Candidates = input_.t9Candidates();
         out.t9SelectedIndex = input_.t9CandidateIndex();
         out.softLeft = "Options";
@@ -2251,6 +2305,9 @@ void NokiaOsRuntime::buildRenderState(NokiaFbRenderState& out, int32_t width, in
         out.softRight = (out.inputText.empty() && input_.t9Digits().empty()) ? "Back" : "Clear";
         if (input_.isOptionsMenuOpen()) {
             out.contextLabels = input_.optionLabels();
+        }
+        if (!toastText_.empty()) {
+            out.toastMessage = toastText_;
         }
         return;
     }
@@ -2266,7 +2323,7 @@ void NokiaOsRuntime::buildRenderState(NokiaFbRenderState& out, int32_t width, in
     }
 
     if (!toastText_.empty()) {
-        out.headerBadge = toastText_;
+        out.toastMessage = toastText_;
     }
 }
 

@@ -2195,23 +2195,22 @@ int main() {
         core.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 1900ULL);
         assert(core.osRuntime().inputController().text() == "Hi");
 
-        // Switch to T9 mode (# twice: abc -> ABC -> T9), type "43556" ("hello") + '0' (space)
+        // '#' cycles strictly abc -> ABC -> 123 -> Abc (no T9 mode anywhere)
         core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2000ULL); // ABC
-        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2050ULL); // T9
-        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeT9Lower);
-        core.osOnKey(NOKIA_KEY_NUM_0, false, 0, false, 2100ULL); // space after "Hi"
-        core.osOnKey(NOKIA_KEY_NUM_4, false, 0, false, 2120ULL);
-        core.osOnKey(NOKIA_KEY_NUM_3, false, 0, false, 2140ULL);
-        core.osOnKey(NOKIA_KEY_NUM_5, false, 0, false, 2160ULL);
-        core.osOnKey(NOKIA_KEY_NUM_5, false, 0, false, 2180ULL);
-        core.osOnKey(NOKIA_KEY_NUM_6, false, 0, false, 2200ULL);
-        assert(!core.osRuntime().inputController().t9Candidates().empty());
+        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeAbcUpper);
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2050ULL); // 123
+        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeNumeric);
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2100ULL); // Abc
+        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeAbcTitle);
+        core.osOnKey(NOKIA_KEY_HASH, false, 0, false, 2150ULL); // abc
+        assert(core.osRuntime().inputController().inputMode() == nokia::NokiaInputService::kModeAbcLower);
+        core.osOnKey(NOKIA_KEY_NUM_0, false, 0, false, 2200ULL); // space after "Hi"
+        core.osOnKey(NOKIA_KEY_NUM_6, false, 0, false, 2250ULL); // 'm'
+        assert(core.osRuntime().inputController().t9Candidates().empty());
         assert(core.osRenderFramebuffer(fb.data(), 240, 240, 320));
-        core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 2250ULL); // commit T9 word
-        assert(core.osRuntime().inputController().text() == "Hi hello");
         core.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 2300ULL); // confirm text input
         assert(!core.osRuntime().inputController().isOpen());
-        assert(committed == "Hi hello");
+        assert(committed == "Hi m");
 
         // Master Navigation & Dialer -> Active Call -> End logs call in NokiaDatabase
         assert(core.uiCurrentRoute() == "standby");

@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
             },
             onShutdownRequested = { runOnUiThread { finish() } }
         )
+        hostAdapter.warmUpKeypadTones()
 
         val phoneRoot = File(filesDir, "nokia_fs").apply { mkdirs() }
         listOf("Images", "Videos", "Music", "Recordings", "Received", "Apps", "Docs").forEach {

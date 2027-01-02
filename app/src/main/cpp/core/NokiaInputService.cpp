@@ -170,7 +170,6 @@ std::string NokiaInputService::badgeFor(int32_t mode, const std::string& langCod
     if (mode == kModeNumeric) return "123";
     const std::string modeBadge = (mode == kModeAbcLower) ? "abc"
         : (mode == kModeAbcUpper) ? "ABC"
-        : (mode == kModeT9Lower) ? "T9"
         : "Abc";
     const std::string lang = normLang(langCode);
     if (lang == "hi") return "हि";

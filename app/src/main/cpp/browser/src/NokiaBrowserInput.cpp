@@ -115,7 +115,7 @@ bool NokiaBrowserInput::handleEditorKey(NokiaKeyCode code, uint64_t nowMs) {
         switch (mode_) {
             case KeypadInputMode::ABC_LOWER: mode_ = KeypadInputMode::ABC_UPPER; break;
             case KeypadInputMode::ABC_UPPER: mode_ = KeypadInputMode::NUMERIC; break;
-            case KeypadInputMode::NUMERIC: mode_ = KeypadInputMode::T9; break;
+            case KeypadInputMode::NUMERIC: mode_ = KeypadInputMode::ABC_LOWER; break;
             case KeypadInputMode::T9: mode_ = KeypadInputMode::ABC_LOWER; break;
         }
         return true;

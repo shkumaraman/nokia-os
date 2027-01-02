@@ -322,7 +322,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
             const int32_t idx = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, count - 1);
             core_.db_.setSetting(sc_.toneTarget, tones[static_cast<size_t>(idx)]);
             core_.playBeep(1046u, 110u);
-            showToast("Saved: " + tones[static_cast<size_t>(idx)], nowMs);
+            showToast("Saved", nowMs);
             popBackAndSync();
             return true;
         }
@@ -407,8 +407,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
             core_.themeService_.setActiveWallpaper(p.matchingWallpaperId);
             core_.db_.setSetting("theme_id", p.id);
             core_.db_.setSetting("wallpaper_id", p.matchingWallpaperId);
-            showToast("Theme: " + p.displayName, nowMs);
-            if (code == NOKIA_KEY_SELECT) popBackAndSync();
+            showToast("Saved", nowMs);
             return true;
         }
         return true;
@@ -436,8 +435,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
                 const auto& p = presets[static_cast<size_t>(idx)];
                 core_.themeService_.setActiveWallpaper(p.matchingWallpaperId);
                 core_.db_.setSetting("wallpaper_id", p.matchingWallpaperId);
-                showToast("Wallpaper: " + p.displayName, nowMs);
-                popBackAndSync();
+                showToast("Saved", nowMs);
             }
             return true;
         }
@@ -1531,7 +1529,7 @@ bool NokiaOsRuntime::openSettingsConnOptions(NokiaUiScreenId sid) {
                 const int32_t sel = std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(presets.size()) - 1);
                 core_.themeService_.setActiveWallpaper(presets[static_cast<size_t>(sel)].matchingWallpaperId);
                 core_.db_.setSetting("wallpaper_id", presets[static_cast<size_t>(sel)].matchingWallpaperId);
-                popBackAndSync();
+                showToast("Saved");
             } else {
                 pendingPickTarget_ = PendingPickTarget::WALLPAPER_FILE;
                 if (core_.hal_.host.request_action != nullptr) {

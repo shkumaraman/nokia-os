@@ -18,6 +18,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.Location
 import android.location.LocationManager
+import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -25,6 +26,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.SoundPool
 import android.media.audiofx.Equalizer
 import android.net.ConnectivityManager
 import android.net.Network
@@ -97,8 +99,12 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 
 data class HostSurfaceState(
@@ -217,9 +223,190 @@ class NokiaHalHostAdapter(
         }
     }
 
+    private val tonePoolLock = Any()
+    private var tonePool: SoundPool? = null
+    private val keyToneIds = ConcurrentHashMap<String, Int>()
+    private val keyToneLoaded = ConcurrentHashMap.newKeySet<Int>()
+
+    fun warmUpKeypadTones() {
+        ensureTonePoolReady()
+    }
+
+    private fun ensureTonePoolReady() {
+        synchronized(tonePoolLock) {
+            if (tonePool != null) return
+            val pool = SoundPool.Builder()
+                .setMaxStreams(4)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .build()
+            pool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) keyToneLoaded.add(sampleId)
+            }
+            tonePool = pool
+            scope.launch {
+                val toneDir = File(appContext.cacheDir, "nokia_tones").apply { mkdirs() }
+                val specs = listOf(
+                    "1" to (697.0 to 1209.0), "2" to (697.0 to 1336.0), "3" to (697.0 to 1477.0),
+                    "4" to (770.0 to 1209.0), "5" to (770.0 to 1336.0), "6" to (770.0 to 1477.0),
+                    "7" to (852.0 to 1209.0), "8" to (852.0 to 1336.0), "9" to (852.0 to 1477.0),
+                    "*" to (941.0 to 1209.0), "0" to (941.0 to 1336.0), "#" to (941.0 to 1477.0)
+                )
+                for ((tag, pair) in specs) {
+                    val name = when (tag) {
+                        "*" -> "dtmf_star.wav"
+                        "#" -> "dtmf_hash.wav"
+                        else -> "dtmf_$tag.wav"
+                    }
+                    val wavFile = File(toneDir, name)
+                    if (!wavFile.exists() || wavFile.length() <= 44L) {
+                        writeDtmfWav(wavFile, pair.first, pair.second, durationMs = 68)
+                    }
+                    val id = synchronized(tonePoolLock) {
+                        if (tonePool !== pool) return@launch
+                        runCatching { pool.load(wavFile.absolutePath, 1) }.getOrDefault(0)
+                    }
+                    if (id > 0) keyToneIds[tag] = id
+                }
+                val clickFile = File(toneDir, "key_click.wav")
+                if (!clickFile.exists() || clickFile.length() <= 44L) {
+                    writeSoftClickWav(clickFile, durationMs = 24)
+                }
+                val clickId = synchronized(tonePoolLock) {
+                    if (tonePool !== pool) return@launch
+                    runCatching { pool.load(clickFile.absolutePath, 1) }.getOrDefault(0)
+                }
+                if (clickId > 0) keyToneIds["nav"] = clickId
+            }
+        }
+    }
+
+    private fun writeWavPcm16(outFile: File, sampleRate: Int, samples: ShortArray) {
+        val dataBytes = samples.size * 2
+        val buf = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray(StandardCharsets.US_ASCII))
+        buf.putInt(36 + dataBytes)
+        buf.put("WAVE".toByteArray(StandardCharsets.US_ASCII))
+        buf.put("fmt ".toByteArray(StandardCharsets.US_ASCII))
+        buf.putInt(16)
+        buf.putShort(1) // PCM
+        buf.putShort(1) // Mono
+        buf.putInt(sampleRate)
+        buf.putInt(sampleRate * 2)
+        buf.putShort(2) // Block align
+        buf.putShort(16) // Bits per sample
+        buf.put("data".toByteArray(StandardCharsets.US_ASCII))
+        buf.putInt(dataBytes)
+        for (s in samples) buf.putShort(s)
+        runCatching { FileOutputStream(outFile).use { it.write(buf.array()) } }
+    }
+
+    private fun writeDtmfWav(outFile: File, fLow: Double, fHigh: Double, durationMs: Int) {
+        val sr = 22050
+        val count = (sr * durationMs / 1000.0).toInt().coerceAtLeast(1)
+        val samples = ShortArray(count)
+        val attack = (sr * 0.005).toInt().coerceAtLeast(1)
+        val release = (sr * 0.010).toInt().coerceAtLeast(1)
+        for (i in 0 until count) {
+            val env = when {
+                i < attack -> 0.5 * (1.0 - cos(PI * i / attack))
+                i > count - release -> 0.5 * (1.0 - cos(PI * (count - i) / release))
+                else -> 1.0
+            }
+            val wave = 0.5 * (sin(2.0 * PI * i * fLow / sr) + sin(2.0 * PI * i * fHigh / sr))
+            samples[i] = (wave * 0.85 * env * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        writeWavPcm16(outFile, sr, samples)
+    }
+
+    private fun writeSoftClickWav(outFile: File, durationMs: Int) {
+        val sr = 22050
+        val count = (sr * durationMs / 1000.0).toInt().coerceAtLeast(1)
+        val samples = ShortArray(count)
+        val attack = (sr * 0.0015).toInt().coerceAtLeast(1)
+        for (i in 0 until count) {
+            val t = i.toDouble() / sr
+            val env = (if (i < attack) i.toDouble() / attack else 1.0) * exp(-t * 145.0)
+            val body = 0.72 * sin(2.0 * PI * 1160.0 * t) + 0.28 * sin(2.0 * PI * 2120.0 * t)
+            samples[i] = (body * 0.70 * env * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        writeWavPcm16(outFile, sr, samples)
+    }
+
+    private fun playKeyTone(toneTag: String, level: Int) {
+        ensureTonePoolReady()
+        val vol = when (level.coerceIn(0, 3)) {
+            0 -> return
+            1 -> 0.30f
+            2 -> 0.52f
+            else -> 0.78f
+        }
+        val key = if (keyToneIds.containsKey(toneTag)) toneTag else "nav"
+        val soundId = keyToneIds[key] ?: 0
+        val played = synchronized(tonePoolLock) {
+            val pool = tonePool
+            if (pool != null && soundId > 0 && keyToneLoaded.contains(soundId)) {
+                runCatching { pool.play(soundId, vol, vol, 1, 0, 1f) }.getOrDefault(0) != 0
+            } else {
+                false
+            }
+        }
+        if (played) return
+        val pair = dtmfFreqPair(toneTag)
+        scope.launch {
+            if (pair != null) {
+                playToneBurst(pair.first, 64, vol * 0.42f, pair.second)
+            } else {
+                playToneBurst(1160.0, 22, vol * 0.32f)
+            }
+        }
+    }
+
+    private fun dtmfFreqPair(tag: String): Pair<Double, Double>? = when (tag) {
+        "1" -> 697.0 to 1209.0; "2" -> 697.0 to 1336.0; "3" -> 697.0 to 1477.0
+        "4" -> 770.0 to 1209.0; "5" -> 770.0 to 1336.0; "6" -> 770.0 to 1477.0
+        "7" -> 852.0 to 1209.0; "8" -> 852.0 to 1336.0; "9" -> 852.0 to 1477.0
+        "*" -> 941.0 to 1209.0; "0" -> 941.0 to 1336.0; "#" -> 941.0 to 1477.0
+        else -> null
+    }
+
+    fun hasBootHandshakeVideo(): Boolean {
+        val rawId = appContext.resources.getIdentifier("boot_handshake", "raw", appContext.packageName)
+        if (rawId != 0) return true
+        val hasAsset = runCatching {
+            appContext.assets.openFd("boot/boot_handshake.mp4").use { it.length > 0L }
+        }.getOrDefault(false)
+        if (hasAsset) return true
+        val internalFile = File(appContext.filesDir, "nokia_fs/boot_handshake.mp4")
+        return internalFile.exists() && internalFile.length() > 0L
+    }
+
+    fun openBootHandshakeVideoFd(): AssetFileDescriptor? {
+        val rawId = appContext.resources.getIdentifier("boot_handshake", "raw", appContext.packageName)
+        if (rawId != 0) {
+            return runCatching { appContext.resources.openRawResourceFd(rawId) }.getOrNull()
+        }
+        return runCatching { appContext.assets.openFd("boot/boot_handshake.mp4") }.getOrNull()
+    }
+
+    fun bootHandshakeVideoFilePath(): String? {
+        val internalFile = File(appContext.filesDir, "nokia_fs/boot_handshake.mp4")
+        return if (internalFile.exists() && internalFile.length() > 0L) internalFile.absolutePath else null
+    }
+
     fun release() {
         onAudioRecStop()
         audioProgressJob?.cancel()
+        synchronized(tonePoolLock) {
+            runCatching { tonePool?.release() }
+            tonePool = null
+            keyToneIds.clear()
+            keyToneLoaded.clear()
+        }
         synchronized(playerLock) {
             runCatching { audioEqualizer?.release() }
             audioEqualizer = null
@@ -284,6 +471,13 @@ class NokiaHalHostAdapter(
             NokiaNativeBridge.HOST_ACT_STOP_RINGTONE -> {
                 stopRingtone()
                 true
+            }
+            NokiaNativeBridge.HOST_ACT_PLAY_KEY_TONE -> {
+                playKeyTone(arg1, arg2.toIntOrNull() ?: 2)
+                true
+            }
+            NokiaNativeBridge.HOST_ACT_HAS_BOOT_VIDEO -> {
+                hasBootHandshakeVideo()
             }
             NokiaNativeBridge.HOST_ACT_BROWSER_CMD -> {
                 if (arg1 == "config") {
@@ -1468,14 +1662,9 @@ class NokiaHalHostAdapter(
     }
 
     fun onTelSendDtmf(digit: Char): Boolean {
-        val pair = when (digit) {
-            '1' -> 697.0 to 1209.0; '2' -> 697.0 to 1336.0; '3' -> 697.0 to 1477.0
-            '4' -> 770.0 to 1209.0; '5' -> 770.0 to 1336.0; '6' -> 770.0 to 1477.0
-            '7' -> 852.0 to 1209.0; '8' -> 852.0 to 1336.0; '9' -> 852.0 to 1477.0
-            '*' -> 941.0 to 1209.0; '0' -> 941.0 to 1336.0; '#' -> 941.0 to 1477.0
-            else -> return false
-        }
-        scope.launch { playToneBurst(pair.first, 85, 0.24f, pair.second) }
+        val tag = digit.toString()
+        if (dtmfFreqPair(tag) == null) return false
+        playKeyTone(tag, 3)
         return true
     }
 
@@ -2005,12 +2194,12 @@ class NokiaHalHostAdapter(
             val sr = 22050
             val count = (sr * durationMs / 1000.0).toInt().coerceAtLeast(1)
             val samples = ShortArray(count)
-            val fade = (count * 0.12).toInt().coerceAtLeast(1)
+            val fade = (sr * 0.006).toInt().coerceAtLeast(1).coerceAtMost(count / 2)
             for (i in 0 until count) {
                 val env = when {
-                    i < fade -> i.toFloat() / fade
-                    i > count - fade -> (count - i).toFloat() / fade
-                    else -> 1f
+                    i < fade -> 0.5 * (1.0 - cos(PI * i / fade))
+                    i > count - fade -> 0.5 * (1.0 - cos(PI * (count - i) / fade))
+                    else -> 1.0
                 }
                 val wave = if (secondFreqHz > 0.0) {
                     0.5 * (sin(2.0 * PI * i * freqHz / sr) + sin(2.0 * PI * i * secondFreqHz / sr))
@@ -2022,7 +2211,7 @@ class NokiaHalHostAdapter(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
