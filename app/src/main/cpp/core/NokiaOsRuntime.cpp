@@ -272,7 +272,9 @@ void NokiaOsRuntime::stopAllActiveMediaAndRecorders() {
     core_.videoStop();
     core_.musicStop();
     core_.radioHwClose();
-    if (core_.hal_.radio.stop_stream != nullptr) {
+    if (core_.radioTunerMode() == RadioTunerMode::ONLINE &&
+        core_.radioPlayState() != RadioPlayState::STOPPED &&
+        core_.hal_.radio.stop_stream != nullptr) {
         core_.hal_.radio.stop_stream(core_.hal_.user_ctx);
     }
     core_.radioSetPlayState(RadioPlayState::STOPPED);
