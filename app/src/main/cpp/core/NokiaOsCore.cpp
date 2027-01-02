@@ -1677,6 +1677,9 @@ int32_t NokiaOsCore::btHwSyncDevicesFromHal() {
 bool NokiaOsCore::btHwPair(const std::string& rawAddress) {
     const std::string norm = NokiaConnectivityService::normalizeBtAddress(rawAddress);
     if (norm.empty() || hal_.bluetooth.pair_device == nullptr) return false;
+    if (btHwIsScanning()) {
+        btHwStopScan();
+    }
     const bool ok = hal_.bluetooth.pair_device(hal_.user_ctx, norm.c_str());
     if (ok) {
         std::lock_guard<std::mutex> lock(mutex_);
