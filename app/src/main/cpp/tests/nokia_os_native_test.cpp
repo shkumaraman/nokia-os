@@ -1605,7 +1605,7 @@ int main() {
             return uniq.size();
         };
 
-        // Live Radio with central FM Radio vector icon & bottom station rows
+        // Live Radio with minimalist frequency readout, subtitle, vertical tick dial, accent needle & bottom station rows
         nokia::NokiaFbRenderState radioSt{};
         radioSt.mode = 3;
         radioSt.headerTitle = "Live Radio";
@@ -1619,7 +1619,7 @@ int main() {
         radioSt.rowLabels = { "Output", "Region", "Stations" };
         radioSt.rowValues = { "Speaker", "India", "42 live" };
         assert(core.uiRenderFramebuffer(fbHero.data(), kW, kW, kH, radioSt));
-        assert(countDistinctInRect(180, 150, 120, 110) > 8u);
+        assert(countDistinctInRect(100, 150, 280, 180) >= 4u);
 
         // Music player with central album disc + note vector icon & progress bar
         nokia::NokiaFbRenderState musicSt{};
