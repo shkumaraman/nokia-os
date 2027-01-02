@@ -99,6 +99,7 @@ private:
 
         std::string activeMsgFolder = "INBOX";
         int64_t selectedMsgId = 0;
+        int64_t editingDraftId = 0;
         std::string composeTo;
         std::string composeSubject;
         std::string composeBody;
@@ -319,6 +320,10 @@ private:
     void applyScreenFbData(NokiaFbRenderState& out, int32_t width, int32_t height) const;
     void emitFeedbackForKey(NokiaKeyCode code);
     void syncProfileEffects();
+    [[nodiscard]] uint64_t bootDurationMs() const noexcept;
+    void stopAllActiveMediaAndRecorders();
+    void syncBrowserSettingsToHost() const;
+    [[nodiscard]] std::string formatRfc5322Now() const;
     [[nodiscard]] int32_t resolvedCallSimSlot() const;
     [[nodiscard]] int32_t resolvedSmsSimSlot() const;
 

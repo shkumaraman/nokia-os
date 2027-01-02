@@ -1544,13 +1544,17 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             return true;
         }
         if (code == NOKIA_KEY_UP || code == NOKIA_KEY_RIGHT) {
-            oaw_.timerInitialSec = std::min(3600, oaw_.timerInitialSec + 60);
-            if (!oaw_.timerRunning) oaw_.timerRemainMs = static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL;
+            if (!oaw_.timerRunning) {
+                oaw_.timerInitialSec = std::min(3600, oaw_.timerInitialSec + 60);
+                oaw_.timerRemainMs = static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL;
+            }
             return true;
         }
         if (code == NOKIA_KEY_DOWN || code == NOKIA_KEY_LEFT) {
-            oaw_.timerInitialSec = std::max(60, oaw_.timerInitialSec - 60);
-            if (!oaw_.timerRunning) oaw_.timerRemainMs = static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL;
+            if (!oaw_.timerRunning) {
+                oaw_.timerInitialSec = std::max(60, oaw_.timerInitialSec - 60);
+                oaw_.timerRemainMs = static_cast<int64_t>(oaw_.timerInitialSec) * 1000LL;
+            }
             return true;
         }
         return true;
@@ -1561,6 +1565,8 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             if (!oaw_.swRunning && oaw_.swElapsedMs > 0) {
                 oaw_.swElapsedMs = 0;
                 oaw_.swLaps.clear();
+                core_.uiEngine_.setItemCount(0);
+                core_.uiEngine_.setSelectedIndex(0);
                 showToast("Stopwatch reset", nowMs);
             } else {
                 popBackAndSync();
@@ -1577,8 +1583,10 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
             return true;
         }
         if (code == NOKIA_KEY_SOFT_LEFT) {
-            if (oaw_.swLaps.size() < 20u) {
+            if ((oaw_.swRunning || oaw_.swElapsedMs > 0) && oaw_.swLaps.size() < 20u) {
                 oaw_.swLaps.insert(oaw_.swLaps.begin(), formatSwMs(oaw_.swElapsedMs));
+                core_.uiEngine_.setItemCount(static_cast<int32_t>(oaw_.swLaps.size()));
+                core_.uiEngine_.setSelectedIndex(0);
             }
             return true;
         }
@@ -1776,6 +1784,7 @@ bool NokiaOsRuntime::handleOrgAppsWebKey(NokiaUiScreenId sid, NokiaKeyCode code,
                     break;
                 default: break;
             }
+            syncBrowserSettingsToHost();
             return true;
         }
         return true;
@@ -1867,14 +1876,23 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
     }
     if (sid == NokiaUiScreenId::TO_DO_LIST) {
         openContextOptions({"Add to-do", "Toggle done", "Delete"}, [this](int32_t opt) {
+            auto refreshTodos = [this]() {
+                int32_t cnt = 0;
+                for (const auto& ev : core_.db_.listCalendarEvents()) {
+                    if (ev.type == "Todo") ++cnt;
+                }
+                core_.uiEngine_.setItemCount(cnt);
+                core_.uiEngine_.setSelectedIndex(cnt == 0 ? 0 : std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, cnt - 1));
+            };
             if (opt == 0) {
-                openTextInput(TextInputConfig{"New to-do", "", "Task...", NokiaInputService::kTypeText, 64, false, false, ""}, [this](const std::string& t) {
+                openTextInput(TextInputConfig{"New to-do", "", "Task...", NokiaInputService::kTypeText, 64, false, false, ""}, [this, refreshTodos](const std::string& t) {
                     if (t.empty()) return;
                     DbCalendarEvent ev;
                     ev.title = t;
                     ev.dateIso = formatIsoDate(oaw_.calYear, oaw_.calMonth, oaw_.calSelectedDay);
                     ev.type = "Todo";
                     core_.db_.saveCalendarEvent(ev);
+                    refreshTodos();
                 });
             } else {
                 std::vector<DbCalendarEvent> todos;
@@ -1887,6 +1905,7 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
                     core_.db_.saveCalendarEvent(copy);
                 } else {
                     core_.db_.deleteCalendarEvent(t.id);
+                    refreshTodos();
                     showToast("Deleted");
                 }
             }
@@ -1948,7 +1967,15 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
         return true;
     }
     if (sid == NokiaUiScreenId::APP_CATEGORY) {
-        openContextOptions({"Launch", "Permissions", "Compat. report", "Remove"}, [this](int32_t opt) {
+        std::vector<DbJ2meApp> curApps;
+        for (const auto& a : core_.db_.listJ2meApps()) if (a.category == oaw_.appCategory) curApps.push_back(a);
+        if (curApps.empty()) return true;
+        const auto& curApp = curApps[static_cast<size_t>(std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(curApps.size()) - 1))];
+        std::vector<std::string> opts = {"Launch", "Permissions", "Compat. report"};
+        if (!curApp.isBuiltIn) {
+            opts.push_back("Remove");
+        }
+        openContextOptions(std::move(opts), [this](int32_t opt) {
             std::vector<DbJ2meApp> apps;
             for (const auto& a : core_.db_.listJ2meApps()) if (a.category == oaw_.appCategory) apps.push_back(a);
             if (apps.empty()) return;
@@ -1965,6 +1992,9 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
                 navigateToRoute("j2me_compat_report");
             } else if (!app.isBuiltIn) {
                 core_.db_.deleteJ2meApp(app.id);
+                const int32_t rem = std::max<int32_t>(0, static_cast<int32_t>(apps.size()) - 1);
+                core_.uiEngine_.setItemCount(rem);
+                core_.uiEngine_.setSelectedIndex(rem == 0 ? 0 : std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, rem - 1));
                 showToast("Removed");
             }
         });
@@ -2010,12 +2040,17 @@ bool NokiaOsRuntime::openOrgAppsWebOptions(NokiaUiScreenId sid) {
                     bm.folder = "Bookmarks";
                     bm.createdAt = static_cast<int64_t>(lastTickMs_);
                     core_.db_.insertBookmark(bm);
+                    int32_t cnt = 0;
+                    for (const auto& b : core_.db_.listBookmarks()) if (b.folder == "Bookmarks") ++cnt;
+                    core_.uiEngine_.setItemCount(cnt);
                     showToast("Bookmark saved");
                 });
             } else if (opt == 1 || (opt == 0 && isHist)) {
                 handleOrgAppsWebKey(NokiaUiScreenId::BOOKMARKS_LIST, NOKIA_KEY_SELECT, false, lastTickMs_);
             } else {
                 core_.db_.clearBookmarksFolder(isHist ? "History" : "Bookmarks");
+                core_.uiEngine_.setItemCount(0);
+                core_.uiEngine_.setSelectedIndex(0);
                 showToast("Cleared");
             }
         });
@@ -2263,7 +2298,7 @@ bool NokiaOsRuntime::renderOrgAppsWebScreen(NokiaUiScreenId sid, NokiaFbRenderSt
             out.rowLabels.push_back("Lap " + std::to_string(oaw_.swLaps.size() - i));
             out.rowValues.push_back(oaw_.swLaps[i]);
         }
-        out.softLeft = "Lap";
+        out.softLeft = (oaw_.swRunning || oaw_.swElapsedMs > 0) ? "Lap" : "";
         out.softCenter = oaw_.swRunning ? "Stop" : "Start";
         out.softRight = (!oaw_.swRunning && oaw_.swElapsedMs > 0) ? "Reset" : "Back";
         return true;

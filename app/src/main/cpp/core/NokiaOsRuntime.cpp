@@ -180,11 +180,108 @@ void NokiaOsRuntime::loadSettingsFromDb() {
     cm_.smtpConfig.security = (sec == 1) ? NOKIA_SMTP_SEC_SSL_TLS : (sec == 2 ? NOKIA_SMTP_SEC_NONE : NOKIA_SMTP_SEC_STARTTLS);
     core_.mailService_.setSmtpConfig(cm_.smtpConfig);
 
-    mf_.eqPresetIndex = std::clamp(getInt("eq_preset", 0), 0, 4);
+    mf_.eqPresetIndex = std::clamp(getInt("eq_preset", 0), 0, 5);
+    if (core_.hal_.audio.set_eq_preset != nullptr) {
+        (void)core_.hal_.audio.set_eq_preset(core_.hal_.user_ctx, mf_.eqPresetIndex);
+    }
     oaw_.browserJsEnabled = getBool("browser_js", true);
     oaw_.browserImagesEnabled = getBool("browser_img", true);
     oaw_.browserPopupBlock = getBool("browser_popup", true);
     oaw_.browserDesktopMode = getBool("browser_desktop", false);
+}
+
+uint64_t NokiaOsRuntime::bootDurationMs() const noexcept {
+    return (sc_.bootModePref == 1) ? 350ULL : 1100ULL;
+}
+
+void NokiaOsRuntime::syncBrowserSettingsToHost() const {
+    if (core_.hal_.host.request_action == nullptr) return;
+    const std::string cfg =
+        std::string("js=") + (oaw_.browserJsEnabled ? "1" : "0") +
+        ";img=" + (oaw_.browserImagesEnabled ? "1" : "0") +
+        ";popup=" + (oaw_.browserPopupBlock ? "1" : "0") +
+        ";desktop=" + (oaw_.browserDesktopMode ? "1" : "0");
+    (void)core_.hal_.host.request_action(
+        core_.hal_.user_ctx, NOKIA_HOST_ACT_BROWSER_CMD, "config", cfg.c_str()
+    );
+}
+
+std::string NokiaOsRuntime::formatRfc5322Now() const {
+    uint64_t epochMs = 0;
+    if (core_.hal_.timer.epoch_ms != nullptr) {
+        epochMs = core_.hal_.timer.epoch_ms(core_.hal_.user_ctx);
+    }
+    if (epochMs == 0) {
+        epochMs = static_cast<uint64_t>(std::time(nullptr)) * 1000ULL;
+    }
+    const time_t sec = static_cast<time_t>(epochMs / 1000ULL);
+    std::tm tmBuf{};
+#if defined(_WIN32)
+    if (gmtime_s(&tmBuf, &sec) != 0) return "Thu, 01 Jan 1970 00:00:00 +0000";
+#else
+    if (gmtime_r(&sec, &tmBuf) == nullptr) return "Thu, 01 Jan 1970 00:00:00 +0000";
+#endif
+    static constexpr const char* kDays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static constexpr const char* kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const int wday = std::clamp(tmBuf.tm_wday, 0, 6);
+    const int mon = std::clamp(tmBuf.tm_mon, 0, 11);
+    char buf[48]{};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "%s, %02d %s %04d %02d:%02d:%02d +0000",
+        kDays[wday],
+        tmBuf.tm_mday,
+        kMonths[mon],
+        tmBuf.tm_year + 1900,
+        tmBuf.tm_hour,
+        tmBuf.tm_min,
+        tmBuf.tm_sec
+    );
+    return std::string(buf);
+}
+
+void NokiaOsRuntime::stopAllActiveMediaAndRecorders() {
+    if (core_.cameraService_.state().recording) {
+        if (core_.cameraStopRecording()) {
+            finalizeStoppedVideoClip(lastTickMs_);
+        }
+    }
+    core_.cameraClose();
+    mf_.cameraCountdownSec = 0;
+    mf_.cameraRecStartMs = 0;
+    mf_.cameraRecAccumMs = 0;
+    mf_.cameraRecActivePath.clear();
+    mf_.cameraRecActiveName.clear();
+
+    if (mf_.voiceRecState == 1 || mf_.voiceRecState == 2) {
+        if (core_.hal_.audio.rec_stop != nullptr) {
+            (void)core_.hal_.audio.rec_stop(core_.hal_.user_ctx);
+        }
+        if (!mf_.voiceActivePath.empty()) {
+            std::remove(mf_.voiceActivePath.c_str());
+        }
+        mf_.voiceRecState = 0;
+        mf_.voiceRecStartMs = 0;
+        mf_.voiceRecAccumMs = 0;
+        mf_.voiceRecBars = 0;
+        mf_.voiceActivePath.clear();
+    }
+
+    core_.videoStop();
+    core_.musicStop();
+    core_.radioHwClose();
+    if (core_.hal_.radio.stop_stream != nullptr) {
+        core_.hal_.radio.stop_stream(core_.hal_.user_ctx);
+    }
+    core_.radioSetPlayState(RadioPlayState::STOPPED);
+
+    if (alarmRinging_ && core_.hal_.host.request_action != nullptr) {
+        (void)core_.hal_.host.request_action(core_.hal_.user_ctx, NOKIA_HOST_ACT_STOP_RINGTONE, "", "");
+    }
+    alarmRinging_ = false;
+    mf_.slideshowActive = false;
 }
 
 void NokiaOsRuntime::setSurfaceMode(NokiaHostSurfaceMode mode, const std::string& arg, bool frontLens, bool landscape) {
@@ -216,7 +313,11 @@ void NokiaOsRuntime::syncSurfaceModeForCurrentScreen() {
         const auto track = core_.mediaService_.currentVideoTrack();
         setSurfaceMode(NOKIA_HOST_SURFACE_VIDEO_PLAYER, track.path, false, mf_.videoLandscape);
     } else if (sid == NokiaUiScreenId::WEB_BROWSER_VIEW) {
+        const bool wasBrowser = (surfaceMode_ == NOKIA_HOST_SURFACE_BROWSER_WEBVIEW);
         setSurfaceMode(NOKIA_HOST_SURFACE_BROWSER_WEBVIEW, oaw_.browserUrl, false, false);
+        if (!wasBrowser) {
+            syncBrowserSettingsToHost();
+        }
     } else {
         setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
     }
@@ -696,7 +797,7 @@ void NokiaOsRuntime::tick(uint64_t nowMs) {
 
     if (core_.lifecycleState() == OsLifecycleState::BOOTING) {
         if (bootStartMs_ == 0) bootStartMs_ = nowMs;
-        if (nowMs >= bootStartMs_ + 1100ULL) {
+        if (nowMs >= bootStartMs_ + bootDurationMs()) {
             core_.markBootHealthy();
             core_.uiEngine_.resetToStandby();
             if (sc_.phoneLockEnabled) {
@@ -746,6 +847,8 @@ void NokiaOsRuntime::tick(uint64_t nowMs) {
             activeCallStatus_ == "ENDED" &&
             !oaw_.timerRunning &&
             !oaw_.swRunning &&
+            mf_.voiceRecState != 1 &&
+            !core_.cameraService_.state().recording &&
             lastActivityMs_ > 0;
 
         if (canIdleLock && autoKeyguardSec_ > 0 && !keypadLocked_ && !phoneLocked_ &&
@@ -941,6 +1044,7 @@ void NokiaOsRuntime::handleRecoveryKey(NokiaKeyCode code) {
                     });
                     break;
                 case 4:
+                    stopAllActiveMediaAndRecorders();
                     setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
                     core_.shutdownCleanly();
                     break;
@@ -949,6 +1053,7 @@ void NokiaOsRuntime::handleRecoveryKey(NokiaKeyCode code) {
             }
             break;
         case NOKIA_KEY_END:
+            stopAllActiveMediaAndRecorders();
             setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
             core_.shutdownCleanly();
             break;
@@ -967,13 +1072,15 @@ void NokiaOsRuntime::handlePowerOptionsKey(NokiaKeyCode code, uint64_t nowMs) {
         sheet_ = ActiveSheet::NONE;
         switch (res.selectedIndex) {
             case 0:
+                stopAllActiveMediaAndRecorders();
                 setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
                 core_.shutdownCleanly();
                 break;
             case 1:
+                stopAllActiveMediaAndRecorders();
                 setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
                 bootStartMs_ = nowMs;
-                core_.beginBoot(NokiaBootMode::NORMAL);
+                core_.beginBoot(sc_.bootModePref == 1 ? NokiaBootMode::FAST_BOOT : NokiaBootMode::NORMAL);
                 break;
             case 2:
                 activeProfileId_ = (activeProfileId_ == "silent") ? "general" : "silent";
@@ -1477,6 +1584,7 @@ void NokiaOsRuntime::openScreenOptions() {
                 });
             } else if (idx == 2) {
                 dialerBuffer_.clear();
+                cm_.editingDraftId = 0;
                 cm_.composeTo = num;
                 cm_.composeType = "SMS";
                 navigateToRoute("message_compose");
@@ -1794,7 +1902,8 @@ void NokiaOsRuntime::buildRenderState(NokiaFbRenderState& out, int32_t width, in
         out.mode = 9;
         out.bootState = 1;
         const uint64_t elapsed = (lastTickMs_ >= bootStartMs_) ? (lastTickMs_ - bootStartMs_) : 0ULL;
-        out.bootProgress = static_cast<int32_t>(std::min<uint64_t>(100ULL, (elapsed * 100ULL) / 1100ULL));
+        const uint64_t durMs = std::max<uint64_t>(1ULL, bootDurationMs());
+        out.bootProgress = static_cast<int32_t>(std::min<uint64_t>(100ULL, (elapsed * 100ULL) / durMs));
         return;
     }
 

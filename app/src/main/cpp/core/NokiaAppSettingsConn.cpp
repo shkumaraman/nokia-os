@@ -1346,6 +1346,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
         if (code == NOKIA_KEY_SOFT_LEFT && count > 0) {
             core_.alertClearHistory();
             core_.uiEngine_.setItemCount(0);
+            core_.uiEngine_.setSelectedIndex(0);
             showToast("Alert history cleared", nowMs);
             return true;
         }
@@ -1432,6 +1433,7 @@ bool NokiaOsRuntime::handleSettingsConnKey(NokiaUiScreenId sid, NokiaKeyCode cod
         if (code == NOKIA_KEY_SOFT_LEFT && count > 0) {
             core_.db_.clearPermissionLogs();
             core_.uiEngine_.setItemCount(0);
+            core_.uiEngine_.setSelectedIndex(0);
             showToast("Logs cleared", nowMs);
             return true;
         }
@@ -1550,6 +1552,9 @@ bool NokiaOsRuntime::openSettingsConnOptions(NokiaUiScreenId sid) {
                 else (void)core_.btHwConnect(dev.address);
             } else {
                 core_.btHwUnpair(dev.address);
+                const int32_t rem = static_cast<int32_t>(core_.btPairedDevices().size());
+                core_.uiEngine_.setItemCount(rem);
+                core_.uiEngine_.setSelectedIndex(rem == 0 ? 0 : std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, rem - 1));
                 showToast("Unpaired");
             }
         });

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -81,6 +82,7 @@ static const char* linux_eq_filter_for_preset(int32_t preset) {
         case 2: return "equalizer=f=100:t=q:w=1:g=5,equalizer=f=1000:t=q:w=1:g=-1,equalizer=f=6000:t=q:w=1:g=4";
         case 3: return "equalizer=f=150:t=q:w=1:g=3,equalizer=f=1000:t=q:w=1:g=2,equalizer=f=4000:t=q:w=1:g=3";
         case 4: return "equalizer=f=120:t=q:w=1:g=2,equalizer=f=2000:t=q:w=1:g=3,equalizer=f=10000:t=q:w=1:g=4";
+        case 5: return "equalizer=f=80:t=q:w=1:g=6,equalizer=f=180:t=q:w=1:g=4,equalizer=f=2000:t=q:w=1:g=0";
         default: return "";
     }
 }

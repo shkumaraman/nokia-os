@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -358,6 +359,7 @@ private fun VideoHardwareLayer(
     val context = LocalContext.current
     var surfaceRef by remember { mutableStateOf<Surface?>(null) }
     var playerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember { mutableStateOf(false) }
     var activePath by remember(initialPath) { mutableStateOf(initialPath) }
     var openSeq by remember { mutableIntStateOf(0) }
     var volumeFraction by remember { mutableStateOf(0.8f) }
@@ -367,9 +369,11 @@ private fun VideoHardwareLayer(
         val clean = path.removePrefix("file://")
         val f = File(clean)
         if (!f.exists() || f.length() == 0L) {
+            isPrepared = false
             NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, "Video file missing")
             return
         }
+        isPrepared = false
         runCatching { playerRef?.release() }
         playerRef = null
         runCatching {
@@ -377,6 +381,7 @@ private fun VideoHardwareLayer(
                 setSurface(surface)
                 setDataSource(clean)
                 setOnPreparedListener { ready ->
+                    isPrepared = true
                     val v = if (isMuted) 0f else volumeFraction
                     runCatching { ready.setVolume(v, v) }
                     ready.start()
@@ -396,6 +401,7 @@ private fun VideoHardwareLayer(
                     )
                 }
                 setOnErrorListener { _, what, extra ->
+                    isPrepared = false
                     NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, "Video error ($what/$extra)")
                     true
                 }
@@ -403,6 +409,7 @@ private fun VideoHardwareLayer(
             }
             playerRef = mp
         }.onFailure { err ->
+            isPrepared = false
             NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, err.message ?: "Video unsupported")
         }
     }
@@ -414,10 +421,10 @@ private fun VideoHardwareLayer(
         }
     }
 
-    LaunchedEffect(playerRef) {
+    LaunchedEffect(playerRef, isPrepared) {
         while (isActive) {
             val mp = playerRef
-            if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+            if (mp != null && isPrepared && runCatching { mp.isPlaying }.getOrDefault(false)) {
                 NokiaNativeBridge.updateHostSurfaceStatus(
                     NokiaNativeBridge.MEDIA_PLAYING,
                     mp.currentPosition.toLong().coerceAtLeast(0L),
@@ -439,7 +446,7 @@ private fun VideoHardwareLayer(
                 }
                 is HostSurfaceCommand.VideoPlay -> {
                     runCatching {
-                        if (mp != null) {
+                        if (mp != null && isPrepared) {
                             mp.start()
                             NokiaNativeBridge.updateHostSurfaceStatus(
                                 NokiaNativeBridge.MEDIA_PLAYING,
@@ -452,7 +459,7 @@ private fun VideoHardwareLayer(
                 }
                 is HostSurfaceCommand.VideoPause -> {
                     runCatching {
-                        if (mp != null && mp.isPlaying) {
+                        if (mp != null && isPrepared && mp.isPlaying) {
                             mp.pause()
                             NokiaNativeBridge.updateHostSurfaceStatus(
                                 NokiaNativeBridge.MEDIA_PAUSED,
@@ -464,14 +471,20 @@ private fun VideoHardwareLayer(
                     }
                 }
                 is HostSurfaceCommand.VideoStop -> {
-                    runCatching { mp?.stop(); mp?.release() }
+                    isPrepared = false
+                    runCatching { mp?.stop() }
+                    runCatching { mp?.release() }
                     playerRef = null
                     NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_STOPPED, 0L, 0L, "")
                 }
                 is HostSurfaceCommand.VideoSeek -> {
                     runCatching {
-                        if (mp != null) {
-                            mp.seekTo(cmd.posMs.toInt().coerceIn(0, mp.duration.coerceAtLeast(0)))
+                        if (mp != null && isPrepared) {
+                            val dur = mp.duration.toLong().coerceAtLeast(0L)
+                            val targetMs = cmd.posMs.coerceIn(0L, dur)
+                            mp.seekTo(targetMs.toInt())
+                            val state = if (mp.isPlaying) NokiaNativeBridge.MEDIA_PLAYING else NokiaNativeBridge.MEDIA_PAUSED
+                            NokiaNativeBridge.updateHostSurfaceStatus(state, targetMs, dur, "")
                         }
                     }
                 }
@@ -492,6 +505,7 @@ private fun VideoHardwareLayer(
 
     DisposableEffect(Unit) {
         onDispose {
+            isPrepared = false
             runCatching { playerRef?.release() }
             playerRef = null
             runCatching { surfaceRef?.release() }
@@ -529,8 +543,38 @@ private fun BrowserHardwareLayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val browserConfig by hostAdapter.browserConfig.collectAsState()
     var webViewRef by remember { mutableStateOf<NoImeWebView?>(null) }
     var lastLoadedUrl by remember { mutableStateOf("") }
+    val defaultUa = remember(context) { runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty() }
+    var appliedDesktopMode by remember { mutableStateOf(browserConfig.desktopMode) }
+
+    fun applyConfig(wv: NoImeWebView) {
+        wv.settings.apply {
+            javaScriptEnabled = browserConfig.jsEnabled
+            loadsImagesAutomatically = browserConfig.imagesEnabled
+            blockNetworkImage = !browserConfig.imagesEnabled
+            javaScriptCanOpenWindowsAutomatically = !browserConfig.popupBlock
+            setSupportMultipleWindows(browserConfig.popupBlock)
+            val desiredUa = if (browserConfig.desktopMode) {
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            } else {
+                defaultUa.ifBlank { null }
+            }
+            if (userAgentString != desiredUa) {
+                userAgentString = desiredUa
+            }
+        }
+    }
+
+    LaunchedEffect(webViewRef, browserConfig) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        applyConfig(wv)
+        if (appliedDesktopMode != browserConfig.desktopMode) {
+            appliedDesktopMode = browserConfig.desktopMode
+            if (lastLoadedUrl.isNotBlank()) wv.reload()
+        }
+    }
 
     LaunchedEffect(targetUrl, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -572,7 +616,6 @@ private fun BrowserHardwareLayer(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 settings.apply {
-                    javaScriptEnabled = true
                     domStorageEnabled = true
                     useWideViewPort = true
                     loadWithOverviewMode = true
@@ -581,6 +624,7 @@ private fun BrowserHardwareLayer(
                     displayZoomControls = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 }
+                applyConfig(this)
                 CookieManager.getInstance().setAcceptCookie(true)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

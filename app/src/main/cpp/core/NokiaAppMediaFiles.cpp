@@ -369,7 +369,9 @@ bool NokiaOsRuntime::handleMediaFilesRoute(const std::string& route) {
         return true;
     }
     if (route == "fm_radio") {
-        core_.radioSetTunerMode(RadioTunerMode::OFFLINE_HW);
+        if (core_.radioPlayState() == RadioPlayState::STOPPED) {
+            core_.radioSetTunerMode(RadioTunerMode::OFFLINE_HW);
+        }
         if (core_.radioStationCount() == 0) {
             std::vector<NokiaRadioStation> stations;
             for (const auto& p : core_.db_.listFmPresets()) {
@@ -827,10 +829,29 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
                 }
             } else {
                 const bool playing = (core_.radioPlayState() == RadioPlayState::PLAYING);
-                if (!playing && core_.mediaService_.musicState().playState == NOKIA_MEDIA_PLAYING) {
-                    (void)core_.musicPause();
+                if (playing) {
+                    if (core_.hal_.radio.stop_stream != nullptr) {
+                        core_.hal_.radio.stop_stream(core_.hal_.user_ctx);
+                    }
+                    core_.radioSetPlayState(RadioPlayState::STOPPED);
+                } else {
+                    if (core_.mediaService_.musicState().playState == NOKIA_MEDIA_PLAYING) {
+                        (void)core_.musicPause();
+                    }
+                    const auto st = core_.radioCurrentStation();
+                    bool started = true;
+                    if (!st.streamUrl.empty() && core_.hal_.radio.play_stream != nullptr) {
+                        started = core_.hal_.radio.play_stream(core_.hal_.user_ctx, st.streamUrl.c_str());
+                    } else if (st.streamUrl.empty() && core_.radioStationCount() > 0 && core_.hal_.radio.play_stream != nullptr) {
+                        showToast("No stream URL (sync directory)", nowMs);
+                        started = false;
+                    }
+                    if (started) {
+                        core_.radioSetPlayState(RadioPlayState::PLAYING);
+                    } else {
+                        core_.radioSetPlayState(RadioPlayState::ERROR);
+                    }
                 }
-                core_.radioSetPlayState(playing ? RadioPlayState::STOPPED : RadioPlayState::PLAYING);
             }
             return true;
         }
@@ -844,6 +865,17 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
                 }
             } else {
                 (void)core_.radioStepStation(delta);
+                if (core_.radioPlayState() == RadioPlayState::PLAYING) {
+                    const auto st = core_.radioCurrentStation();
+                    if (!st.streamUrl.empty() && core_.hal_.radio.play_stream != nullptr) {
+                        if (!core_.hal_.radio.play_stream(core_.hal_.user_ctx, st.streamUrl.c_str())) {
+                            core_.radioSetPlayState(RadioPlayState::ERROR);
+                        }
+                    } else if (core_.hal_.radio.stop_stream != nullptr && st.streamUrl.empty()) {
+                        core_.hal_.radio.stop_stream(core_.hal_.user_ctx);
+                        core_.radioSetPlayState(RadioPlayState::STOPPED);
+                    }
+                }
             }
             return true;
         }
@@ -858,6 +890,13 @@ bool NokiaOsRuntime::handleMediaFilesKey(NokiaUiScreenId sid, NokiaKeyCode code,
             return true;
         }
         if (code == NOKIA_KEY_HASH) {
+            if (core_.radioTunerMode() == RadioTunerMode::OFFLINE_HW && core_.radioService_.isHwPlaying()) {
+                core_.radioHwClose();
+                core_.radioService_.setHwPlaying(false);
+            } else if (core_.radioTunerMode() == RadioTunerMode::ONLINE && core_.hal_.radio.stop_stream != nullptr) {
+                core_.hal_.radio.stop_stream(core_.hal_.user_ctx);
+            }
+            core_.radioSetPlayState(RadioPlayState::STOPPED);
             const auto nextMode = (core_.radioTunerMode() == RadioTunerMode::OFFLINE_HW) ? RadioTunerMode::ONLINE : RadioTunerMode::OFFLINE_HW;
             core_.radioSetTunerMode(nextMode);
             showToast(nextMode == RadioTunerMode::OFFLINE_HW ? "Hardware FM" : "Internet Radio", nowMs);
@@ -991,7 +1030,9 @@ bool NokiaOsRuntime::openMediaFilesOptions(NokiaUiScreenId sid) {
                 navigateToRoute("slideshow");
             } else {
                 core_.db_.deleteFile(f.id);
-                core_.uiEngine_.setItemCount(static_cast<int32_t>(items.size()) - 1);
+                const int32_t rem = std::max<int32_t>(0, static_cast<int32_t>(items.size()) - 1);
+                core_.uiEngine_.setItemCount(rem);
+                core_.uiEngine_.setSelectedIndex(rem == 0 ? 0 : std::clamp(core_.uiEngine_.currentSelectedIndex(), 0, rem - 1));
                 showToast("Deleted");
             }
         });
@@ -1263,6 +1304,22 @@ bool NokiaOsRuntime::openMediaFilesOptions(NokiaUiScreenId sid) {
                             ++added;
                         }
                         pos = objEnd + 1;
+                    }
+                    if (added > 0) {
+                        std::vector<NokiaRadioStation> updated;
+                        for (const auto& pr : core_.db_.listFmPresets()) {
+                            updated.push_back(NokiaRadioStation{
+                                std::to_string(pr.freqKhz),
+                                pr.name,
+                                "IN",
+                                "MP3",
+                                pr.streamUrl,
+                                128
+                            });
+                        }
+                        if (!updated.empty()) {
+                            core_.radioSetStations(updated);
+                        }
                     }
                     showToast(added > 0 ? ("Synced " + std::to_string(added) + " stations") : "Using saved stations");
                 } else if (core_.hal_.host.request_action != nullptr) {
@@ -1552,7 +1609,7 @@ bool NokiaOsRuntime::renderMediaFilesScreen(NokiaUiScreenId sid, NokiaFbRenderSt
         out.heroStatus = (mf_.voiceRecState == 1) ? "REC" : ((mf_.voiceRecState == 2) ? "PAUSED" : "READY");
         out.heroValue = formatMmSs(totalMs);
         out.heroBars = mf_.voiceRecBars;
-        out.heroSub = mf_.voiceLastClipName.empty() ? "Recordings/Voice.m4a" : mf_.voiceLastClipName;
+        out.heroSub = mf_.voiceLastClipName.empty() ? "Recordings/Voice.wav" : mf_.voiceLastClipName;
         out.softLeft = (mf_.voiceRecState == 1) ? "Pause" : ((mf_.voiceRecState == 2) ? "Resume" : "Options");
         out.softCenter = activeOrPaused ? "Stop" : "Record";
         out.softRight = activeOrPaused ? "Discard" : "Back";

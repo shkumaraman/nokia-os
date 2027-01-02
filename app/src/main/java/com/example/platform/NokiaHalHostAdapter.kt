@@ -116,6 +116,13 @@ data class HostCameraParams(
     val flashEnabled: Boolean = false
 )
 
+data class HostBrowserConfig(
+    val jsEnabled: Boolean = true,
+    val imagesEnabled: Boolean = true,
+    val popupBlock: Boolean = true,
+    val desktopMode: Boolean = false
+)
+
 sealed interface HostSurfaceCommand {
     data class CapturePhoto(val outPath: String) : HostSurfaceCommand
     data class StartRecording(val outPath: String) : HostSurfaceCommand
@@ -149,6 +156,9 @@ class NokiaHalHostAdapter(
 
     private val _cameraParams = MutableStateFlow(HostCameraParams())
     val cameraParams: StateFlow<HostCameraParams> = _cameraParams.asStateFlow()
+
+    private val _browserConfig = MutableStateFlow(HostBrowserConfig())
+    val browserConfig: StateFlow<HostBrowserConfig> = _browserConfig.asStateFlow()
 
     private val _commands = MutableSharedFlow<HostSurfaceCommand>(extraBufferCapacity = 32)
     val commands: SharedFlow<HostSurfaceCommand> = _commands.asSharedFlow()
@@ -276,7 +286,21 @@ class NokiaHalHostAdapter(
                 true
             }
             NokiaNativeBridge.HOST_ACT_BROWSER_CMD -> {
-                _commands.tryEmit(HostSurfaceCommand.BrowserAction(arg1))
+                if (arg1 == "config") {
+                    val map = arg2.split(";").mapNotNull { entry ->
+                        val kv = entry.split("=", limit = 2)
+                        if (kv.size == 2) kv[0] to (kv[1] == "1") else null
+                    }.toMap()
+                    val cur = _browserConfig.value
+                    _browserConfig.value = cur.copy(
+                        jsEnabled = map["js"] ?: cur.jsEnabled,
+                        imagesEnabled = map["img"] ?: cur.imagesEnabled,
+                        popupBlock = map["popup"] ?: cur.popupBlock,
+                        desktopMode = map["desktop"] ?: cur.desktopMode
+                    )
+                } else {
+                    _commands.tryEmit(HostSurfaceCommand.BrowserAction(arg1))
+                }
                 true
             }
             NokiaNativeBridge.HOST_ACT_SEND_USSD -> {
@@ -807,8 +831,9 @@ class NokiaHalHostAdapter(
         audioProgressJob?.cancel()
         activeMediaKind = 0
         scope.launch {
+            var mp: MediaPlayer? = null
             runCatching {
-                val mp = MediaPlayer().apply {
+                mp = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -821,6 +846,23 @@ class NokiaHalHostAdapter(
                     setOnPreparedListener { ready ->
                         runCatching { ready.start() }
                     }
+                    setOnCompletionListener { finished ->
+                        synchronized(playerLock) {
+                            if (mediaPlayer === finished) {
+                                runCatching { finished.release() }
+                                mediaPlayer = null
+                            }
+                        }
+                    }
+                    setOnErrorListener { failed, _, _ ->
+                        synchronized(playerLock) {
+                            if (mediaPlayer === failed) {
+                                runCatching { failed.release() }
+                                mediaPlayer = null
+                            }
+                        }
+                        true
+                    }
                     prepareAsync()
                 }
                 synchronized(playerLock) {
@@ -830,6 +872,8 @@ class NokiaHalHostAdapter(
                     runCatching { mediaPlayer?.release() }
                     mediaPlayer = mp
                 }
+            }.onFailure {
+                runCatching { mp?.release() }
             }
         }
         return true
@@ -1527,7 +1571,39 @@ class NokiaHalHostAdapter(
     }
 
     fun onTelSendMms(simSlot: Int, number: String, text: String, attPath: String, mime: String): Boolean {
-        return false
+        val dest = number.trim()
+        val body = text.trim()
+        val cleanAtt = attPath.removePrefix("file://").trim()
+        if (dest.isEmpty() && body.isEmpty() && cleanAtt.isEmpty()) return false
+        if (cleanAtt.isNotEmpty()) {
+            val orig = File(cleanAtt)
+            if (!orig.exists() || !orig.isFile) return false
+            val authority = "${appContext.packageName}.fileprovider"
+            val streamUri = runCatching {
+                FileProvider.getUriForFile(appContext, authority, orig)
+            }.getOrNull() ?: runCatching {
+                val staged = File(File(appContext.cacheDir, "bt_share").apply { mkdirs() }, orig.name)
+                orig.copyTo(staged, overwrite = true)
+                FileProvider.getUriForFile(appContext, authority, staged)
+            }.getOrNull() ?: return false
+            val resolvedMime = mime.trim().ifBlank { S40FilePicker.guessMimeFromName(orig.name) }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = resolvedMime
+                if (dest.isNotEmpty()) putExtra("address", dest)
+                if (body.isNotEmpty()) {
+                    putExtra("sms_body", body)
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+                putExtra(Intent.EXTRA_STREAM, streamUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            return openIntent(Intent.createChooser(sendIntent, "Send MMS"))
+        }
+        val smsUri = Uri.parse("smsto:${Uri.encode(dest)}")
+        val textIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
+            if (body.isNotEmpty()) putExtra("sms_body", body)
+        }
+        return openIntent(textIntent)
     }
 
     fun onTelSetCallDivert(simSlot: Int, mode: Int, enabled: Boolean, target: String): Boolean {
@@ -1831,6 +1907,14 @@ class NokiaHalHostAdapter(
                             NokiaNativeBridge.SIM_READY,
                             s2.carrierName?.toString().orEmpty().ifBlank { "SIM 2" },
                             s2Bars.coerceIn(0, 4),
+                            subs.size.coerceAtMost(2)
+                        )
+                    } else {
+                        NokiaNativeBridge.nativeHalUpdateSimInfo(
+                            1,
+                            NokiaNativeBridge.SIM_ABSENT,
+                            "",
+                            0,
                             subs.size.coerceAtMost(2)
                         )
                     }

@@ -120,21 +120,25 @@ bool NokiaOsRuntime::handleContactsMsgRoute(const std::string& route) {
 
     // Messaging routes
     if (route == "message_compose" || route == "message_compose_sms") {
+        if (route == "message_compose_sms") cm_.editingDraftId = 0;
         cm_.composeType = "SMS";
         core_.uiEngine_.pushScreen("message_compose", "Write message", "Options", "Edit", "Back", 3, 0);
         return true;
     }
     if (route == "message_compose_mms") {
+        cm_.editingDraftId = 0;
         cm_.composeType = "MMS";
         core_.uiEngine_.pushScreen("message_compose", "Multimedia msg", "Options", "Edit", "Back", 4, 0);
         return true;
     }
     if (route == "message_compose_audio") {
+        cm_.editingDraftId = 0;
         cm_.composeType = "AUDIO";
         core_.uiEngine_.pushScreen("message_compose", "Audio message", "Options", "Edit", "Back", 4, 0);
         return true;
     }
     if (route == "message_compose_flash") {
+        cm_.editingDraftId = 0;
         cm_.composeType = "FLASH";
         core_.uiEngine_.pushScreen("message_compose", "Flash message", "Options", "Edit", "Back", 3, 0);
         return true;
@@ -277,6 +281,7 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                     if (idx == 2) {
                         startCall(c.phone, lastTickMs_);
                     } else if (idx == 3) {
+                        cm_.editingDraftId = 0;
                         cm_.composeTo = c.phone;
                         cm_.composeType = "SMS";
                         navigateToRoute("message_compose");
@@ -315,8 +320,8 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                 }
                 if (found.id == 0) return;
                 if (idx == 0) startCall(found.phone, lastTickMs_);
-                else if (idx == 1) { cm_.composeTo = found.phone; cm_.composeType = "SMS"; navigateToRoute("message_compose"); }
-                else if (idx == 2) { cm_.composeTo = found.email; cm_.composeType = "EMAIL"; navigateToRoute("message_compose"); }
+                else if (idx == 1) { cm_.editingDraftId = 0; cm_.composeTo = found.phone; cm_.composeType = "SMS"; navigateToRoute("message_compose"); }
+                else if (idx == 2) { cm_.editingDraftId = 0; cm_.composeTo = found.email; cm_.composeType = "EMAIL"; navigateToRoute("message_compose"); }
                 else if (idx == 3) { cm_.editingContact = found; cm_.editingNewContact = false; navigateToRoute("contact_edit"); }
                 else if (idx == 4) {
                     const std::string vcard = NokiaOsCore::telBuildVCard21(found.name, found.phone, found.phone2, found.email);
@@ -356,6 +361,9 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                 } else if (idx == 2) {
                     navigateToRoute("message_templates");
                 } else if (idx == 3) {
+                    if (cm_.editingDraftId > 0) {
+                        core_.db_.deleteMessage(cm_.editingDraftId);
+                    }
                     DbMessage draft;
                     draft.folder = "DRAFTS";
                     draft.senderOrRecipient = cm_.composeTo;
@@ -368,9 +376,10 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                     draft.attachmentName = cm_.composeAttName;
                     draft.attachmentMime = cm_.composeAttMime;
                     draft.attachmentSizeKb = cm_.composeAttSizeKb;
-                    core_.db_.insertMessage(draft);
+                    cm_.editingDraftId = core_.db_.insertMessage(draft);
                     showToast("Saved to Drafts");
                 } else if (idx == 4) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo.clear();
                     cm_.composeSubject.clear();
                     cm_.composeBody.clear();
@@ -389,9 +398,7 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
             const int32_t sel = core_.uiEngine_.currentSelectedIndex();
             openContextOptions({"Open", "New message", "Delete", "Delete all"}, [this, msgs, sel](int32_t idx) {
                 if (idx == 0 && sel >= 0 && sel < static_cast<int32_t>(msgs.size())) {
-                    cm_.selectedMsgId = msgs[static_cast<size_t>(sel)].id;
-                    core_.db_.markMessageRead(cm_.selectedMsgId);
-                    navigateToRoute("message_read");
+                    handleContactsMsgKey(NokiaUiScreenId::MESSAGE_FOLDER, NOKIA_KEY_SELECT, false, lastTickMs_);
                 } else if (idx == 1) {
                     navigateToRoute("message_compose_sms");
                 } else if (idx == 2 && sel >= 0 && sel < static_cast<int32_t>(msgs.size())) {
@@ -419,12 +426,14 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                 }
                 if (msg.id == 0) return;
                 if (idx == 0) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo = msg.senderOrRecipient;
                     cm_.composeSubject = msg.subject.empty() ? "" : ("Re: " + msg.subject);
                     cm_.composeBody.clear();
                     cm_.composeType = (msg.type == "EMAIL") ? "EMAIL" : "SMS";
                     navigateToRoute("message_compose");
                 } else if (idx == 1) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo.clear();
                     cm_.composeSubject = msg.subject;
                     cm_.composeBody = msg.body;
@@ -450,6 +459,7 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
         case NokiaUiScreenId::MAIL_HOME: {
             openContextOptions({"Compose Email", "Sync Inbox (IMAP)", "Email Settings", "Sent Emails"}, [this](int32_t idx) {
                 if (idx == 0) {
+                    cm_.editingDraftId = 0;
                     cm_.composeType = "EMAIL";
                     navigateToRoute("message_compose");
                 } else if (idx == 1) {
@@ -524,6 +534,7 @@ bool NokiaOsRuntime::openContactsMsgOptions(NokiaUiScreenId sid) {
                 if (idx == 0 && sel >= 0 && sel < static_cast<int32_t>(logs.size())) {
                     startCall(logs[static_cast<size_t>(sel)].number, lastTickMs_);
                 } else if (idx == 1 && sel >= 0 && sel < static_cast<int32_t>(logs.size())) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo = logs[static_cast<size_t>(sel)].number;
                     cm_.composeType = "SMS";
                     navigateToRoute("message_compose");
@@ -594,10 +605,12 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                 } else if (sel == 1 && !found.phone2.empty()) {
                     startCall(found.phone2, nowMs);
                 } else if (sel == 2) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo = found.phone;
                     cm_.composeType = "SMS";
                     navigateToRoute("message_compose");
                 } else if (sel == 3) {
+                    cm_.editingDraftId = 0;
                     cm_.composeTo = found.email;
                     cm_.composeType = "EMAIL";
                     navigateToRoute("message_compose");
@@ -812,7 +825,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                             if (core_.isMailSmtpConfigured()) {
                                 const std::string rfc = core_.mailBuildRfc5322(
                                     cm_.smtpConfig.senderEmail, cm_.smtpConfig.senderName,
-                                    cm_.composeTo, cm_.composeSubject, cm_.composeBody, "Thu, 01 Jan 2026 12:00:00 +0000"
+                                    cm_.composeTo, cm_.composeSubject, cm_.composeBody, formatRfc5322Now()
                                 );
                                 if (core_.hal_.mail.send_smtp != nullptr) {
                                     sendOk = core_.hal_.mail.send_smtp(
@@ -855,6 +868,10 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                         if (!sendOk) {
                             showToast(errMsg.empty() ? "Send failed" : errMsg, nowMs);
                             return true;
+                        }
+                        if (cm_.editingDraftId > 0) {
+                            core_.db_.deleteMessage(cm_.editingDraftId);
+                            cm_.editingDraftId = 0;
                         }
                         core_.db_.insertMessage(m);
                         cm_.composeBody.clear();
@@ -912,7 +929,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                         if (core_.isMailSmtpConfigured()) {
                             const std::string rfc = core_.mailBuildRfc5322(
                                 cm_.smtpConfig.senderEmail, cm_.smtpConfig.senderName,
-                                dest, cm_.composeSubject, cm_.composeBody, "Thu, 01 Jan 2026 12:00:00 +0000"
+                                dest, cm_.composeSubject, cm_.composeBody, formatRfc5322Now()
                             );
                             if (core_.hal_.mail.send_smtp != nullptr) {
                                 sendOk = core_.hal_.mail.send_smtp(
@@ -956,6 +973,10 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                         showToast(errMsg.empty() ? "Send failed" : errMsg, nowMs);
                         return true;
                     }
+                    if (cm_.editingDraftId > 0) {
+                        core_.db_.deleteMessage(cm_.editingDraftId);
+                        cm_.editingDraftId = 0;
+                    }
                     core_.db_.insertMessage(m);
                     cm_.composeBody.clear();
                     cm_.composeSubject.clear();
@@ -983,6 +1004,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
                 const int32_t sel = std::clamp<int32_t>(core_.uiEngine_.currentSelectedIndex(), 0, static_cast<int32_t>(msgs.size()) - 1);
                 const auto& m = msgs[static_cast<size_t>(sel)];
                 if (cm_.activeMsgFolder == "DRAFTS") {
+                    cm_.editingDraftId = m.id;
                     cm_.composeTo = m.senderOrRecipient;
                     cm_.composeSubject = m.subject;
                     cm_.composeBody = m.body;
@@ -1008,6 +1030,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
             if (code == NOKIA_KEY_SELECT) {
                 for (const auto& m : core_.db_.listMessages()) {
                     if (m.id == cm_.selectedMsgId) {
+                        cm_.editingDraftId = 0;
                         cm_.composeTo = m.senderOrRecipient;
                         cm_.composeSubject = m.subject.empty() ? "" : ("Re: " + m.subject);
                         cm_.composeBody.clear();
@@ -1169,7 +1192,7 @@ bool NokiaOsRuntime::handleContactsMsgKey(NokiaUiScreenId sid, NokiaKeyCode code
             if (code == NOKIA_KEY_DOWN) { (void)core_.uiEngine_.moveSelection(1, 5); return true; }
             if (code == NOKIA_KEY_SELECT) {
                 const int32_t sel = core_.uiEngine_.currentSelectedIndex();
-                if (sel == 0) { cm_.composeType = "EMAIL"; navigateToRoute("message_compose"); }
+                if (sel == 0) { cm_.editingDraftId = 0; cm_.composeType = "EMAIL"; navigateToRoute("message_compose"); }
                 else if (sel == 1) navigateToRoute("message_folder_inbox");
                 else if (sel == 2) navigateToRoute("message_folder_sent");
                 else if (sel == 3) navigateToRoute("message_folder_drafts");

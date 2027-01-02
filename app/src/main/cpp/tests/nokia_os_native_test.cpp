@@ -2456,31 +2456,39 @@ int main() {
 
         // 6h. Reset / Confirm dialog softkeys, camera HUD flush viewfinder, video/voice recorder pause & cleanup
         {
+            auto countFolderFiles = [](const nokia::NokiaDatabase& db, const std::string& folder) -> size_t {
+                size_t cnt = 0;
+                for (const auto& f : db.listFiles()) {
+                    if (f.folder == folder) ++cnt;
+                }
+                return cnt;
+            };
+
             // Info-only dialog -> Left empty, Center "OK", Right "Cancel"
             appCore.osRuntime().showImeiDialog();
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
-            assert(appCore.uiSoftkeys().left.empty());
-            assert(appCore.uiSoftkeys().center == "OK");
-            assert(appCore.uiSoftkeys().right == "Cancel");
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::DIALOG));
+            assert(appCore.uiCurrentSoftkeys().left.empty());
+            assert(appCore.uiCurrentSoftkeys().center == "OK");
+            assert(appCore.uiCurrentSoftkeys().right == "Cancel");
             // SOFT_LEFT must not dismiss or confirm
             appCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 10600ULL);
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::DIALOG));
             appCore.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 10610ULL);
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::NONE);
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::NONE));
 
             // Reset factory confirm dialog -> Left empty, Center "Yes", Right "Cancel"
             appCore.osRuntime().navigateToRoute("restore_factory");
             appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10620ULL);
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
-            assert(appCore.uiSoftkeys().left.empty());
-            assert(appCore.uiSoftkeys().center == "Yes");
-            assert(appCore.uiSoftkeys().right == "Cancel");
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::DIALOG));
+            assert(appCore.uiCurrentSoftkeys().left.empty());
+            assert(appCore.uiCurrentSoftkeys().center == "Yes");
+            assert(appCore.uiCurrentSoftkeys().right == "Cancel");
             // Left softkey must be ignored
             appCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 10630ULL);
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::DIALOG);
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::DIALOG));
             // Center SELECT confirms and dismisses
             appCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 10640ULL);
-            assert(appCore.uiActiveOverlay() == nokia::NokiaUiOverlayType::NONE);
+            assert(appCore.uiActiveOverlay() == static_cast<int32_t>(nokia::NokiaUiOverlayType::NONE));
             appCore.osRuntime().popToStandbyAndSync();
 
             // Camera HUD at 480x600: transparent viewfinder reaches right down to softY (532) with zero bottom bar
@@ -2522,15 +2530,15 @@ int main() {
                 recMock.paused = false;
                 return true;
             };
-            camHal.audio.media_open = [](void*, const char*, NokiaMediaKind) -> bool { return true; };
-            camHal.audio.media_play = [](void*) -> bool { return true; };
-            camHal.audio.media_pause = [](void*) -> bool { recMock.radioPausedMusic = true; return true; };
+            camHal.media.open = [](void*, const char*, NokiaMediaKind) -> bool { return true; };
+            camHal.media.play = [](void*) -> bool { return true; };
+            camHal.media.pause = [](void*) -> bool { recMock.radioPausedMusic = true; return true; };
 
             nokia::NokiaOsCore camMediaCore(camHal);
-            camMediaCore.setStorageRoots(recRoot.string(), "", false);
             camMediaCore.initialize(480, 600, 240);
+            camMediaCore.fsSetStorageRoot(nokia::NokiaStorageVolume::PHONE, recRoot.string(), true);
 
-            camMediaCore.osRuntime().navigateToRoute("camera");
+            camMediaCore.osRuntime().navigateToRoute("camera_app");
             assert(camMediaCore.osRenderFramebuffer(fb480.data(), 480, 480, 600));
             // Pixel directly above softkey bar (y = 530, x = 240) must remain transparent (alpha == 0)
             const uint32_t aboveSoftPx = fb480[static_cast<size_t>(530) * 480u + 240u];
@@ -2541,7 +2549,7 @@ int main() {
             camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 11000ULL);
             assert(camMediaCore.cameraState().recording);
             assert(!camMediaCore.cameraState().recordingPaused);
-            assert(camMediaCore.db().listFiles("Videos").empty());
+            assert(countFolderFiles(camMediaCore.db(), "Videos") == 0);
             {
                 nokia::NokiaFbRenderState recSt;
                 camMediaCore.osRuntime().buildRenderState(recSt, 480, 600);
@@ -2559,7 +2567,7 @@ int main() {
             assert(!camMediaCore.cameraState().recordingPaused);
             camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 11300ULL);
             assert(!camMediaCore.cameraState().recording);
-            assert(camMediaCore.db().listFiles("Videos").size() == 1);
+            assert(countFolderFiles(camMediaCore.db(), "Videos") == 1);
 
             // Voice Recorder: Pause -> Resume -> Back cleans up abandoned WAV file and restores softkeys
             camMediaCore.osRuntime().navigateToRoute("voice_recorder");
@@ -2593,7 +2601,7 @@ int main() {
             camMediaCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 12800ULL);
             assert(!recMock.active);
             assert(std::filesystem::exists(savedWav));
-            assert(camMediaCore.db().listFiles("Recordings").size() == 1);
+            assert(countFolderFiles(camMediaCore.db(), "Recordings") == 1);
             {
                 nokia::NokiaFbRenderState vrSt;
                 camMediaCore.osRuntime().buildRenderState(vrSt, 480, 600);
@@ -2613,6 +2621,217 @@ int main() {
 
             camMediaCore.shutdownCleanly();
             std::filesystem::remove_all(recRoot, recEc);
+        }
+
+        // 6i. Audit regressions: Online Radio stream wiring, Browser settings push, EQ preset 5 push,
+        // Fast boot duration, Timer/Stopwatch guards, Built-in J2ME Remove gating, Draft dedup & live email Date
+        {
+            struct AuditMockState {
+                VirtualDisplayState hw{};
+                int eqPresetPushed = -1;
+                std::string lastRadioUrl;
+                int radioPlayCalls = 0;
+                int radioStopCalls = 0;
+                std::string lastBrowserConfig;
+                std::string lastEmailRfc;
+                bool recStoppedOnPowerOff = false;
+                uint64_t fakeEpochMs = 1798761600000ULL; // 2027-01-01T00:00:00Z
+            };
+            static AuditMockState auditMock;
+            auditMock = AuditMockState{};
+
+            const std::filesystem::path auditDb = std::filesystem::temp_directory_path() / "nokia_audit_reg.sqlite";
+            const std::filesystem::path auditRoot = std::filesystem::temp_directory_path() / "nokia_audit_root";
+            std::error_code aEc;
+            std::filesystem::remove(auditDb, aEc);
+            std::filesystem::remove_all(auditRoot, aEc);
+            std::filesystem::create_directories(auditRoot / "Recordings", aEc);
+
+            auto auditHal = makeVirtualHal(auditMock.hw, true, true);
+            auditHal.timer.epoch_ms = [](void*) -> uint64_t { return auditMock.fakeEpochMs; };
+            auditHal.audio.set_eq_preset = [](void*, int32_t preset) -> bool {
+                auditMock.eqPresetPushed = preset;
+                return true;
+            };
+            auditHal.audio.rec_start = [](void*, const char* outPath) -> bool {
+                if (!outPath) return false;
+                std::FILE* fp = std::fopen(outPath, "wb");
+                if (!fp) return false;
+                std::string dummy(128, 'A');
+                std::fwrite(dummy.data(), 1, dummy.size(), fp);
+                std::fclose(fp);
+                return true;
+            };
+            auditHal.audio.rec_stop = [](void*) -> bool {
+                auditMock.recStoppedOnPowerOff = true;
+                return true;
+            };
+            auditHal.radio.play_stream = [](void*, const char* url) -> bool {
+                auditMock.lastRadioUrl = url ? url : "";
+                auditMock.radioPlayCalls++;
+                return true;
+            };
+            auditHal.radio.stop_stream = [](void*) {
+                auditMock.radioStopCalls++;
+            };
+            auditHal.host.request_action = [](void*, NokiaHostAction action, const char* arg1, const char* arg2) -> bool {
+                if (action == NOKIA_HOST_ACT_BROWSER_CMD && arg1 && std::string(arg1) == "config" && arg2) {
+                    auditMock.lastBrowserConfig = arg2;
+                }
+                return true;
+            };
+            auditHal.mail.send_smtp = [](void*, const char*, int32_t, int32_t, const char*, const char*, const char*, const char*, const char* rfc) -> bool {
+                auditMock.lastEmailRfc = rfc ? rfc : "";
+                return true;
+            };
+
+            // Pre-seed DB with eq_preset=5 (Bass Boost) & boot_mode_pref=1 (Fast boot)
+            {
+                nokia::NokiaOsCore seedCore(auditHal);
+                assert(seedCore.openDatabase(auditDb.string()));
+                seedCore.initialize(240, 320, 160);
+                seedCore.db().setSetting("eq_preset", "5");
+                seedCore.db().setSetting("boot_mode_pref", "1");
+                seedCore.db().setSetting("screen_timeout_sec", "10");
+                seedCore.shutdownCleanly();
+            }
+
+            nokia::NokiaOsCore auditCore(auditHal);
+            assert(auditCore.openDatabase(auditDb.string()));
+            auditCore.initialize(240, 320, 160);
+            auditCore.fsSetStorageRoot(nokia::NokiaStorageVolume::PHONE, auditRoot.string(), true);
+
+            // 1. EQ Preset 5 persisted & pushed to HAL on boot
+            assert(auditMock.eqPresetPushed == 5);
+
+            // 2. Fast boot finishes at 350ms (instead of waiting 1100ms)
+            auditCore.osOnKey(NOKIA_KEY_END, true, 0, false, 2000ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 2020ULL); // Restart
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 2040ULL);
+            assert(auditCore.lifecycleState() == nokia::OsLifecycleState::BOOTING);
+            auditCore.osTick(2300ULL); // 2040 + 260ms < 350ms -> still BOOTING
+            assert(auditCore.lifecycleState() == nokia::OsLifecycleState::BOOTING);
+            auditCore.osTick(2400ULL); // 2040 + 360ms >= 350ms -> READY
+            assert(auditCore.lifecycleState() == nokia::OsLifecycleState::READY);
+
+            // 3. Online FM Radio calls play_stream / switches station / calls stop_stream
+            auditCore.radioSetStations({
+                {"1", "StationOne", "IN", "MP3", "https://stream.example/1.mp3", 128},
+                {"2", "StationTwo", "IN", "MP3", "https://stream.example/2.mp3", 128}
+            });
+            auditCore.osRuntime().navigateToRoute("fm_radio");
+            auditCore.osOnKey(NOKIA_KEY_HASH, false, 0, false, 3000ULL); // Switch to Internet Radio
+            assert(auditCore.radioTunerMode() == nokia::RadioTunerMode::ONLINE);
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3020ULL);
+            assert(auditMock.radioPlayCalls == 1 && auditMock.lastRadioUrl == "https://stream.example/1.mp3");
+            auditCore.osOnKey(NOKIA_KEY_RIGHT, false, 0, false, 3040ULL);
+            assert(auditMock.radioPlayCalls == 2 && auditMock.lastRadioUrl == "https://stream.example/2.mp3");
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3060ULL);
+            assert(auditMock.radioStopCalls == 1 && auditCore.radioPlayState() == nokia::RadioPlayState::STOPPED);
+            auditCore.osRuntime().popToStandbyAndSync();
+
+            // 4. Browser settings push config on toggle & open
+            auditCore.osRuntime().navigateToRoute("browser_settings");
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3100ULL); // toggle JS -> false
+            assert(auditMock.lastBrowserConfig.find("js=0") != std::string::npos);
+            auditMock.lastBrowserConfig.clear();
+            auditCore.osRuntime().navigateToRoute("web_browser_view");
+            assert(auditMock.lastBrowserConfig.find("js=0") != std::string::npos);
+            auditCore.osRuntime().popToStandbyAndSync();
+
+            // 5. Timer locked while running & Stopwatch empty lap guard
+            auditCore.osRuntime().navigateToRoute("countdown_timer");
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3200ULL); // Start timer (300s)
+            auditCore.osOnKey(NOKIA_KEY_UP, false, 0, false, 3220ULL);     // Ignored while running
+            {
+                nokia::NokiaFbRenderState tmSt;
+                auditCore.osRuntime().buildRenderState(tmSt, 240, 320);
+                assert(tmSt.heroValue == "05:00");
+            }
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3240ULL); // Pause
+            auditCore.osRuntime().navigateToRoute("stopwatch");
+            {
+                nokia::NokiaFbRenderState swSt;
+                auditCore.osRuntime().buildRenderState(swSt, 240, 320);
+                assert(swSt.softLeft.empty()); // Cannot lap at 00:00.0
+            }
+            auditCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 3260ULL);
+            {
+                nokia::NokiaFbRenderState swSt;
+                auditCore.osRuntime().buildRenderState(swSt, 240, 320);
+                assert(swSt.rowLabels.empty());
+            }
+            auditCore.osRuntime().popToStandbyAndSync();
+
+            // 6. Built-in J2ME app options hide "Remove", user app shows & removes
+            auditCore.osRuntime().navigateToRoute("app_category");
+            auditCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 3300ULL);
+            {
+                nokia::NokiaFbRenderState optSt;
+                auditCore.osRuntime().buildRenderState(optSt, 240, 320);
+                for (const auto& lbl : optSt.rowLabels) {
+                    assert(lbl != "Remove");
+                }
+            }
+            auditCore.osOnKey(NOKIA_KEY_SOFT_RIGHT, false, 0, false, 3320ULL);
+            auditCore.osRuntime().popToStandbyAndSync();
+
+            // 7. Draft edit/send deduplication + non-2026 RFC5322 email Date header
+            auditCore.db().setSetting("smtp_email", "me@nokia.test");
+            auditCore.db().setSetting("smtp_host", "smtp.nokia.test");
+            auditCore.db().setSetting("smtp_user", "me@nokia.test");
+            auditCore.db().setSetting("smtp_pass", "secret");
+            auditCore.osRuntime().loadSettingsFromDb();
+
+            nokia::DbMessage draftSeed;
+            draftSeed.folder = "DRAFTS";
+            draftSeed.senderOrRecipient = "friend@nokia.test";
+            draftSeed.subject = "Hello";
+            draftSeed.body = "Initial";
+            draftSeed.type = "EMAIL";
+            draftSeed.isRead = true;
+            assert(auditCore.db().insertMessage(draftSeed) > 0);
+
+            auditCore.osRuntime().navigateToRoute("message_folder_drafts");
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3400ULL); // Opens draft in compose
+            assert(auditCore.uiCurrentRoute() == "message_compose");
+            // Save to Drafts again via Options -> Save to Drafts (index 3)
+            auditCore.osOnKey(NOKIA_KEY_SOFT_LEFT, false, 0, false, 3420ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3430ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3440ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3450ULL);
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3460ULL);
+            size_t draftsCount = 0;
+            for (const auto& m : auditCore.db().listMessages()) {
+                if (m.folder == "DRAFTS") ++draftsCount;
+            }
+            assert(draftsCount == 1); // No duplicate!
+
+            // Send Email via row 3 ("Send")
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3480ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3490ULL);
+            auditCore.osOnKey(NOKIA_KEY_DOWN, false, 0, false, 3500ULL);
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 3510ULL);
+            assert(auditMock.lastEmailRfc.find("Date: Fri, 01 Jan 2027") != std::string::npos);
+            draftsCount = 0;
+            for (const auto& m : auditCore.db().listMessages()) {
+                if (m.folder == "DRAFTS") ++draftsCount;
+            }
+            assert(draftsCount == 0); // Draft cleared once sent!
+
+            // 8. Active voice recording blocks idle sleep AND Power Off cleanly stops active recording
+            auditCore.osRuntime().navigateToRoute("voice_recorder");
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 4000ULL);
+            auditCore.osTick(20000ULL); // > 10s screen timeout
+            assert(auditCore.lifecycleState() == nokia::OsLifecycleState::READY);
+            auditCore.osOnKey(NOKIA_KEY_END, true, 0, false, 20020ULL); // Power Options -> Power off (index 0)
+            auditCore.osOnKey(NOKIA_KEY_SELECT, false, 0, false, 20040ULL);
+            assert(auditMock.recStoppedOnPowerOff);
+            assert(auditCore.lifecycleState() == nokia::OsLifecycleState::POWER_OFF);
+
+            auditCore.shutdownCleanly();
+            std::filesystem::remove(auditDb, aEc);
+            std::filesystem::remove_all(auditRoot, aEc);
         }
 
         appCore.shutdownCleanly();
