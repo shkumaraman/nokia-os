@@ -322,6 +322,7 @@ private:
     void syncProfileEffects();
     [[nodiscard]] uint64_t bootDurationMs() const noexcept;
     void stopAllActiveMediaAndRecorders();
+    void clearVolatileMemory();
     void syncBrowserSettingsToHost() const;
     [[nodiscard]] std::string formatRfc5322Now() const;
     [[nodiscard]] int32_t resolvedCallSimSlot() const;

@@ -44,7 +44,7 @@ nokia::browser::BrowserMemoryPolicy defaultMemoryPolicyForRamMb(int32_t ramMb) n
 } // namespace
 
 struct LinuxBrowserHost::Impl {
-    nokia::NokiaOsCore osCore;
+    std::unique_ptr<nokia::NokiaOsCore> osCore;
     nokia::platform::WpeDynamicLoader wpeLoader;
     std::string backendName = "wpe_webkit";
     std::string loadStatus = "WPE WebKit backend not initialized";
@@ -58,9 +58,14 @@ struct LinuxBrowserHost::Impl {
         return wpe;
     }
 
-    Impl()
-        : osCore(nokia_hal_create_platform_device()),
-          browser(createEngine()) {}
+    nokia::NokiaOsCore& ensureOsCore() {
+        if (!osCore) {
+            osCore = std::make_unique<nokia::NokiaOsCore>(nokia_hal_create_platform_device());
+        }
+        return *osCore;
+    }
+
+    Impl() : browser(createEngine()) {}
 };
 
 LinuxBrowserHost::LinuxBrowserHost() : impl_(std::make_unique<Impl>()) {}
@@ -72,8 +77,9 @@ void LinuxBrowserHost::setHostObserver(nokia::browser::IBrowserHostObserver* obs
 
 bool LinuxBrowserHost::start(int32_t targetRamMb, const std::string& initialUrl, int32_t widthPx, int32_t heightPx, float scale) {
     if (widthPx <= 0 || heightPx <= 0) {
-        impl_->osCore.initialize(0, 0, 160);
-        const auto vp = impl_->osCore.currentViewport();
+        auto& osCore = impl_->ensureOsCore();
+        osCore.initialize(0, 0, 160);
+        const auto vp = osCore.currentViewport();
         widthPx = vp.physicalW;
         heightPx = vp.physicalH;
         scale = static_cast<float>(vp.densityDpi) / 160.0f;
@@ -117,8 +123,9 @@ void LinuxBrowserHost::handleKeyEvent(int32_t keyCode, bool pressed, bool isLong
 }
 
 void LinuxBrowserHost::pollHardwareKeypad() {
+    auto& osCore = impl_->ensureOsCore();
     NokiaHalKeyEvent ev{};
-    while (impl_->osCore.pollKey(ev)) {
+    while (osCore.pollKey(ev)) {
         impl_->browser.sendKeyEvent(ev.code, ev.pressed, false);
         if (ev.pressed) {
             impl_->browser.handleKey(ev.code, false, 0);

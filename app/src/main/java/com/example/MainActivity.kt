@@ -45,8 +45,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.model.NokiaKey
 import com.example.nativeos.NokiaNativeBridge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.platform.NokiaHalHostAdapter
 import com.example.platform.S40FilePicker
 import com.example.platform.S40PickKind
@@ -244,7 +248,7 @@ class MainActivity : ComponentActivity() {
                                     if (mapped == NokiaKey.END_POWER) {
                                         when {
                                             repeat == 0 -> endPowerLongPressTriggered = false
-                                            event.nativeKeyEvent.isLongPress || repeat >= 6 || endPowerLongPressTriggered -> {
+                                            !endPowerLongPressTriggered && (event.nativeKeyEvent.isLongPress || repeat >= 6) -> {
                                                 NokiaNativeBridge.onKey(mapped, isLongPress = true, repeatCount = repeat, isRelease = false)
                                                 endPowerLongPressTriggered = true
                                             }
@@ -370,28 +374,59 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun uniqueDestFile(dir: File, rawSafeName: String): File {
+        val candidate = File(dir, rawSafeName)
+        if (!candidate.exists()) return candidate
+        val dotIdx = rawSafeName.lastIndexOf('.')
+        val hasExt = dotIdx > 0
+        val stem = if (hasExt) rawSafeName.substring(0, dotIdx) else rawSafeName
+        val ext = if (hasExt) rawSafeName.substring(dotIdx) else ""
+        for (i in 1..9999) {
+            val next = File(dir, "${stem}_$i$ext")
+            if (!next.exists()) return next
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
     private fun importPickedUri(uri: Uri) {
-        runCatching {
-            val cr = contentResolver
-            var displayName = "imported_${System.currentTimeMillis()}"
-            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        val n = c.getString(idx)
-                        if (!n.isNullOrBlank()) displayName = n
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val cr = contentResolver
+                var displayName = "imported_${System.currentTimeMillis()}"
+                cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val n = c.getString(idx)
+                            if (!n.isNullOrBlank()) displayName = n
+                        }
                     }
                 }
+                val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val mime = cr.getType(uri) ?: S40FilePicker.guessMimeFromName(safeName)
+                val receivedDir = File(filesDir, "nokia_fs/Received").apply { mkdirs() }
+                val dest = uniqueDestFile(receivedDir, safeName)
+                val input = cr.openInputStream(uri) ?: return@runCatching null
+                try {
+                    input.use { stream ->
+                        dest.outputStream().use { output -> stream.copyTo(output) }
+                    }
+                } catch (e: Throwable) {
+                    runCatching { dest.delete() }
+                    throw e
+                }
+                val sizeKb = (dest.length() / 1024L).toInt().coerceAtLeast(1)
+                Triple(dest.absolutePath, dest.name, Pair(mime, sizeKb))
+            }.getOrNull() ?: return@launch
+
+            withContext(Dispatchers.Main) {
+                NokiaNativeBridge.submitPickedFile(
+                    result.first,
+                    result.second,
+                    result.third.first,
+                    result.third.second
+                )
             }
-            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val mime = cr.getType(uri) ?: S40FilePicker.guessMimeFromName(safeName)
-            val receivedDir = File(filesDir, "nokia_fs/Received").apply { mkdirs() }
-            val dest = File(receivedDir, safeName)
-            cr.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            }
-            val sizeKb = (dest.length() / 1024L).toInt().coerceAtLeast(1)
-            NokiaNativeBridge.submitPickedFile(dest.absolutePath, safeName, mime, sizeKb)
         }
     }
 

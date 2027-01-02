@@ -234,22 +234,21 @@ CallAuthResult NokiaTelephonyService::evaluateCallPolicy(
         return CallAuthResult::ERR_PUK_LOCKED;
     }
     if (simState != NokiaSimState::READY) {
-        if (emergency) return CallAuthResult::ALLOW_EMERGENCY;
         return (simState == NokiaSimState::PIN_LOCKED)
             ? CallAuthResult::ERR_PIN_LOCKED
             : CallAuthResult::ERR_NO_SIM;
     }
 
-    if (!emergency && barOutgoing) {
+    if (barOutgoing) {
         return CallAuthResult::ERR_BARRED_OUTGOING;
     }
-    if (!emergency && barInternational && isInternationalNumber(clean)) {
+    if (barInternational && isInternationalNumber(clean)) {
         return CallAuthResult::ERR_BARRED_INTERNATIONAL;
     }
-    if (!emergency && fixedDialling && !numberInContacts) {
+    if (fixedDialling && !numberInContacts) {
         return CallAuthResult::ERR_FIXED_DIALLING;
     }
-    return emergency ? CallAuthResult::ALLOW_EMERGENCY : CallAuthResult::ALLOW;
+    return CallAuthResult::ALLOW;
 }
 
 ParsedMmiCommand NokiaTelephonyService::parseMmiCommand(const std::string& raw) {
@@ -374,16 +373,29 @@ std::string NokiaTelephonyService::buildVCard21(
     const std::string& phone2,
     const std::string& email
 ) {
+    auto stripNewlines = [](const std::string& raw) {
+        std::string clean;
+        clean.reserve(raw.size());
+        for (char c : raw) {
+            if (c != '\r' && c != '\n') clean.push_back(c);
+        }
+        return clean;
+    };
+    const std::string safeName = stripNewlines(name);
+    const std::string safePhone = stripNewlines(phone);
+    const std::string safePhone2 = stripNewlines(phone2);
+    const std::string safeEmail = stripNewlines(email);
+
     std::string out;
     out += "BEGIN:VCARD\n";
     out += "VERSION:2.1\n";
-    out += "FN:" + name + "\n";
-    out += "TEL;CELL:" + phone + "\n";
-    if (!phone2.empty()) {
-        out += "TEL;WORK:" + phone2 + "\n";
+    out += "FN:" + safeName + "\n";
+    out += "TEL;CELL:" + safePhone + "\n";
+    if (!safePhone2.empty()) {
+        out += "TEL;WORK:" + safePhone2 + "\n";
     }
-    if (!email.empty()) {
-        out += "EMAIL:" + email + "\n";
+    if (!safeEmail.empty()) {
+        out += "EMAIL:" + safeEmail + "\n";
     }
     out += "END:VCARD";
     return out;

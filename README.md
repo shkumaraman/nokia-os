@@ -52,6 +52,37 @@ Only `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE
 - **Linux WPE WebKit Runtime**: `libnokia_wpe_webkit.so` requires `libwpewebkit-2.0-dev`, `libwpebackend-fdo-1.0-dev`, `libwayland-dev`, and `libglib2.0-dev` (packaged natively on Debian Trixie/Sid; CI uses a `debian:trixie` container); see `app/src/main/cpp/browser/backends/wpe/BUILD_WPE.md`.
 - **CI & Hardware QA**: Host glibc Linux CTest (`nokia_os_native_test`, `nokia_browser_native_test`) runs in `.github/workflows/linux-test.yml`; physical SIM/calls/SMS/WEA, camera, BT RF, FM tuner, USB gadget, and GPS require real hardware.
 
+## Production Deployment Layout
+
+The 3 binaries produced by the WPE WebKit Linux workflow artifact (`nokia-wpe-webkit-linux64`) are **for Linux targets only** — Android APKs bundle `libnokia_os.so` automatically and use Android's built-in `WebView`.
+
+### Linux Binaries & Shared Libraries
+
+- **Self-contained layout (recommended)**:
+  ```text
+  /opt/nokia-os/
+  ├── nokia_os_runner          # Main executable (chmod +x)
+  ├── libnokia_os_linux.so     # Shared Linux OS library
+  └── libnokia_wpe_webkit.so   # WPE WebKit plugin loaded via dlopen()
+  ```
+  Run with `LD_LIBRARY_PATH` (required because `nokia_os_runner` does not embed `$ORIGIN` RPATH and `WpeDynamicLoader` calls `dlopen("libnokia_wpe_webkit.so")`):
+  ```bash
+  NOKIA_DATA_DIR=/var/lib/nokia-os \
+    LD_LIBRARY_PATH=/opt/nokia-os \
+    /opt/nokia-os/nokia_os_runner
+  ```
+- **System FHS layout**: place `nokia_os_runner` in `/usr/local/bin/`, place `libnokia_os_linux.so` and `libnokia_wpe_webkit.so` in `/usr/local/lib/`, then run `sudo ldconfig`.
+
+### Persistent OS Data Directory
+
+`nokia_hal_linux.c` resolves the data directory in this order (and creates it if missing):
+1. `$NOKIA_DATA_DIR` *(recommended for production, e.g., `/var/lib/nokia-os`)*
+2. `$XDG_DATA_HOME/nokia-os`
+3. `$HOME/.local/share/nokia-os`
+4. `./nokia_fs` *(fallback)*
+
+Inside this directory the OS stores `nokia_os.db` (SQLite3 database), `nokia_boot_journal.bin`, and user storage folders (`Images/`, `Videos/`, `Recordings/`, etc.).
+
 ## Building & Testing
 
 ```bash

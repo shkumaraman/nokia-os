@@ -274,6 +274,7 @@ std::vector<NokiaFsEntry> NokiaFileManagerService::listEntries(
         entry.name = name;
         entry.relPath = joinRel(normDir, name);
         entry.isDirectory = de.is_directory(ec);
+        ec.clear();
         entry.isBuiltIn = entry.isDirectory && isBuiltInFolder(entry.relPath);
         const auto ftime = de.last_write_time(ec);
         entry.modifiedMs = ec ? 0 : toEpochMs(ftime);
@@ -322,9 +323,9 @@ std::vector<NokiaFsEntry> NokiaFileManagerService::listEntries(
     if (sortOrder == FileSortOrder::NAME) {
         std::sort(dirs.begin(), dirs.end(), sortCmp);
     } else {
-        std::sort(dirs.begin(), dirs.end(), [](const NokiaFsEntry& a, const NokiaFsEntry& b) {
+        std::sort(dirs.begin(), dirs.end(), [&sortCmp](const NokiaFsEntry& a, const NokiaFsEntry& b) {
             if (a.isBuiltIn != b.isBuiltIn) return a.isBuiltIn;
-            return toLowerAscii(a.name) < toLowerAscii(b.name);
+            return sortCmp(a, b);
         });
     }
     std::sort(files.begin(), files.end(), sortCmp);
@@ -355,11 +356,12 @@ NokiaVolumeStats NokiaFileManagerService::volumeStats(NokiaStorageVolume volume)
     for (fs::recursive_directory_iterator it(m.rootPath, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end;
          it.increment(ec)) {
-        if (it->is_regular_file(ec)) {
+        const bool isReg = it->is_regular_file(ec);
+        if (!ec && isReg) {
             const uintmax_t sz = it->file_size(ec);
             if (!ec) used += static_cast<uint64_t>(sz);
-            ec.clear();
         }
+        ec.clear();
     }
     stats.usedByFilesBytes = used;
     return stats;
@@ -524,10 +526,18 @@ bool NokiaFileManagerService::moveEntry(
     } else {
         fs::copy_file(fs::path(absSrc), absDst, fs::copy_options::none, ec);
     }
-    if (ec) return false;
+    if (ec) {
+        std::error_code cleanupEc;
+        fs::remove_all(absDst, cleanupEc);
+        return false;
+    }
 
     fs::remove_all(fs::path(absSrc), ec);
-    if (ec) return false;
+    if (ec) {
+        std::error_code cleanupEc;
+        fs::remove_all(absDst, cleanupEc);
+        return false;
+    }
     outDestRelPath = joinRel(normDstParent, finalName);
     return true;
 }

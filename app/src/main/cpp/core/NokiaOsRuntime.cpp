@@ -286,6 +286,186 @@ void NokiaOsRuntime::stopAllActiveMediaAndRecorders() {
     mf_.slideshowActive = false;
 }
 
+void NokiaOsRuntime::clearVolatileMemory() {
+    stopAllActiveMediaAndRecorders();
+    setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+    core_.setTorch(false);
+
+    // Clear active text input and both text/file clipboards
+    input_.close();
+    (void)input_.clipboard().clear();
+    core_.fsClearClipboard();
+    core_.permClearAllSessions();
+
+    // Clear overlays, callbacks, pending pickers, toasts, and lock buffers
+    sheet_ = ActiveSheet::NONE;
+    dialogMessage_.clear();
+    onDialogConfirm_ = nullptr;
+    contextOptionLabels_.clear();
+    onContextOption_ = nullptr;
+    powerOptionLabels_.clear();
+    pendingPickTarget_ = PendingPickTarget::NONE;
+    toastText_.clear();
+    toastUntilMs_ = 0;
+
+    keypadLocked_ = false;
+    phoneLockBuf_.clear();
+    phoneLockError_.clear();
+    unlockArmed_ = false;
+    unlockArmUntilMs_ = 0;
+    keyguardEmergencyBuf_.clear();
+    keyguardEmergencyUntilMs_ = 0;
+
+    // Clear dialer and active call state
+    dialerBuffer_.clear();
+    activeCallNumber_.clear();
+    activeCallName_.clear();
+    activeCallStatus_ = "ENDED";
+    activeCallDtmf_.clear();
+    callStartMs_ = 0;
+    callMuted_ = false;
+    callSpeaker_ = false;
+    activeCallSimSlot_ = 1;
+
+    // Clear transient ringing/snooze alarm state (persistent alarms stay in DB)
+    alarmRinging_ = false;
+    ringingAlarmLabel_.clear();
+    ringingAlarmTime_.clear();
+    ringingAlarmWeekday_.clear();
+    lastTriggeredHm_.clear();
+    snoozeActive_ = false;
+    snoozeTargetEpochMin_ = 0;
+    snoozeLabel_.clear();
+
+    // Clear volatile Contacts/Messaging drafts & search state (preserve DB-backed prefs/counters)
+    cm_.contactSearchQuery.clear();
+    cm_.selectedContactId = 0;
+    cm_.editingContact = DbContact{};
+    cm_.editingNewContact = false;
+    cm_.activeMsgFolder = "INBOX";
+    cm_.selectedMsgId = 0;
+    cm_.editingDraftId = 0;
+    cm_.composeTo.clear();
+    cm_.composeSubject.clear();
+    cm_.composeBody.clear();
+    cm_.composeType = "SMS";
+    cm_.composeAttPath.clear();
+    cm_.composeAttName.clear();
+    cm_.composeAttMime.clear();
+    cm_.composeAttSizeKb = 0;
+    cm_.callLogFilter = "MISSED";
+    cm_.ussdCommand.clear();
+    cm_.ussdResponse.clear();
+    cm_.imHistory.clear();
+    cm_.mailSelectedFolder = "Inbox";
+
+    // Clear volatile Media/Files/Viewer/Camera/Recorder RAM buffers
+    mf_.selectedVolume = 0;
+    mf_.currentRelPath.clear();
+    mf_.selectedEntryName.clear();
+    mf_.selectedEntryRelPath.clear();
+    mf_.selectedAbsPath.clear();
+    mf_.selectedEntryIsDir = false;
+    mf_.selectedEntrySize = 0;
+    mf_.selectedDbFileId = 0;
+    mf_.galleryCategory = "Images";
+    mf_.viewerPixels.clear();
+    mf_.viewerPixels.shrink_to_fit();
+    mf_.viewerW = 0;
+    mf_.viewerH = 0;
+    mf_.viewerZoomPct = 100;
+    mf_.viewerRotationDeg = 0;
+    mf_.viewerError.clear();
+    mf_.slideshowActive = false;
+    mf_.slideshowIndex = 0;
+    mf_.slideshowNextMs = 0;
+    mf_.slideshowItems.clear();
+    mf_.slideshowItems.shrink_to_fit();
+    mf_.cameraVideoMode = false;
+    mf_.cameraCountdownSec = 0;
+    mf_.cameraNextBeepMs = 0;
+    mf_.cameraRecStartMs = 0;
+    mf_.cameraRecAccumMs = 0;
+    mf_.cameraRecActivePath.clear();
+    mf_.cameraRecActiveName.clear();
+    mf_.videoHudVisible = true;
+    mf_.videoHudHideAtMs = 0;
+    mf_.videoLandscape = false;
+    mf_.videoPreparing = false;
+    mf_.videoError.clear();
+    mf_.musicVolBarUntilMs = 0;
+    mf_.radioVolBarUntilMs = 0;
+    mf_.voiceRecState = 0;
+    mf_.voiceRecStartMs = 0;
+    mf_.voiceRecAccumMs = 0;
+    mf_.voiceRecBars = 0;
+    mf_.voiceLastClipName.clear();
+    mf_.voiceActivePath.clear();
+
+    // Clear volatile Organiser/J2ME/Browser session state (preserve persisted browser flags)
+    oaw_.editingNoteId = 0;
+    oaw_.editingNoteTitle.clear();
+    oaw_.editingNoteBody.clear();
+    oaw_.noteFocusField = 0;
+    oaw_.calcCurrent = 0.0;
+    oaw_.calcPrev = 0.0;
+    oaw_.calcInputStr = "0";
+    oaw_.calcPendingOp.clear();
+    oaw_.calcHasPrev = false;
+    oaw_.calcFreshEntry = true;
+    oaw_.timerInitialSec = 300;
+    oaw_.timerRemainMs = 300000;
+    oaw_.timerRunning = false;
+    oaw_.timerDone = false;
+    oaw_.timerLastTickMs = 0;
+    oaw_.swRunning = false;
+    oaw_.swElapsedMs = 0;
+    oaw_.swLastTickMs = 0;
+    oaw_.swLaps.clear();
+    oaw_.swLaps.shrink_to_fit();
+    oaw_.alarmViewMode = 0;
+    oaw_.alarmListSel = 0;
+    oaw_.alarmSettingsSel = 0;
+    oaw_.alarmEditId = 0;
+    oaw_.alarmEditDigitBuf.clear();
+    oaw_.appCategory = "Games";
+    oaw_.activeAppId.clear();
+    oaw_.activeAppName = "Snake Classic";
+    oaw_.compatReportText.clear();
+    oaw_.j2mePaused = false;
+    oaw_.j2meGameKind = 0;
+    oaw_.j2meFrame.clear();
+    oaw_.j2meFrame.shrink_to_fit();
+    oaw_.j2meScore = 0;
+    oaw_.j2meLastStepMs = 0;
+    oaw_.j2meDir = 1;
+    oaw_.j2mePlayerX = 8;
+    oaw_.j2mePlayerY = 10;
+    oaw_.j2meTargetX = 11;
+    oaw_.j2meTargetY = 6;
+    oaw_.j2meVx = 1;
+    oaw_.j2meVy = 1;
+    oaw_.j2meTickCount = 0;
+    oaw_.j2meUsingJvm = false;
+    oaw_.j2meError.clear();
+    oaw_.browserUrl = "https://en.m.wikipedia.org";
+    oaw_.browserTitle = "Internet";
+    oaw_.browserProgressPct = 100;
+    oaw_.browserActiveTab = 0;
+    oaw_.browserTabs.clear();
+    oaw_.browserTabs.shrink_to_fit();
+
+    // Release cached decoded wallpaper RAM (rebuilt lazily on next render)
+    cachedWallpaperId_.clear();
+    cachedWallpaperW_ = 0;
+    cachedWallpaperH_ = 0;
+    cachedWallpaperPixels_.clear();
+    cachedWallpaperPixels_.shrink_to_fit();
+
+    // Reset navigation stack back to fresh standby
+    core_.uiEngine_.resetToStandby();
+}
+
 void NokiaOsRuntime::setSurfaceMode(NokiaHostSurfaceMode mode, const std::string& arg, bool frontLens, bool landscape) {
     if (surfaceMode_ == mode && surfaceArg_ == arg && surfaceFrontLens_ == frontLens && surfaceLandscape_ == landscape) {
         return;
@@ -504,6 +684,11 @@ void NokiaOsRuntime::updateHostSurfaceStatus(int32_t mediaState, uint64_t posMs,
         core_.videoSyncState(ms, posMs, durMs, error);
         mf_.videoPreparing = (ms == NOKIA_MEDIA_IDLE && error.empty());
         mf_.videoError = error;
+    } else if (sid == NokiaUiScreenId::CAMERA_APP || sid == NokiaUiScreenId::VIDEO_RECORDER) {
+        if (ms == NOKIA_MEDIA_ERROR && !error.empty()) {
+            showToast(error);
+        }
+        return;
     } else if (sid == NokiaUiScreenId::MUSIC_PLAYER ||
                core_.mediaService_.activeKind() == NOKIA_MEDIA_AUDIO) {
         core_.musicSyncState(ms, posMs, durMs, error);
@@ -883,9 +1068,11 @@ void NokiaOsRuntime::onKey(NokiaKeyCode code, bool isLongPress, int32_t repeatCo
     // Wake from Power Off
     if (state == OsLifecycleState::POWER_OFF) {
         if (code == NOKIA_KEY_END && isLongPress) {
+            clearVolatileMemory();
+            loadSettingsFromDb();
+            phoneLocked_ = sc_.phoneLockEnabled;
             bootStartMs_ = nowMs;
             core_.beginBoot(NokiaBootMode::NORMAL);
-            core_.uiEngine_.resetToStandby();
             syncSurfaceModeForCurrentScreen();
         }
         return;
@@ -1012,42 +1199,46 @@ void NokiaOsRuntime::handleRecoveryKey(NokiaKeyCode code) {
         case NOKIA_KEY_SOFT_LEFT:
             switch (recoveryIndex_) {
                 case 0:
+                    clearVolatileMemory();
+                    loadSettingsFromDb();
+                    phoneLocked_ = sc_.phoneLockEnabled;
                     core_.beginBoot(NokiaBootMode::FAST_BOOT);
                     core_.markBootHealthy();
-                    core_.uiEngine_.resetToStandby();
                     syncSurfaceModeForCurrentScreen();
                     break;
                 case 1:
-                    core_.permClearAllSessions();
+                    clearVolatileMemory();
+                    loadSettingsFromDb();
+                    phoneLocked_ = sc_.phoneLockEnabled;
                     core_.beginBoot(NokiaBootMode::FAST_BOOT);
                     core_.markBootHealthy();
-                    core_.uiEngine_.resetToStandby();
                     syncSurfaceModeForCurrentScreen();
                     showToast("Sessions cleared");
                     break;
                 case 2:
                     core_.db_.resetFactorySettings();
+                    clearVolatileMemory();
                     loadSettingsFromDb();
+                    phoneLocked_ = sc_.phoneLockEnabled;
                     core_.beginBoot(NokiaBootMode::FAST_BOOT);
                     core_.markBootHealthy();
-                    core_.uiEngine_.resetToStandby();
                     syncSurfaceModeForCurrentScreen();
                     showToast("Settings reset");
                     break;
                 case 3:
                     openConfirmDialog("Wipe all data", "Erase all contacts, messages & files?", [this]() {
                         core_.db_.resetFactoryAll();
+                        clearVolatileMemory();
                         loadSettingsFromDb();
+                        phoneLocked_ = sc_.phoneLockEnabled;
                         core_.beginBoot(NokiaBootMode::FAST_BOOT);
                         core_.markBootHealthy();
-                        core_.uiEngine_.resetToStandby();
                         syncSurfaceModeForCurrentScreen();
                         showToast("Factory reset done");
                     });
                     break;
                 case 4:
-                    stopAllActiveMediaAndRecorders();
-                    setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+                    clearVolatileMemory();
                     core_.shutdownCleanly();
                     break;
                 default:
@@ -1055,8 +1246,7 @@ void NokiaOsRuntime::handleRecoveryKey(NokiaKeyCode code) {
             }
             break;
         case NOKIA_KEY_END:
-            stopAllActiveMediaAndRecorders();
-            setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+            clearVolatileMemory();
             core_.shutdownCleanly();
             break;
         default:
@@ -1074,13 +1264,13 @@ void NokiaOsRuntime::handlePowerOptionsKey(NokiaKeyCode code, uint64_t nowMs) {
         sheet_ = ActiveSheet::NONE;
         switch (res.selectedIndex) {
             case 0:
-                stopAllActiveMediaAndRecorders();
-                setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+                clearVolatileMemory();
                 core_.shutdownCleanly();
                 break;
             case 1:
-                stopAllActiveMediaAndRecorders();
-                setSurfaceMode(NOKIA_HOST_SURFACE_NONE);
+                clearVolatileMemory();
+                loadSettingsFromDb();
+                phoneLocked_ = sc_.phoneLockEnabled;
                 bootStartMs_ = nowMs;
                 core_.beginBoot(sc_.bootModePref == 1 ? NokiaBootMode::FAST_BOOT : NokiaBootMode::NORMAL);
                 break;

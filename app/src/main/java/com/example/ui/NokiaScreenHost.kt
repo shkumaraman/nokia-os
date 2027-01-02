@@ -209,8 +209,14 @@ private fun CameraHardwareLayer(
         }
         var startedRec: Recording? = null
         startedRec = pending.start(mainExecutor) { ev ->
-            if (ev is VideoRecordEvent.Finalize && activeRecording === startedRec) {
-                activeRecording = null
+            if (ev is VideoRecordEvent.Finalize) {
+                if (ev.hasError()) {
+                    val msg = ev.cause?.message ?: "Recording error (${ev.error})"
+                    NokiaNativeBridge.updateHostSurfaceStatus(NokiaNativeBridge.MEDIA_ERROR, 0L, 0L, msg)
+                }
+                if (activeRecording === startedRec) {
+                    activeRecording = null
+                }
             }
         }
         activeRecording = startedRec
@@ -317,7 +323,14 @@ private fun CameraHardwareLayer(
                     val opts = ImageCapture.OutputFileOptions.Builder(f).build()
                     ic.takePicture(opts, mainExecutor, object : ImageCapture.OnImageSavedCallback {
                         override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) = Unit
-                        override fun onError(exception: ImageCaptureException) = Unit
+                        override fun onError(exception: ImageCaptureException) {
+                            NokiaNativeBridge.updateHostSurfaceStatus(
+                                NokiaNativeBridge.MEDIA_ERROR,
+                                0L,
+                                0L,
+                                exception.message ?: "Photo capture failed"
+                            )
+                        }
                     })
                 }
                 is HostSurfaceCommand.StartRecording -> {
@@ -362,6 +375,7 @@ private fun VideoHardwareLayer(
     var isPrepared by remember { mutableStateOf(false) }
     var activePath by remember(initialPath) { mutableStateOf(initialPath) }
     var openSeq by remember { mutableIntStateOf(0) }
+    var lastPositionMs by remember(activePath, openSeq) { mutableStateOf(0L) }
     var volumeFraction by remember { mutableStateOf(0.8f) }
     var isMuted by remember { mutableStateOf(false) }
 
@@ -384,15 +398,21 @@ private fun VideoHardwareLayer(
                     isPrepared = true
                     val v = if (isMuted) 0f else volumeFraction
                     runCatching { ready.setVolume(v, v) }
+                    val dur = ready.duration.toLong().coerceAtLeast(0L)
+                    val resumeAt = if (dur > 0L) lastPositionMs.coerceIn(0L, dur) else 0L
+                    if (resumeAt > 0L) {
+                        runCatching { ready.seekTo(resumeAt.toInt()) }
+                    }
                     ready.start()
                     NokiaNativeBridge.updateHostSurfaceStatus(
                         NokiaNativeBridge.MEDIA_PLAYING,
-                        0L,
-                        ready.duration.toLong().coerceAtLeast(0L),
+                        resumeAt,
+                        dur,
                         ""
                     )
                 }
                 setOnCompletionListener { ready ->
+                    lastPositionMs = 0L
                     NokiaNativeBridge.updateHostSurfaceStatus(
                         NokiaNativeBridge.MEDIA_STOPPED,
                         0L,
@@ -425,9 +445,11 @@ private fun VideoHardwareLayer(
         while (isActive) {
             val mp = playerRef
             if (mp != null && isPrepared && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
+                lastPositionMs = pos
                 NokiaNativeBridge.updateHostSurfaceStatus(
                     NokiaNativeBridge.MEDIA_PLAYING,
-                    mp.currentPosition.toLong().coerceAtLeast(0L),
+                    pos,
                     mp.duration.toLong().coerceAtLeast(0L),
                     ""
                 )
@@ -472,6 +494,7 @@ private fun VideoHardwareLayer(
                 }
                 is HostSurfaceCommand.VideoStop -> {
                     isPrepared = false
+                    lastPositionMs = 0L
                     runCatching { mp?.stop() }
                     runCatching { mp?.release() }
                     playerRef = null
@@ -482,6 +505,7 @@ private fun VideoHardwareLayer(
                         if (mp != null && isPrepared) {
                             val dur = mp.duration.toLong().coerceAtLeast(0L)
                             val targetMs = cmd.posMs.coerceIn(0L, dur)
+                            lastPositionMs = targetMs
                             mp.seekTo(targetMs.toInt())
                             val state = if (mp.isPlaying) NokiaNativeBridge.MEDIA_PLAYING else NokiaNativeBridge.MEDIA_PAUSED
                             NokiaNativeBridge.updateHostSurfaceStatus(state, targetMs, dur, "")
@@ -522,7 +546,12 @@ private fun VideoHardwareLayer(
                     }
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        runCatching { playerRef?.setSurface(null) }
+                        playerRef?.let { mp ->
+                            if (isPrepared) {
+                                runCatching { lastPositionMs = mp.currentPosition.toLong().coerceAtLeast(0L) }
+                            }
+                            runCatching { mp.setSurface(null) }
+                        }
                         runCatching { surfaceRef?.release() }
                         surfaceRef = null
                         return true

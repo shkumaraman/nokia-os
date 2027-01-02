@@ -219,11 +219,24 @@ bool NokiaRadioService::isValidStreamUrl(const std::string& url, bool requireHtt
     if (!isHttps && !(isHttp && !requireHttps)) return false;
 
     const size_t schemeEnd = isHttps ? 8 : 7;
-    const size_t pathPos = trimmed.find('/', schemeEnd);
-    const std::string host = (pathPos == std::string::npos)
+    const size_t authEnd = trimmed.find_first_of("/?#", schemeEnd);
+    const std::string authority = (authEnd == std::string::npos)
         ? trimmed.substr(schemeEnd)
-        : trimmed.substr(schemeEnd, pathPos - schemeEnd);
-    if (host.empty() || host.front() == ':' || host.front() == '.') return false;
+        : trimmed.substr(schemeEnd, authEnd - schemeEnd);
+    if (authority.empty() || authority.find('@') != std::string::npos) return false;
+
+    const size_t colonPos = authority.find(':');
+    std::string host = authority;
+    if (colonPos != std::string::npos) {
+        if (authority.find(':', colonPos + 1) != std::string::npos) return false;
+        const std::string portStr = authority.substr(colonPos + 1);
+        if (portStr.empty()) return false;
+        for (unsigned char ch : portStr) {
+            if (!std::isdigit(ch)) return false;
+        }
+        host = authority.substr(0, colonPos);
+    }
+    if (host.empty() || host.front() == '.' || host.back() == '.') return false;
     if (host.find('.') == std::string::npos && host != "localhost") return false;
     return true;
 }
