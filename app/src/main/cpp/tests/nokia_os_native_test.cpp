@@ -2160,6 +2160,8 @@ int main() {
 
     // Phase C: Pure C++ Multi-Tap, T9, Symbol Picker & Master OS Runtime tests
     {
+        // core was powered off by core.shutdownCleanly() at line 320; wake it before dispatching keys
+        core.setLifecycleState(nokia::OsLifecycleState::READY);
         std::string committed;
         core.osOpenTextInput(nokia::TextInputConfig{"Compose", "", "Type here", nokia::NokiaInputService::kTypeText, 128, true, true, "en"},
                              [&](const std::string& val) { committed = val; });
@@ -2342,8 +2344,8 @@ int main() {
         appCore.osRuntime().popToStandbyAndSync();
 
         // 6c. Selecting 2nd audio/video track from DB opens exact track (not track[0])
-        nokia::DbFileItem a1{}; a1.name = "Song1.mp3"; a1.folder = "Music"; a1.mimeType = "audio/mpeg"; a1.resourceKey = "/tmp/song1.mp3";
-        nokia::DbFileItem a2{}; a2.name = "Song2.mp3"; a2.folder = "Music"; a2.mimeType = "audio/mpeg"; a2.resourceKey = "/tmp/song2.mp3";
+        nokia::DbFileItem a1{}; a1.name = "Song1.mp3"; a1.folder = "Music"; a1.mimeType = "audio/mpeg"; a1.resourceKey = "/tmp/song1.mp3"; a1.createdAt = 200;
+        nokia::DbFileItem a2{}; a2.name = "Song2.mp3"; a2.folder = "Music"; a2.mimeType = "audio/mpeg"; a2.resourceKey = "/tmp/song2.mp3"; a2.createdAt = 100;
         const int64_t id1 = appCore.db().insertFile(a1);
         const int64_t id2 = appCore.db().insertFile(a2);
         assert(id1 > 0 && id2 > 0);
