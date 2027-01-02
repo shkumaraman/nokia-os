@@ -1371,10 +1371,10 @@ int main() {
         // FeatureList: kern->lookup 0, mark->lookup 1, mkmk->lookup 2
         const size_t flOff = gpos.size(); patchU16(gpos, flPtr, static_cast<uint16_t>(flOff));
         pushU16(gpos, 3u);
-        auto pushTag = [&](const char* t) { for (int k = 0; k < 4; ++k) gpos.push_back(static_cast<uint8_t>(t[k])); };
-        pushTag("kern"); const size_t f0Ptr = gpos.size(); pushU16(gpos, 0u);
-        pushTag("mark"); const size_t f1Ptr = gpos.size(); pushU16(gpos, 0u);
-        pushTag("mkmk"); const size_t f2Ptr = gpos.size(); pushU16(gpos, 0u);
+        auto pushTag = [&](std::vector<uint8_t>& b, const char* t) { for (int k = 0; k < 4; ++k) b.push_back(static_cast<uint8_t>(t[k])); };
+        pushTag(gpos, "kern"); const size_t f0Ptr = gpos.size(); pushU16(gpos, 0u);
+        pushTag(gpos, "mark"); const size_t f1Ptr = gpos.size(); pushU16(gpos, 0u);
+        pushTag(gpos, "mkmk"); const size_t f2Ptr = gpos.size(); pushU16(gpos, 0u);
         auto writeFeat = [&](size_t ptr, uint16_t lookupIdx) {
             const size_t fo = gpos.size(); patchU16(gpos, ptr, static_cast<uint16_t>(fo - flOff));
             pushU16(gpos, 0u); pushU16(gpos, 1u); pushU16(gpos, lookupIdx);
@@ -1445,7 +1445,7 @@ int main() {
         std::vector<uint8_t> sfnt;
         pushU32(sfnt, 0x00010000u);
         pushU16(sfnt, 1u); pushU16(sfnt, 16u); pushU16(sfnt, 0u); pushU16(sfnt, 0u);
-        pushTag("GPOS"); pushU32(sfnt, 0u); pushU32(sfnt, 28u); pushU32(sfnt, static_cast<uint32_t>(gpos.size()));
+        pushTag(sfnt, "GPOS"); pushU32(sfnt, 0u); pushU32(sfnt, 28u); pushU32(sfnt, static_cast<uint32_t>(gpos.size()));
         sfnt.insert(sfnt.end(), gpos.begin(), gpos.end());
 
         nokia::NokiaGposTable gposTbl;
